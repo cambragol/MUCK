@@ -20,6 +20,14 @@ The games are there as assets for making maps, not to play: Fallout 1 and 2 are 
 
 By hand: every zip on the [releases page](https://github.com/HogLord69/MUCK/releases/latest) unpacks into the same `MUCK` folder; then open `MUCK.exe`. `MUCK-windows-x64.zip` alone is the program without the games: on first launch it asks for your Fallout 2 folder (the one with `master.dat` in it).
 
+Besides the editor (`gecko`), the build produces `gecko-cli`, a headless tool that analyses,
+renders and generates maps (`gecko-cli --help`), and `gecko-mcp`, an MCP server exposing the
+same tools to AI agents (`-DGECK_BUILD_CLI=OFF` / `-DGECK_BUILD_MCP=OFF` skip them). The Luau
+scripting runtime behind map generation, fills and stamps is optional: configure with
+`-DGECK_ENABLE_SCRIPTING=ON` (it downloads Luau).
+
+### Linux
+
 In **File > Preferences** list one game at a time. Each game numbers its art and objects in its own lists, so with two games listed the top one's lists win and the other's maps show the wrong pieces. To use another game's pieces, see the next section.
 
 ## What M.U.C.K. adds
@@ -168,6 +176,79 @@ Point it at a Fallout 1 install and open its maps: Fallout 1's archives (`MASTER
 
 Right-click on the map for Cut / Copy / Paste and the draw order (Bring to Front, Bring Forward, Send Backward, Send to Back; also Home / PgUp / PgDn / End). **Put on Top** makes a piece on a table or shelf show on top of it in the game the way it does in the editor. With the map workflow's tools there are also **Mirrored Copy**, **Bigger or Smaller Copy** and **Name and Examine Text**.
 
+## Getting Started
+
+1. On first run MUCK opens its settings. Add your Fallout 2 data under **Fallout 2 Data Paths**:
+   - **Add Path... → Add DAT File...** for `master.dat` and `critter.dat`.
+   - **Add Folder...** for an unpacked `data` directory.
+   - **Auto-Detect** to search for an existing installation.
+
+   Change these paths later in **Preferences → General**.
+
+2. (Optional) Extract data files using [dat-unpacker](https://github.com/falltergeist/dat-unpacker) with the `--transform` option to convert filenames to lowercase.
+
+## Keyboard Shortcuts
+
+The keys below are the defaults. Every command shortcut can be rebound in **Preferences → Keyboard Shortcuts**, and the status bar always shows the keys that act in the current mode.
+
+Single-letter keys work while the map view has focus, so typing in a panel never triggers them. **Esc**, **Delete**, **Backspace** and **Space** belong to the editing tools and cannot be reassigned. On macOS, **Ctrl** below means **Cmd**.
+
+> **Shift is modal.** It means three different things depending on what you are doing: hold **Shift** while placing a tile to paint on the **roof**, while clicking with tiles already selected to **range-select**, and while drawing an exit-grid edge to **snap to a clean angle**.
+
+### Navigation
+
+- **Right-click + drag**: Pan the view.
+- **Mouse wheel**: Zoom in / out.
+- **F**: Fit the whole map in the view.
+- **Home**: Center the view on the player start position.
+- **Ctrl+1 / Ctrl+2 / Ctrl+3**: Switch to elevation 1 / 2 / 3.
+- **Window resize**: View adjusts automatically.
+
+### Selection
+
+- **Left-click**: Select the element under the cursor. Clicking the same spot again **cycles** through overlapping elements (roof tile → object → floor tile).
+- **Right-click**: Cancel the active tool / placement mode (when no tool is active, right-click + drag pans).
+- **S**: Switch to Select mode.
+- **Esc**: Clear the selection (or exit the active placement / stamp tool).
+- **Return**: Inspect the selection in the Selection panel.
+- The **Selection** toolbar dropdown picks which layers participate: combine **Floor Tiles**, **Roof Tiles**, and **Objects** (all on = classic "All"), or switch to an exclusive tool (**Roof Tiles**, **Hexes**, **Scroll Blocker Rectangle**).
+
+### Object Manipulation
+
+- **R**: Rotate the selected object(s) - works on single or multiple selections.
+- **Delete / Backspace**: Remove the selected object(s).
+- **Ctrl+Shift+E**: Open the selected object's script source in the external editor.
+
+### View and Layers
+
+- **G**: Toggle the hex grid.
+- **Ctrl+E**: Toggle the "Show Exit Grids" overlay.
+- **Ctrl+Shift+M**: Open the World Map.
+- **F5**: Save and play the current map in Fallout 2.
+- The **View** menu (and matching toolbar buttons) toggle Objects, Critters, Walls, Roofs, Scroll Blockers, Wall Blockers, and Light Overlays (no default keys).
+
+### Panels
+
+- **Alt+1 ... Alt+6**: Map Info, Selection, Scripts, Tile Palette, Object Palette, File Browser.
+- **Alt+`**: Log.
+- Each key shows its panel, or brings it to the front when it is tabbed behind another. Pressing it again on a panel already in front hides it.
+
+### File Commands
+
+Save As, Close, Undo/Redo, Preferences and Quit follow each platform's own convention, so their keys differ between Windows, macOS and Linux (for example Redo is **Ctrl+Y** on Windows and **Ctrl+Shift+Z** on macOS and Linux; Quit has no key on Windows).
+
+- **Ctrl+N**: New map.
+- **Ctrl+O**: Open map.
+- **Ctrl+B**: Browse maps as thumbnails.
+- **Ctrl+S**: Save map.
+- **Ctrl+Shift+S**: Save map as... (macOS, Linux).
+- **Ctrl+W**: Close map.
+- **Ctrl+Z**: Undo.
+- **Ctrl+,**: Preferences (macOS).
+- **Ctrl+Q**: Quit (macOS, Linux).
+
+## Map Editing Tools
+
 ### Black Edge
 
 ![The Black Edge tool laying a black edge across Arroyo](docs/hoglord/black-edge.png)
@@ -178,30 +259,53 @@ The **Black Edge** tool lays Fallout 2's black map edge: click to start and at e
 
 ![Wall blockers shown in green, with a row just dragged across the village](docs/hoglord/blockers.png)
 
-**Add / Remove Blocker** place or remove wall blockers and scroll blockers: click a hex for one, or drag to stamp a path. Each object is also drawn at its own pixel offset, as the game draws it.
+**Add / Remove Blocker** places or removes wall blockers and scroll blockers: click a hex for one, or drag to stamp a path. Each object is also drawn at its own pixel offset, as the game draws it.
 
 ### Erase Floor and Erase Roof
 
 ![A path of floor erased across Arroyo, and part of a hut's roof, with the next roof square marked red](docs/hoglord/erase-tiles.png)
 
-**Erase Floor / Erase Roof** (one toolbar button; its arrow picks the layer) empty the floor or the roof of a square: click one, or drag to erase a path, as one undo step. The square under the cursor is marked red, over the roofs too. For a bigger area, select it and use **Edit > Erase Selected Floor** or **Erase Selected Roof**.
+**Erase Floor / Erase Roof** (one toolbar button; its arrow picks the layer) empties the floor or the roof of a square: click one, or drag to erase a path, as one undo step. The square under the cursor is marked red, over the roofs too.
 
-### Road, Spray and Eraser brushes
+For a bigger area, select it and use **Edit > Erase Selected Floor** or **Edit > Erase Selected Roof**.
+
+### Road, Spray and Eraser Brushes
 
 One toolbar button; its arrow picks the brush. Each stroke is one undo step, and **[** and **]** change the brush's size while it is in use.
 
 - **Road Brush** lays Fallout 2's road: drag, and every floor square the brush covers becomes road, with the asphalt meeting the dirt in Fallout 2's own edge, corner and bend tiles (road22 to road33, and road10, 13, 16 and 19 at the bends, the tiles Fallout 2's own maps lay there). Road already on the map is laid again where the new road meets it, so the two join, and a gap one square wide beside a stroke is filled, since no tile draws a road that narrow.
-- **Spray** scatters the piece picked in the Object Palette around the cursor: each dab puts a few copies on random hexes within its spread, and a hex that already holds something is passed over, so it never stacks. **[** and **]** change the spread, **Shift+[** and **Shift+]** how many each dab lays.
+
+- **Spray** scatters the piece picked in the Object Palette around the cursor: each dab puts a few copies on random hexes within its spread, and a hex that already holds something is passed over, so it never stacks. **[** and **]** change the spread, **Shift+[** and **Shift+]** change how many each dab lays.
+
 - **Eraser Brush** removes the objects under a round brush, marked red under the cursor. It takes only what is shown: hide walls, critters or the other layers in the View menu and it leaves them alone.
 
-### Ground and buildings from Fill Selection
+### Ground and Buildings from Fill Selection
 
-**Edit > Fill Selection** runs a fill script over the selected area with a live preview, and a script can now ask for its own sliders and choices, shown in the dialog (a line `-- param: key | Label | min | max | default`, or `-- choice: key | Label | First; Second`, reaches the script as `args.key`). Two new fills use them:
+**Edit > Fill Selection** runs a fill script over the selected area with a live preview, and a script can now ask for its own sliders and choices, shown in the dialog (a line `-- param: key | Label | min | max | default`, or `-- choice: key | Label | First; Second`, reaches the script as `args.key`).
+
+Two fills use these controls:
 
 - **Desert (generated)** lays Fallout 2's desert ground with its edge tiles blended the way its own maps blend them, smooth and rough in patches, and scatters trees, rocks, brush, grass, cactus and junk in clumps; sliders set how much of each.
-- **Building** draws one of Fallout 2's own buildings over the selection, copied piece for piece from the map it stands in (wall pieces, blockers, doors and windows with their own art and facing, and its roof tile for tile): tents, plank shacks, brick, warehouses, fences, the military base and the vault, with several buildings of each. A larger selection stretches it by repeating a stretch of its own plain wall, so its doors, windows and corners come once and whole.
 
-Both also run from the command line, e.g. `gecko-cli map generate --script scripts/fills/building.luau --in in.map --out out.map --arg style="Plank shack" --arg x0=90 --arg y0=90 --arg x1=104 --arg y1=100 --data master.dat`.
+- **Building** draws one of Fallout 2's own buildings over the selection, copied piece for piece from the map it stands in (wall pieces, blockers, doors and windows with their own art and facing, and its roof tile for tile): tents, plank shacks, brick, warehouses, fences, the military base and the vault, with several buildings of each.
+
+  A larger selection stretches it by repeating a stretch of its own plain wall, so its doors, windows and corners come once and whole.
+
+## Developer Tools
+
+### Code Formatting
+
+A pre-commit hook (`.githooks/pre-commit`) runs `git clang-format` on the lines each commit changes, with the repository's `.clang-format`.
+
+Configuring with CMake installs it by setting `core.hooksPath` to `.githooks` (opt out with `-DGECK_INSTALL_GIT_HOOKS=OFF`). It needs `clang-format` 22 or newer and `git-clang-format` on `PATH`, and skips formatting with a warning without them.
+
+### Running Tests
+
+The test suite can be run through CTest from the build directory:
+
+```bash
+ctest --test-dir build --output-on-failure --timeout 600
+```
 
 ### Selecting more than one thing
 

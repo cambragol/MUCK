@@ -35,17 +35,17 @@ namespace {
     }
 
     bool isAmmoItem(const Pro& pro) {
-        return pro.type() == Pro::OBJECT_TYPE::ITEM && pro.itemType() == Pro::ITEM_TYPE::AMMO;
+        return pro.type() == ObjectType::Item && pro.itemType() == ItemType::Ammo;
     }
 
     QString typeNameForPro(resource::GameResources& resources, const Pro& pro) {
-        if (pro.type() == Pro::OBJECT_TYPE::ITEM) {
+        if (pro.type() == ObjectType::Item) {
             Msg* protoMsg = ProHelper::protoMsgFile(resources);
             if (!protoMsg) {
                 throw std::runtime_error("proto.msg is not loaded");
             }
 
-            auto itemType = static_cast<fallout::ItemType>(static_cast<int>(pro.itemType()));
+            const ItemType itemType = pro.itemType();
             const std::string text = protoMsg->message(fallout::protoMessageId(itemType)).text;
             return QString::fromStdString(text);
         }
@@ -69,7 +69,7 @@ namespace {
 
     std::string resolveFrmPath(resource::GameResources& resources, uint32_t pid, const Pro& pro) {
 
-        if (pro.type() == Pro::OBJECT_TYPE::ITEM && pro.commonItemData.inventoryFID > 0) {
+        if (pro.type() == ObjectType::Item && pro.commonItemData.inventoryFID > 0) {
             try {
                 return resources.frmResolver().resolve(pro.commonItemData.inventoryFID);
             } catch (const std::exception& e) {
@@ -85,7 +85,7 @@ namespace {
     }
 
     QPixmap renderFramePixmap(resource::GameResources& resources, const std::string& frmPath, int iconSize, bool fixedCanvas) {
-        Frm* frm = resources.repository().load<Frm>(frmPath);
+        Frm* frm = resources.repository().tryLoad<Frm>(frmPath);
         if (!frm) {
             return QPixmap();
         }
@@ -238,8 +238,7 @@ void populateInventoryTree(QTreeWidget* tree,
     const std::vector<std::unique_ptr<MapObject>>& inventory,
     const InventoryTreeOptions& options) {
 
-    for (size_t i = 0; i < inventory.size(); ++i) {
-        const auto& item = inventory[i];
+    for (const auto& item : inventory) {
         if (!item) {
             continue;
         }
@@ -250,14 +249,7 @@ void populateInventoryTree(QTreeWidget* tree,
         row->setText(COLUMN_NAME, details.name);
         row->setText(COLUMN_TYPE, details.typeName);
         row->setText(COLUMN_AMOUNT, QString::number(displayAmount(resources, *item)));
-        if (options.showPidColumn) {
-            row->setText(COLUMN_PID, details.pidText);
-        }
-
-        const QVariant payload = options.userRoleIsPid
-            ? QVariant(item->pro_pid)
-            : QVariant(static_cast<int>(i));
-        row->setData(options.userRoleColumn, Qt::UserRole, payload);
+        row->setData(options.userRoleColumn, Qt::UserRole, QVariant(item->pro_pid));
 
         const QPixmap pixmap = options.iconProvider
             ? options.iconProvider(*item)

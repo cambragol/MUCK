@@ -78,17 +78,19 @@ void MapSpriteLoader::loadObjectSprites(
     objects.clear();
     wallBlockerOverlays.clear();
 
-    if (map.objects().empty()) {
+    // An elevation can be absent: removing the shown one refreshes it before the view switches away.
+    const auto elevationObjects = map.objects().find(elevation);
+    if (elevationObjects == map.objects().end()) {
         return;
     }
 
-    size_t totalObjects = map.objects().at(elevation).size();
+    size_t totalObjects = elevationObjects->second.size();
     size_t objectsLoaded = 0;
     size_t objectsSkipped = 0;
 
     spdlog::debug("Loading {} objects for elevation {}", totalObjects, elevation);
 
-    for (const auto& object : map.objects().at(elevation)) {
+    for (const auto& object : elevationObjects->second) {
         if (object->position == -1) {
             continue;
         }
@@ -147,7 +149,7 @@ void MapSpriteLoader::loadObjectSprites(
             // frame rect) runs before setHexPosition because centering uses the current frame's
             // width()/height()/shift to seat the sprite on the hex.
             sceneObject->setMapObject(object);
-            sceneObject->setDirection(static_cast<ObjectDirection>(object->direction));
+            sceneObject->setDirection(static_cast<Rotation>(object->direction));
             if (auto hex = _hexgrid.getHexByPosition(object->position); hex.has_value()) {
                 sceneObject->setHexPosition(hex->get());
             }
@@ -164,7 +166,7 @@ void MapSpriteLoader::loadObjectSprites(
     }
 
     size_t overlaysCreated = 0;
-    for (const auto& object : map.objects().at(elevation)) {
+    for (const auto& object : elevationObjects->second) {
         if (object->position == -1) {
             continue;
         }
@@ -195,35 +197,38 @@ void MapSpriteLoader::appendObjectSprite(
 }
 
 void MapSpriteLoader::updateTileSprite(
-    int hexIndex,
+    int tileIndex,
     bool isRoof,
     int elevation,
     const std::vector<Tile>& elevationTiles,
     std::vector<sf::Sprite>& floorSprites,
     std::vector<sf::Sprite>& roofSprites) const {
-    auto tileIndex = _hexgrid.tileIndexForPosition(hexIndex);
-    if (!tileIndex.has_value()) {
+    if (tileIndex < 0 || tileIndex >= static_cast<int>(elevationTiles.size())) {
+        spdlog::warn("MapSpriteLoader::updateTileSprite: Tile index {} out of bounds", tileIndex);
         return;
     }
 
-    if (*tileIndex >= static_cast<int>(elevationTiles.size())) {
-        spdlog::warn("MapSpriteLoader::updateTileSprite: Tile index {} out of bounds (hex {})", *tileIndex, hexIndex);
-        return;
-    }
-
-    const auto& tile = elevationTiles[*tileIndex];
+    const auto& tile = elevationTiles[tileIndex];
     int tileId = isRoof ? tile.getRoof() : tile.getFloor();
     auto& sprites = isRoof ? roofSprites : floorSprites;
 
-    // The empty tile, and one the mounted game can't draw (past the end of its tiles.lst, or no art), show as an
-    // empty square, as a whole map's load shows them (SpriteFactory::drawableTilePath)
-    const auto tilePath = SpriteFactory::drawableTilePath(_resources, static_cast<uint16_t>(tileId));
+    // Empty tiles, missing tiles, and tiles without available artwork
+    // should appear as empty squares.
+    const auto tilePath = SpriteFactory::drawableTilePath(
+        _resources, static_cast<uint16_t>(tileId));
+
     if (!tilePath) {
-        auto screenPos = indexToScreenPosition(*tileIndex, isRoof);
-        sprites[*tileIndex].setTexture(blankTexture());
-        sprites[*tileIndex].setColor(TileColors::transparent());
-        sprites[*tileIndex].setPosition({ static_cast<float>(screenPos.x), static_cast<float>(screenPos.y) });
-        spdlog::debug("MapSpriteLoader::updateTileSprite: Set tile {} to empty [roof: {}]", *tileIndex, isRoof);
+        auto screenPos = indexToScreenPosition(tileIndex, isRoof);
+        sprites[tileIndex].setTexture(blankTexture());
+        sprites[tileIndex].setColor(TileColors::transparent());
+        sprites[tileIndex].setPosition({
+            static_cast<float>(screenPos.x),
+            static_cast<float>(screenPos.y)
+        });
+
+        spdlog::debug(
+            "MapSpriteLoader::updateTileSprite: Set tile {} to empty [roof: {}]",
+            tileIndex, isRoof);
         return;
     }
 
@@ -231,16 +236,22 @@ void MapSpriteLoader::updateTileSprite(
         const std::string& tileName = *tilePath;
         const auto& texture = _resources.textures().get(*tilePath);
 
-        sprites[*tileIndex].setTexture(texture);
-        sprites[*tileIndex].setColor(sf::Color::White);
+        sprites[tileIndex].setTexture(texture);
+        sprites[tileIndex].setColor(sf::Color::White);
 
-        auto screenPos = indexToScreenPosition(*tileIndex, isRoof);
-        sprites[*tileIndex].setPosition({ static_cast<float>(screenPos.x), static_cast<float>(screenPos.y) });
+        auto screenPos = indexToScreenPosition(tileIndex, isRoof);
+        sprites[tileIndex].setPosition({
+            static_cast<float>(screenPos.x),
+            static_cast<float>(screenPos.y)
+        });
 
-        spdlog::debug("MapSpriteLoader::updateTileSprite: Updated sprite for hex {} -> tile {} ({}) [roof: {}], elevation {}",
-            hexIndex, *tileIndex, tileName, isRoof, elevation);
+        spdlog::trace(
+            "MapSpriteLoader::updateTileSprite: Updated sprite for tile {} ({}) [roof: {}], elevation {}",
+            tileIndex, tileName, isRoof, elevation);
     } catch (const std::exception& e) {
-        spdlog::warn("MapSpriteLoader::updateTileSprite: Failed to update tile sprite: {}", e.what());
+        spdlog::warn(
+            "MapSpriteLoader::updateTileSprite: Failed to update tile sprite: {}",
+            e.what());
     }
 }
 
@@ -277,16 +288,6 @@ void MapSpriteLoader::createWallBlockerOverlay(
     } catch (const std::exception& e) {
         spdlog::warn("Failed to create wall blocker overlay for object at hex {}: {}", hexPosition, e.what());
     }
-}
-
-const sf::Texture& MapSpriteLoader::blankTexture() {
-    static sf::Texture* texture = [] {
-        auto* t = new sf::Texture();
-        sf::Image blankImage{ sf::Vector2u{ 1, 1 }, sf::Color::Transparent };
-        [[maybe_unused]] const bool loadSuccess = t->loadFromImage(blankImage);
-        return t;
-    }();
-    return *texture;
 }
 
 } // namespace geck
