@@ -330,8 +330,7 @@ std::vector<SelectedItem> SelectionManager::collectDeselectableAtPosition(
 }
 
 SelectionResult SelectionManager::deselectAtPosition(
-    sf::Vector2f worldPos, SelectionMode mode, int currentElevation) {
-    (void)currentElevation;
+    sf::Vector2f worldPos, SelectionMode mode, int) {
 
     // Ctrl+click is deselect-only: remove the topmost visible selected layer.
     // Leave the selection alone when clicking outside it.
@@ -347,7 +346,7 @@ SelectionResult SelectionManager::deselectAtPosition(
 }
 
 SelectionResult SelectionManager::toggleAtPosition(
-    sf::Vector2f worldPos, SelectionMode mode, int currentElevation) {
+    sf::Vector2f worldPos, SelectionMode mode, int) {
     // The candidates come in addToSelection's order (roof when shown,
     // objects topmost first, floor).
     const auto candidates = collectDeselectableAtPosition(worldPos, mode);
