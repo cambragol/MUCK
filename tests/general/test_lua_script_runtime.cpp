@@ -234,7 +234,7 @@ TEST_CASE("The Building fill copies a Fallout 2 building piece for piece and str
 
     const auto build = [&source](const std::string& x1, const std::string& y1, pattern::FillPlan& plan,
                            const std::string& variant = "1") {
-        ControllerFixture fx;
+        geck::test::ControllerFixture fx;
         MapScriptApi api(fx.resources, fx.hexgrid, fx.controller, *fx.map, ELEV, /*buildSprites*/ false);
         api.setPlanSink(&plan);
         LuaScriptRuntime rt;
