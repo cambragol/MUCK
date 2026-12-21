@@ -117,10 +117,6 @@ public:
 
 private:
     static void applyInstanceState(MapObject& object, const MapObjectInstanceState& state);
-    // Set each object's hex position / direction, then rebuild the visuals. Shared by the
-    // undo and redo halves of registerObjectMove / registerObjectRotation.
-private:
-    static void applyInstanceState(MapObject& object, const MapObjectInstanceState& state);
 
     // Set each object's hex position / direction, then rebuild the visuals. Shared by the
     // undo and redo halves of registerObjectMove / registerObjectRotation.

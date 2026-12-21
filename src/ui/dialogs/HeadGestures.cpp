@@ -94,7 +94,7 @@ LineGesturesDialog::LineGesturesDialog(const QString& line, const QList<QPair<QS
     setWindowTitle(QString("Gestures: %1").arg(line));
     setModal(true);
     auto* main = new QVBoxLayout(this);
-    main->setSpacing(SPACING_LOOSE);
+    main->setSpacing(ui::theme::spacing::LOOSE);
     auto* hint = new QLabel("What it does at each sentence. They were picked by what is said; its blinks come by themselves.");
     hint->setWordWrap(true);
     main->addWidget(hint);

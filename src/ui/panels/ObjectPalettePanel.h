@@ -143,10 +143,17 @@ public:
     // Access to object info for drag and drop
     const ObjectInfo* getObjectInfo(int objectIndex, ObjectCategory category) const;
 
+    [[nodiscard]] const ObjectInfo* selectedObjectInfo() const {
+        return getObjectInfo(_selectedObjectIndex, _currentCategory);
+    }
+
 public slots:
     void onObjectClicked(int objectIndex);
     void onCategoryChanged(int tabIndex);
     void onSearchTextChanged(const QString& text);
+
+signals:
+    void objectSelected(int objectIndex, ObjectCategory category);
 
 public:
     static constexpr int OBJECT_SIZE = 64; // icon size in the grid

@@ -283,7 +283,8 @@ void SelectionManager::appendHexCandidate(std::vector<SelectedItem>& candidates,
     }
 }
 
-std::vector<SelectedItem> SelectionManager::collectDeselectableAtPosition(sf::Vector2f worldPos, SelectionMode mode) const {
+std::vector<SelectedItem> SelectionManager::collectDeselectableAtPosition(
+    sf::Vector2f worldPos, SelectionMode mode) const {
     std::vector<SelectedItem> candidates;
 
     switch (mode) {
@@ -328,9 +329,12 @@ std::vector<SelectedItem> SelectionManager::collectDeselectableAtPosition(sf::Ve
     return candidates;
 }
 
-SelectionResult SelectionManager::deselectAtPosition(sf::Vector2f worldPos, SelectionMode mode) {
-    // Ctrl+click is deselect-only: remove the topmost visible selected layer, never add, and leave the
-    // selection alone when clicking outside it.
+SelectionResult SelectionManager::deselectAtPosition(
+    sf::Vector2f worldPos, SelectionMode mode, int currentElevation) {
+    (void)currentElevation;
+
+    // Ctrl+click is deselect-only: remove the topmost visible selected layer.
+    // Leave the selection alone when clicking outside it.
     for (const auto& candidate : collectDeselectableAtPosition(worldPos, mode)) {
         if (isItemSelected(candidate)) {
             removeItemFromSelection(candidate);
@@ -342,17 +346,19 @@ SelectionResult SelectionManager::deselectAtPosition(sf::Vector2f worldPos, Sele
     return SelectionResult::createNoChange();
 }
 
-SelectionResult SelectionManager::toggleAtPosition(sf::Vector2f worldPos, SelectionMode mode, int currentElevation) {
-    // The candidates come in addToSelection's order (roof when shown, objects topmost first, floor),
-    // so the first one is what a Shift+click would add.
-    const auto candidates = collectDeselectableAtPosition(worldPos, mode, currentElevation);
+SelectionResult SelectionManager::toggleAtPosition(
+    sf::Vector2f worldPos, SelectionMode mode, int currentElevation) {
+    // The candidates come in addToSelection's order (roof when shown,
+    // objects topmost first, floor).
+    const auto candidates = collectDeselectableAtPosition(worldPos, mode);
+
     if (!candidates.empty() && isItemSelected(candidates.front())) {
         removeItemFromSelection(candidates.front());
-        _state.mode = mode;
         notifySelectionChanged();
         return SelectionResult::createSuccess("Item removed from selection");
     }
-    return addToSelection(worldPos, mode, currentElevation);
+
+    return addToSelection(worldPos, mode);
 }
 
 void SelectionManager::removeTilesFromSelection(const std::vector<int>& tileIndices, bool roof) {

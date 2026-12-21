@@ -1,4 +1,5 @@
 #include "EditorWidget.h"
+#include "MainWindow.h"
 #include "ui/core/EditorHints.h"
 #include "ui/assets/ModAssetAction.h"
 #include "ui/widgets/SFMLWidget.h"
@@ -2166,14 +2167,14 @@ void EditorWidget::reorderSelectedObjects(object_order::Step step) {
         if (isObjectVisible(o, _session.visibility())) {
             drawn.push_back(i);
         }
-        if (o.objectType() == static_cast<uint32_t>(Pro::OBJECT_TYPE::MISC)) {
+        if (o.objectType() == ObjectType::Misc) {
             passages.insert(static_cast<int>(o.position));
-        } else if (o.objectType() == static_cast<uint32_t>(Pro::OBJECT_TYPE::SCENERY)) {
+        } else if (o.objectType() == ObjectType::Scenery) {
             try {
                 if (const Pro* pro = _resources.loadPro(o.pro_pid); pro != nullptr) {
-                    const auto type = static_cast<Pro::SCENERY_TYPE>(pro->objectSubtypeId());
-                    if (type == Pro::SCENERY_TYPE::DOOR || type == Pro::SCENERY_TYPE::STAIRS
-                        || type == Pro::SCENERY_TYPE::LADDER_BOTTOM || type == Pro::SCENERY_TYPE::LADDER_TOP) {
+                    const auto type = static_cast<SceneryType>(pro->objectSubtypeId());
+                    if (type == SceneryType::Door || type == SceneryType::Stairs
+                        || type == SceneryType::LadderDown || type == SceneryType::LadderUp) {
                         passages.insert(static_cast<int>(o.position));
                     }
                 }
@@ -2287,8 +2288,8 @@ void EditorWidget::reorderSelectedObjects(object_order::Step step) {
         to.position = pick;
         to.x = static_cast<uint32_t>(static_cast<int32_t>(o.x) + hx - target->get().x());
         to.y = static_cast<uint32_t>(static_cast<int32_t>(o.y) + hy - target->get().y());
-        const uint32_t type = o.objectType();
-        if (type == static_cast<uint32_t>(Pro::OBJECT_TYPE::SCENERY) || type == static_cast<uint32_t>(Pro::OBJECT_TYPE::WALL)) {
+        const ObjectType type = o.objectType();
+        if (type == ObjectType::Scenery || type == ObjectType::Wall) {
             if ((o.flags & kPictureOnly) != kPictureOnly || (o.flags & kMultihex) != 0) {
                 standIns.emplace_back(static_cast<int>(o.position), o.flags);
             }
@@ -2537,7 +2538,9 @@ void EditorWidget::showObjectContextMenu(sf::Vector2f worldPos, sf::Vector2i scr
     // nothing selected, just a filled clipboard.
     const auto& current = selectionManager->getCurrentSelection();
     const bool canCopy = std::ranges::any_of(current.items, [](const selection::SelectedItem& item) {
-        return item.isObject() || item.isTile();
+        return item.isObject()
+            || item.type == selection::SelectionType::FLOOR_TILE
+            || item.type == selection::SelectionType::ROOF_TILE;
     });
     const bool canReorder = !current.getObjects().empty();
     const MapClipboard* clipboard = mapClipboard();
@@ -2641,7 +2644,6 @@ void EditorWidget::setMode(EditorMode mode, int tileIndex, bool isRoof) {
     _tilePlacementManager->setTilePlacementMode(false, -1, false);
     _exitGridPlacementManager->setExitGridPlacementMode(false);
     _exitGridPlacementManager->setMarkExitsMode(false);
-    _playerPositionSelectionMode = false;
     // Stamp and paste share the ghost vectors, so a switch between them drops the old ghost too.
     if (mode != previousMode || (mode != EditorMode::StampPattern && mode != EditorMode::PasteClipboard)) {
         clearStampPreview();
@@ -3987,7 +3989,7 @@ std::vector<std::pair<std::shared_ptr<MapObject>, std::shared_ptr<Object>>> Edit
         if (mapObj.position != hexIndex) {
             continue;
         }
-        if (!object_query::isWallBlocker(mapObj, _resources)) {
+        if (!object_query::blocksMovement(mapObj, _resources)) {
             continue;
         }
         if (auto mapObjPtr = object->getMapObjectPtr()) {
@@ -4011,7 +4013,7 @@ std::vector<std::pair<std::shared_ptr<MapObject>, std::shared_ptr<Object>>> Edit
             continue;
         }
         MapObject& mapObj = object->getMapObject();
-        if (mapObj.position != hexIndex || mapObj.pro_pid != WallBlockers::SCROLL_BLOCKER_PID) {
+        if (mapObj.position != hexIndex || mapObj.pro_pid != WallBlockers::SCROLL_BLOCKER_PID.pid()) {
             continue;
         }
         if (auto mapObjPtr = object->getMapObjectPtr()) {

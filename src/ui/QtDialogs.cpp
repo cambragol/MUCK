@@ -77,6 +77,28 @@ QString QtDialogs::openMapFile(QWidget* parent, const QString& title) {
     return fileName;
 }
 
+QString QtDialogs::openFile(QWidget* parent, const QString& title, const QString& filter) {
+    const QString fileName = QFileDialog::getOpenFileName(
+        parent, title, getLastDirectory(), filter);
+
+    if (!fileName.isEmpty()) {
+        setLastDirectory(QFileInfo(fileName).absolutePath());
+    }
+
+    return fileName;
+}
+
+QString QtDialogs::selectDirectory(QWidget* parent, const QString& title) {
+    const QString directory = QFileDialog::getExistingDirectory(
+        parent, title, getLastDirectory());
+
+    if (!directory.isEmpty()) {
+        setLastDirectory(directory);
+    }
+
+    return directory;
+}
+
 void QtDialogs::setDialogIcon(QMessageBox* dialog) {
     if (QApplication::windowIcon().isNull() == false) {
         dialog->setWindowIcon(QApplication::windowIcon());

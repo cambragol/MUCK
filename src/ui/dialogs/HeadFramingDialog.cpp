@@ -28,8 +28,8 @@ HeadFramingDialog::HeadFramingDialog(ModToolsRunner* runner, const QString& head
     setWindowTitle(QString("Adjust Head: %1").arg(head));
     setModal(true);
     auto* main = new QVBoxLayout(this);
-    main->setContentsMargins(SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE);
-    main->setSpacing(SPACING_LOOSE);
+    main->setContentsMargins(ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE);
+    main->setSpacing(ui::theme::spacing::LOOSE);
     _framing = new HeadFramingWidget();
     _framing->setScreen(screen);
     _framing->setBackdrop(backdrop);

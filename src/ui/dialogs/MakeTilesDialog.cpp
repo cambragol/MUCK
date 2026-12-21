@@ -72,8 +72,8 @@ MakeTilesDialog::MakeTilesDialog(ModToolsRunner* runner, QWidget* parent)
 
 void MakeTilesDialog::setupUI() {
     auto* main = new QVBoxLayout(this);
-    main->setContentsMargins(SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE);
-    main->setSpacing(SPACING_LOOSE);
+    main->setContentsMargins(ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE);
+    main->setSpacing(ui::theme::spacing::LOOSE);
 
     auto* pictureRow = new QHBoxLayout();
     pictureRow->addWidget(new QLabel("Picture:"));
@@ -87,7 +87,7 @@ void MakeTilesDialog::setupUI() {
     main->addLayout(pictureRow);
 
     auto* panes = new QHBoxLayout();
-    panes->setSpacing(SPACING_LOOSE);
+    panes->setSpacing(ui::theme::spacing::LOOSE);
 
     auto* sourceBox = new QGroupBox("The picture");
     auto* sourceLayout = new QVBoxLayout(sourceBox);
@@ -126,7 +126,7 @@ void MakeTilesDialog::setupUI() {
     main->addLayout(panes, 1);
 
     auto* form = new QFormLayout();
-    form->setSpacing(SPACING_NORMAL);
+    form->setSpacing(SPACING_FORM);
 
     auto* namesRow = new QHBoxLayout();
     _prefixEdit = new QLineEdit();

@@ -525,13 +525,13 @@ TEST_CASE("Ctrl+click deselects the selected layer only (single click)", "[selec
         mgr.selectAtPosition(clickPos, SelectionMode::FLOOR_TILES);
         REQUIRE(mgr.getCurrentSelection().count() == 1);
 
-        mgr.deselectAtPosition(clickPos, SelectionMode::FLOOR_TILES);
+        mgr.deselectAtPosition(clickPos, SelectionMode::FLOOR_TILES, 0);
         CHECK_FALSE(mgr.hasSelection());
     }
 
     SECTION("FLOOR_TILES: Ctrl+click outside the selection adds nothing") {
         // Nothing selected -> a deselect click must stay a no-op (no add).
-        mgr.deselectAtPosition(clickPos, SelectionMode::FLOOR_TILES);
+        mgr.deselectAtPosition(clickPos, SelectionMode::FLOOR_TILES, 0);
         CHECK_FALSE(mgr.hasSelection());
     }
 
@@ -539,7 +539,7 @@ TEST_CASE("Ctrl+click deselects the selected layer only (single click)", "[selec
         mgr.selectAtPosition(clickPos, SelectionMode::ALL); // selects roof (top of stack)
         REQUIRE(mgr.getCurrentSelection().getRoofTileIndices().size() == 1);
 
-        mgr.deselectAtPosition(clickPos, SelectionMode::ALL);
+        mgr.deselectAtPosition(clickPos, SelectionMode::ALL, 0);
         CHECK_FALSE(mgr.hasSelection());
     }
 
@@ -550,7 +550,7 @@ TEST_CASE("Ctrl+click deselects the selected layer only (single click)", "[selec
         REQUIRE(mgr.getCurrentSelection().getFloorTileIndices().size() == 1);
         REQUIRE(mgr.getCurrentSelection().getRoofTileIndices().empty());
 
-        mgr.deselectAtPosition(clickPos, SelectionMode::ALL);
+        mgr.deselectAtPosition(clickPos, SelectionMode::ALL, 0);
         // Must remove the floor, NOT add the roof on top of it.
         CHECK_FALSE(mgr.hasSelection());
     }
@@ -565,7 +565,7 @@ TEST_CASE("Ctrl+click deselects the selected layer only (single click)", "[selec
 
         // Ctrl+click with the roof hidden must only drop the visible floor; the
         // hidden roof stays selected (deselecting a roof you can see is covered above).
-        mgr.deselectAtPosition(clickPos, SelectionMode::ALL);
+        mgr.deselectAtPosition(clickPos, SelectionMode::ALL, 0);
         CHECK(mgr.getCurrentSelection().getFloorTileIndices().empty());
         CHECK(mgr.getCurrentSelection().getRoofTileIndices().size() == 1);
     }
@@ -581,7 +581,7 @@ TEST_CASE("Shift+click adds to the selection or takes out (toggleAtPosition)", "
     const sf::Vector2f second{ 96.0f, 24.0f }; // col 3, row 1
 
     SECTION("FLOOR_TILES: a second square joins the first, and a Shift+click takes it out again") {
-        mgr.selectAtPosition(first, SelectionMode::FLOOR_TILES, 0);
+        mgr.selectAtPosition(first, SelectionMode::FLOOR_TILES);
         mgr.toggleAtPosition(second, SelectionMode::FLOOR_TILES, 0);
         CHECK(mgr.getCurrentSelection().getFloorTileIndices().size() == 2);
 
@@ -597,7 +597,7 @@ TEST_CASE("Shift+click adds to the selection or takes out (toggleAtPosition)", "
     }
 
     SECTION("ALL: the topmost item (the roof) goes in, then comes out; the floor beneath is not touched") {
-        mgr.selectAtPosition(second, SelectionMode::FLOOR_TILES, 0);
+        mgr.selectAtPosition(second, SelectionMode::FLOOR_TILES);
         mgr.toggleAtPosition(first, SelectionMode::ALL, 0);
         CHECK(mgr.getCurrentSelection().getRoofTileIndices().size() == 1);
         CHECK(mgr.getCurrentSelection().getFloorTileIndices().size() == 1);
@@ -608,9 +608,9 @@ TEST_CASE("Shift+click adds to the selection or takes out (toggleAtPosition)", "
     }
 
     SECTION("removeTilesFromSelection drops only that layer's squares") {
-        mgr.selectAtPosition(first, SelectionMode::FLOOR_TILES, 0);
+        mgr.selectAtPosition(first, SelectionMode::FLOOR_TILES);
         mgr.toggleAtPosition(second, SelectionMode::FLOOR_TILES, 0);
-        mgr.addToSelection(first, SelectionMode::ROOF_TILES, 0);
+        mgr.addToSelection(first, SelectionMode::ROOF_TILES);
         mgr.removeTilesFromSelection({ 1 * MAP_WIDTH + 1, 1 * MAP_WIDTH + 3 }, /*roof=*/false);
         CHECK(mgr.getCurrentSelection().getFloorTileIndices().empty());
         CHECK(mgr.getCurrentSelection().getRoofTileIndices().size() == 1);

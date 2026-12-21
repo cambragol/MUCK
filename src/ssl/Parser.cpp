@@ -8,6 +8,8 @@
 #include <charconv>
 #include <format>
 #include <string_view>
+#include <locale>
+#include <sstream>
 
 namespace geck::ssl {
 
@@ -790,12 +792,16 @@ namespace {
                 return makeExpr(IntLiteral{ *value }, begin, _pos);
             }
             double value = 0;
-            const auto [end, ec] = std::from_chars(token.text.data(), token.text.data() + token.text.size(), value);
-            if (ec != std::errc() || end != token.text.data() + token.text.size()) {
+            std::istringstream stream(std::string(token.text));
+            stream.imbue(std::locale::classic());
+            stream >> value;
+
+            if (!stream || !stream.eof()) {
                 --_pos;
                 error("malformed number");
                 return nullptr;
             }
+
             return makeExpr(FloatLiteral{ value }, begin, _pos);
         }
 

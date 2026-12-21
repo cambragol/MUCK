@@ -28,6 +28,7 @@
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QFileDialog>
 
 #include <algorithm>
 
@@ -66,8 +67,8 @@ AddSceneryDialog::AddSceneryDialog(ModToolsRunner* runner, QWidget* parent)
 
 void AddSceneryDialog::setupUI() {
     auto* main = new QVBoxLayout(this);
-    main->setContentsMargins(SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE);
-    main->setSpacing(SPACING_LOOSE);
+    main->setContentsMargins(ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE);
+    main->setSpacing(ui::theme::spacing::LOOSE);
 
     // picture
     auto* pictureRow = new QHBoxLayout();
@@ -83,7 +84,7 @@ void AddSceneryDialog::setupUI() {
 
     // the two panes
     auto* panes = new QHBoxLayout();
-    panes->setSpacing(SPACING_LOOSE);
+    panes->setSpacing(ui::theme::spacing::LOOSE);
 
     auto* sourceBox = new QGroupBox("Your picture: click the point that stands on the hex");
     auto* sourceLayout = new QVBoxLayout(sourceBox);
@@ -121,7 +122,7 @@ void AddSceneryDialog::setupUI() {
 
     // the piece
     auto* form = new QFormLayout();
-    form->setSpacing(SPACING_NORMAL);
+    form->setSpacing(SPACING_FORM);
 
     auto* nameRow = new QHBoxLayout();
     _nameEdit = new QLineEdit();
@@ -266,7 +267,10 @@ bool AddSceneryDialog::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void AddSceneryDialog::choosePicture() {
-    const QString path = QtDialogs::openFile(this, "Choose a Picture",
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        "Choose a Picture",
+        QDir::homePath(),
         "Pictures (*.png *.webp *.jpg *.jpeg *.bmp *.tga *.tif *.tiff);;All Files (*.*)");
     if (!path.isEmpty()) {
         loadPicture(path);

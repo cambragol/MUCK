@@ -245,7 +245,7 @@ void pressKeyDirect(InputHandler& handler, sf::Keyboard::Key key) {
 } // namespace
 
 TEST_CASE("InputHandler's flip key toggles the Draw-edge side and re-fires the preview", "[input][line][flip]") {
-    InputHandler handler;
+    Harness h;
     int previewCalls = 0;
     bool lastPreviewFlip = false;
     InputHandler::Callbacks cb;
@@ -309,7 +309,7 @@ TEST_CASE("InputHandler captures Shift for roof tile placement", "[input]") {
 }
 
 TEST_CASE("InputHandler forwards keys to the active registered-tool branch before global handlers", "[input][tools]") {
-    InputHandler handler;
+    Harness h;
     int toolKeys = 0;
     bool deleteCalled = false;
     InputHandler::Callbacks cb;

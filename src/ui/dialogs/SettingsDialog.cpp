@@ -24,6 +24,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QCheckBox>
+#include <QFileDialog>
 #include <array>
 #include <spdlog/spdlog.h>
 
@@ -113,8 +114,12 @@ void SettingsDialog::setupTabs() {
 void SettingsDialog::setupModToolsTab() {
     _modToolsTab = new QWidget();
     auto* layout = new QVBoxLayout(_modToolsTab);
-    layout->setContentsMargins(SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE);
-    layout->setSpacing(SPACING_NORMAL);
+    layout->setContentsMargins(
+        ui::theme::spacing::LOOSE,
+        ui::theme::spacing::LOOSE,
+        ui::theme::spacing::LOOSE,
+        ui::theme::spacing::LOOSE);
+    layout->setSpacing(ui::theme::spacing::LOOSE);
 
     auto* intro = new QLabel(
         "The Tools menu (Add Scenery from Picture, Apply New Art, and the copy and name entries on the "
@@ -130,7 +135,7 @@ void SettingsDialog::setupModToolsTab() {
     layout->addWidget(intro);
 
     auto* form = new QFormLayout();
-    form->setSpacing(SPACING_NORMAL);
+    form->setSpacing(SPACING_FORM);
 
     auto* rootRow = new QHBoxLayout();
     _modToolsRootEdit = new QLineEdit();
@@ -141,7 +146,8 @@ void SettingsDialog::setupModToolsTab() {
     rootRow->addWidget(_modToolsRootEdit, 1);
     auto* rootBrowse = new QPushButton("Browse...");
     connect(rootBrowse, &QPushButton::clicked, this, [this]() {
-        const QString dir = QtDialogs::selectDirectory(this, "Choose the Mod Folder");
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, "Choose the Mod Folder", QDir::homePath());
         if (!dir.isEmpty()) {
             _modToolsRootEdit->setText(QDir::toNativeSeparators(dir));
         }
@@ -157,7 +163,9 @@ void SettingsDialog::setupModToolsTab() {
     pythonRow->addWidget(_pythonEdit, 1);
     auto* pythonBrowse = new QPushButton("Browse...");
     connect(pythonBrowse, &QPushButton::clicked, this, [this]() {
-        const QString exe = QtDialogs::openFile(this, "Choose Python", "Python (python*.exe python*);;All Files (*)");
+        const QString exe = QFileDialog::getOpenFileName(
+            this, "Choose Python", QDir::homePath(),
+            "Python (python*.exe python*);;All Files (*)");
         if (!exe.isEmpty()) {
             _pythonEdit->setText(QDir::toNativeSeparators(exe));
         }

@@ -177,23 +177,6 @@ std::unique_ptr<MapObject> MapReader::readObjectAt(const std::vector<uint8_t>& d
     return object;
 }
 
-// An object's inventory: each entry is its stack count, then the item, which can
-// carry an inventory of its own (a bag in a pack). The engine reads it the same
-// way, recursively; reading one level only loses the stream on a nested bag.
-void MapReader::readInventory(MapObject& object) {
-    if (object.objects_in_inventory == 0) {
-        return;
-    }
-    object.inventory.reserve(object.objects_in_inventory);
-    for (size_t i = 0; i < object.objects_in_inventory; ++i) {
-        uint32_t amount = read_be_u32();
-        std::unique_ptr<MapObject> subobject = readMapObject();
-        subobject->amount = amount;
-        readInventory(*subobject);
-        object.inventory.push_back(std::move(subobject));
-    }
-}
-
 // TODO: split
 std::unique_ptr<Map> MapReader::read() {
 

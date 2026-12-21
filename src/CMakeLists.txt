@@ -259,14 +259,13 @@ set(GECK_APP_SOURCES
     ui/tools/ExitGridContext.h
     ui/tools/ExitGridPlacementManager.h
     ui/tools/ExitGridPlacementManager.cpp
-    ui/tools/FillBrushTool.h
+    editing/tools/FillBrushTool.h
     ui/tools/EraserBrushTool.h
     ui/tools/RoadBrushTool.h
     ui/tools/SprayTool.h
-    ui/tools/ITool.h
-    ui/tools/PluginToolHost.h
-    ui/tools/ToolRegistry.h
-    ui/tools/ToolRegistry.cpp
+    editing/tools/ITool.h
+    editing/tools/ToolRegistry.h
+    editing/tools/ToolRegistry.cpp
     # Loaders (kept from state system)
     # Background loaders
     state/loader/Loader.h
@@ -862,7 +861,7 @@ if(GECK_BUILD_CLI)
         cli/GvarRefs.h
         cli/GvarRefs.cpp
         cli/MapEditTools.h
-        cli/MapEditTools.cpp)
+        cli/MapEditTools.cpp
         cli/CritterCombatFlags.h
         cli/EngineTile.h
         cli/IntDisassembler.h

@@ -139,6 +139,8 @@ public:
     std::filesystem::path getGameDataDirectory() const;
     void setGameDataDirectory(const std::filesystem::path& location);
 
+    void autoDetectGameLocation();
+
     // Auto-detection helpers
     static std::vector<std::filesystem::path> detectFallout2Installations();
 

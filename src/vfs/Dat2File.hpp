@@ -149,7 +149,6 @@ private:
                 geck::DeflateContainer::Zlib,
                 m_datEntry->getDecompressedSize());
         }
-        }
 
         m_IsOpened = true;
         return true;

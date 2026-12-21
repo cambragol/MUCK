@@ -337,8 +337,11 @@ TEST_CASE("README pictures of editing", "[.readme]") {
     std::unique_ptr<geck::Map> loaded;
     {
         geck::LoadingWidget loading(&window);
-        loading.addLoader(std::make_unique<geck::MapLoader>(resources, "maps/arvillag.map", -1, false,
-            [&loaded](std::unique_ptr<geck::Map> map) { loaded = std::move(map); }));
+        loading.addLoader(std::make_unique<geck::MapLoader>(
+            resources, "maps/arvillag.map", false,
+            [&loaded](std::unique_ptr<geck::Map> map) {
+                loaded = std::move(map);
+            }));
         loading.exec();
     }
     REQUIRE(loaded);

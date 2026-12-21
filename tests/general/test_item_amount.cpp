@@ -12,7 +12,7 @@ namespace {
 Pro ammoPro(uint32_t box) {
     Pro pro{ std::filesystem::path("test.pro") };
     pro.header.PID = 0x00000023; // an item
-    pro.setObjectSubtypeId(static_cast<unsigned int>(Pro::ITEM_TYPE::AMMO));
+    pro.setObjectSubtypeId(static_cast<unsigned int>(geck::ItemType::Ammo));
     pro.ammoData.quantity = box;
     return pro;
 }
@@ -54,7 +54,7 @@ TEST_CASE("Other items count items", "[item]")
 {
     Pro pro{ std::filesystem::path("test.pro") };
     pro.header.PID = 0x00000028;
-    pro.setObjectSubtypeId(static_cast<unsigned int>(Pro::ITEM_TYPE::DRUG));
+    pro.setObjectSubtypeId(static_cast<unsigned int>(geck::ItemType::Drug));
     MapObject o;
     geck::setItemAmount(o, pro, 7);
     REQUIRE(o.amount == 7u);

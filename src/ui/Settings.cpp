@@ -58,6 +58,8 @@ std::vector<Settings::DetectedInstallation> installationCandidates() {
     return candidates;
 }
 
+} // namespace
+
 Settings::Settings() = default;
 
 QString Settings::getSettingsFilePath() const {
@@ -296,21 +298,6 @@ QJsonObject Settings::toJson() const {
 void Settings::fromJson(const QJsonObject& json) {
     if (json.contains("dataPaths")) {
         setDataPaths(jsonArrayToPathVector(json["dataPaths"].toArray()));
-    }
-    spdlog::info("Settings::fromJson - after initial dataPaths parse: _version='{}' (expected '{}'), "
-                 "_dataPaths has {} entries",
-        _version.toStdString(), SETTINGS_VERSION, _dataPaths.size());
-
-    // One-time migration: settings written before DATs were explicit stored only folders and relied on
-    // silent nested-mounting of master.dat/critter.dat. Expand those folders so the DATs become listed,
-    // manageable entries (matching the order they were mounted in).
-    if (_version != SETTINGS_VERSION) {
-        spdlog::warn("Settings::fromJson - version mismatch ('{}' != '{}'), running expandDataPaths "
-                     "migration on {} existing entries",
-            _version.toStdString(), SETTINGS_VERSION, _dataPaths.size());
-        setDataPaths(util::expandDataPaths(_dataPaths));
-        _version = SETTINGS_VERSION;
-        spdlog::warn("Settings::fromJson - after migration: _dataPaths now has {} entries", _dataPaths.size());
     }
 
     // Read after the data paths (setDataPaths clears an unlisted marker); tolerate a hand-edited

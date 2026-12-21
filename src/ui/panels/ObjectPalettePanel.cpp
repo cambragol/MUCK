@@ -680,6 +680,10 @@ void ObjectPalettePanel::onObjectClicked(int objectIndex) {
 
     spdlog::debug("ObjectPalettePanel: Selected object {} in category {}",
         objectIndex, static_cast<int>(_currentCategory));
+
+    if (objectIndex >= 0) {
+        emit objectSelected(objectIndex, _currentCategory);
+    }
 }
 
 void ObjectPalettePanel::onCategoryChanged(int tabIndex) {

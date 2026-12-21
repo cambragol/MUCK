@@ -1210,7 +1210,7 @@ int runMapEditCommand(const std::vector<std::string>& args, const char* program)
 
     spdlog::set_level(spdlog::level::off);
     geck::resource::GameResources resources;
-    mountData(resources, ma.dataPaths, program);
+    geck::cli::mountDataPaths(resources, ma.dataPaths, program);
 
     geck::cli::StripExitGridsOptions opts;
     opts.mapPath = ma.mapPath;
@@ -1270,7 +1270,7 @@ std::optional<int> runProducingCommand(geck::resource::GameResources& resources,
 }
 
 // The map and world analysis subcommands; analyze is the default.
-int runAnalysisCommand(geck::resource::GameResources& resources, const CliArgs& cli) {
+int runAnalysisCommand(geck::resource::GameResources& resources, const CliArgs& cli, const char* program) {
     if (cli.reachability) {
         return geck::cli::analyzeReachability(resources, cli.reach, std::cout);
     }
@@ -1283,7 +1283,7 @@ int runAnalysisCommand(geck::resource::GameResources& resources, const CliArgs& 
     if (cli.townLabel) {
         if (cli.townLabelOpts.text.empty() || cli.townLabelOpts.outPath.empty()) {
             std::cerr << "error: town-label needs --text and --out\n";
-            printUsage(argv[0]);
+            printUsage(program);
             return 2;
         }
         return geck::cli::makeTownLabel(resources, cli.townLabelOpts, std::cout);
@@ -1355,7 +1355,7 @@ int runCli(int argc, char** argv) {
     if (const auto exitCode = runProducingCommand(resources, cli); exitCode.has_value()) {
         return *exitCode;
     }
-    return runAnalysisCommand(resources, cli);
+    return runAnalysisCommand(resources, cli, argv[0]);
 }
 
 } // namespace

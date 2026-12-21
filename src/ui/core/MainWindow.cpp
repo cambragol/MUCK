@@ -796,8 +796,7 @@ void MainWindow::setupMenuBar() {
         QAction* action = addMenuAction(_editMenu, ":/icons/actions/eraser.svg", text, [this, roof]() {
             if (_currentEditorWidget) {
                 _currentEditorWidget->eraseSelectedTiles(roof);
-            }
-        }, QKeySequence(), roof ? "Empty the roof of every selected square (one undo step)" : "Empty the floor of every selected square (one undo step)");
+            } }, nullptr, roof ? "Empty the roof of every selected square (one undo step)" : "Empty the floor of every selected square (one undo step)");
         action->setEnabled(false);
         return action;
     };
@@ -812,8 +811,7 @@ void MainWindow::setupMenuBar() {
         addMenuAction(_editMenu, QString(), text, [this, step]() {
             if (_currentEditorWidget) {
                 _currentEditorWidget->reorderSelectedObjects(step);
-            }
-        }, QKeySequence(), statusTip);
+            } }, nullptr, statusTip);
     };
     addReorderAction("Bring to &Front\tHome", object_order::Step::BringToFront, "Draw the selected objects over everything else");
     addReorderAction("Bring F&orward\tPgUp", object_order::Step::BringForward, "Draw the selected objects over the next object they overlap");
@@ -1052,26 +1050,27 @@ void MainWindow::setupMenuBar() {
     // New art through the mod's own tools (Preferences > Mod Tools); see ui/assets/ModToolsRunner.h.
     _toolsMenu = _menuBar->addMenu("&Tools");
     addMenuAction(_toolsMenu, QString(), "Add &Scenery from Picture...", &MainWindow::showAddSceneryDialog,
-        QKeySequence(), "Turn a render or photo into a new scenery piece");
+        nullptr, "Turn a render or photo into a new scenery piece");
     addMenuAction(_toolsMenu, QString(), "Cut &Building into Walls...", &MainWindow::showCutBuildingDialog,
-        QKeySequence(), "Cut a building render into wall pieces, one per hex, and a stamp that lays them down");
+        nullptr, "Cut a building render into wall pieces, one per hex, and a stamp that lays them down");
     addMenuAction(_toolsMenu, QString(), "Make &Tiles from Picture...", &MainWindow::showMakeTilesDialog,
-        QKeySequence(), "Turn a top-down picture of a surface into new floor or roof tiles, and a stamp that lays a patch");
+        nullptr, "Turn a top-down picture of a surface into new floor or roof tiles, and a stamp that lays a patch");
     addMenuAction(_toolsMenu, QString(), "Make &Critter from 3D Model...", &MainWindow::showMakeCritterDialog,
-        QKeySequence(), "Turn a 3D model of a person into a critter with every animation, on the mod's 3D rigging");
+        nullptr, "Turn a 3D model of a person into a critter with every animation, on the mod's 3D rigging");
     addMenuAction(_toolsMenu, QString(), "Make Talking &Head from 3D Model...", &MainWindow::showMakeTalkingHeadDialog,
-        QKeySequence(), "Turn a 3D model of a head into a talking head with its moods and mouths, and give it voiced lines");
+        nullptr, "Turn a 3D model of a head into a talking head with its moods and mouths, and give it voiced lines");
     addMenuAction(_toolsMenu, QString(), "Make &World Map from Picture...", &MainWindow::showMapMaker,
-        QKeySequence(),
+        nullptr,
         "Open the Fallout Map Maker: a picture of a map painted as a Fallout world map, with towns, craters and "
         "the game's circles set by clicking, saved as a picture and as the game's worldmap tiles");
-    addMenuAction(_toolsMenu, QString(), "Make Town &Label...", &MainWindow::showTownLabelDialog, QKeySequence(),
+    addMenuAction(_toolsMenu, QString(), "Make Town &Label...", &MainWindow::showTownLabelDialog, nullptr,
         "Set a place's name as a world map town list label, in the letters of Fallout 2's own labels");
-    addMenuAction(_toolsMenu, QString(), "&Apply New Art...", &MainWindow::applyNewArt, QKeySequence(),
+    addMenuAction(_toolsMenu, QString(), "&Apply New Art...", &MainWindow::applyNewArt, nullptr,
         "Save the map, close M.U.C.K., deploy the mod with the new art, and open it again on this map");
+
     _toolsMenu->addSeparator();
-    addMenuAction(_toolsMenu, ":/icons/actions/settings.svg", "Mod Tools &Setup...", &MainWindow::showPreferences,
-        QKeySequence(), "Where the mod's tools are (Preferences > Mod Tools)");
+
+    addMenuAction(_toolsMenu, ":/icons/actions/settings.svg", "Mod Tools &Setup...", [this]() { showPreferences(); }, nullptr, "Where the mod's tools are (Preferences > Mod Tools)");
 
     _helpMenu = _menuBar->addMenu("&Help");
     // The discoverability half of the keybinding work: one place that lists every shortcut, which
@@ -1493,8 +1492,8 @@ void MainWindow::applyBrushTool(bool checked) {
     bool ok = false;
     if (toolId == QLatin1String(SprayTool::ID.data(), static_cast<qsizetype>(SprayTool::ID.size()))) {
         // the object palette's piece; another game's piece comes into the mod first, by placing one
-        const ObjectInfo* info = _objectPalettePanel && _objectPalettePanel->hasSelectedObject()
-            ? _objectPalettePanel->getObjectInfo(_objectPalettePanel->getSelectedObjectIndex(), _objectPalettePanel->getCurrentCategory())
+        const ObjectInfo* info = _objectPalettePanel
+            ? _objectPalettePanel->selectedObjectInfo()
             : nullptr;
         if (!info || !info->pro) {
             statusBar()->showMessage(QStringLiteral("Spray: pick a piece in the Object Palette first"), 6000);

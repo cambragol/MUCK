@@ -83,7 +83,7 @@ HeadLookWidget::HeadLookWidget(QWidget* parent)
     : QWidget(parent) {
     auto* main = new QVBoxLayout(this);
     main->setContentsMargins(0, 0, 0, 0);
-    main->setSpacing(SPACING_NORMAL);
+    main->setSpacing(ui::theme::spacing::NORMAL);
     const auto picture = [](const char* name, int height) {
         auto* label = new QLabel();
         label->setObjectName(name);
@@ -93,11 +93,11 @@ HeadLookWidget::HeadLookWidget(QWidget* parent)
         return label;
     };
     auto* pictures = new QHBoxLayout();
-    pictures->setSpacing(SPACING_TIGHT);
+    pictures->setSpacing(ui::theme::spacing::TIGHT);
     _facePicture = picture("lookFace", FACE_H);
     pictures->addWidget(_facePicture, 0, Qt::AlignTop);
     auto* side = new QVBoxLayout();
-    side->setSpacing(SPACING_TIGHT);
+    side->setSpacing(ui::theme::spacing::TIGHT);
     _eyesPicture = picture("lookEyes", EYES_H);
     _gamePicture = picture("lookGame", GAME_H);
     _gamePicture->setToolTip("The head at the game's own size and in its colours");

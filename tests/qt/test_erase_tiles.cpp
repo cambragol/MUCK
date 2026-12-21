@@ -15,7 +15,7 @@
 #include "format/map/Tile.h"
 #include "selection/SelectionDataProvider.h"
 #include "selection/SelectionManager.h"
-#include "ui/input/InputHandler.h"
+#include "editing/input/InputHandler.h"
 #include "ui/tiles/TilePlacementContext.h"
 #include "ui/tiles/TilePlacementManager.h"
 #include "ui/tools/EraseTilesTool.h"
@@ -234,9 +234,9 @@ TEST_CASE("Erase Selected Floor empties the selected squares and takes them out 
     TilePlacementManager tiles(host);
     // Three floor squares (columns 1, 2 and 3 of row 0) and one roof square selected.
     for (const float x : { 40.f, 70.f, 100.f }) {
-        host.selection.addToSelection({ x, 5.f }, SelectionMode::FLOOR_TILES, 0);
+        host.selection.addToSelection({ x, 5.f }, SelectionMode::FLOOR_TILES);
     }
-    host.selection.addToSelection({ 200.f, 5.f }, SelectionMode::ROOF_TILES, 0);
+    host.selection.addToSelection({ 200.f, 5.f }, SelectionMode::ROOF_TILES);
     host.square(3).setFloor(EMPTY); // one of them has no floor already
     REQUIRE(host.selection.getCurrentSelection().getFloorTileIndices().size() == 3);
 

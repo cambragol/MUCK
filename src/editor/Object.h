@@ -56,7 +56,6 @@ public:
     [[nodiscard]] const Frm* getFrm() const noexcept { return _frm; }
 
     void setHexPosition(const Hex& hex);
-    void setHexPosition(const Hex& hex);
 
     /// Re-seats the sprite on its hex, e.g. after the MapObject's pixel offset changed.
     void refreshPosition();
@@ -95,5 +94,6 @@ public:
 private:
     static sf::Texture& createBlankTexture();
     void placeSprite();
+};
 
 } // namespace geck

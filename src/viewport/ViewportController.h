@@ -106,7 +106,6 @@ public:
      */
     float getZoomLevel() const { return _zoomLevel; }
 
-private:
     // Sets the zoom level (clamped to the valid range), keeping the view centre.
     void setZoomLevel(float zoom);
 

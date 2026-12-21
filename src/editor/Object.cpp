@@ -36,17 +36,16 @@ Object::Object(const Frm* frm)
     }
 }
 
-const sf::Texture& Object::blankTexture() {
+sf::Texture& Object::createBlankTexture() {
     // Intentionally leaked: this tiny 1x1 texture must outlive the OpenGL context.
-    // Static sf::Texture objects are destroyed during __cxa_finalize after the GL
-    // context is gone, causing a crash in sf::Texture::~Texture().  Heap-allocating
-    // without delete avoids the static destruction order problem entirely.
+    // Static sf::Texture objects are destroyed after the GL context is gone.
     static sf::Texture* texture = [] {
         auto* t = new sf::Texture();
         sf::Image blankImage{ sf::Vector2u{ 1, 1 }, sf::Color::Transparent };
         [[maybe_unused]] const bool loadSuccess = t->loadFromImage(blankImage);
         return t;
     }();
+
     return *texture;
 }
 
@@ -133,13 +132,14 @@ int Object::height() const {
     return _frm->directions().at(_direction).frames().at(0).height();
 }
 
-void Object::setDirection(Rotation direction) {
+void Object::setDirection(ObjectDirection direction) {
     _direction = static_cast<int>(direction);
 
     // Clamp out-of-range direction index. arcaves.map has one scrblk object with an
     // invalid direction that triggers this.
     if (_frm->directions().size() <= static_cast<size_t>(_direction) || _direction < 0) {
-        spdlog::error("Object has orientation index {} but the FRM has only [{}] orientations", _direction, _frm->directions().size());
+        spdlog::error("Object has orientation index {} but the FRM has only [{}] orientations",
+            _direction, _frm->directions().size());
         _direction = 0;
     }
 
@@ -148,13 +148,16 @@ void Object::setDirection(Rotation direction) {
     }
 
     auto first_frame = _frm->directions().at(_direction).frames().at(0);
-
     uint16_t left = 0;
     uint16_t top = static_cast<uint16_t>(_direction * _frm->maxFrameHeight());
     uint16_t width = first_frame.width();
     uint16_t height = first_frame.height();
 
     _sprite.setTextureRect({ { left, top }, { width, height } });
+}
+
+void Object::setDirection(Rotation direction) {
+    setDirection(static_cast<ObjectDirection>(static_cast<int>(direction)));
 }
 
 void Object::rotate() {

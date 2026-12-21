@@ -9,6 +9,7 @@
 
 #include "support/TempFile.h"
 
+using geck::test::TempDir;
 using geck::test::writeFile;
 
 namespace {
@@ -312,30 +313,30 @@ TEST_CASE("ensureFallbackDataPath skips a fallback directory that does not exist
 // =============================================================================
 
 TEST_CASE("providesGameData: a master.dat entry or a folder of loose game data, not a folder holding a DAT", "[paths]") {
-    TempDir tmp;
-    const auto game = tmp.root / "Fallout 2";
+    const geck::test::TempDir tmp{ "provides-game-data" };
+    const auto game = tmp.path() / "Fallout 2";
     createFallout2DataLayout(game);
-    const auto resources = tmp.root / "gecko" / "resources";
-    touchFile(resources / "art" / "tiles" / "blank.frm");
+    const auto resources = tmp.path() / "gecko" / "resources";
+    writeFile(resources / "art" / "tiles" / "blank.frm", "");
 
     REQUIRE_FALSE(geck::util::providesGameData({}));
     REQUIRE_FALSE(geck::util::providesGameData({ resources }));
     // DataFileSystem mounts a folder's loose files only; its master.dat is an entry of its own.
     REQUIRE_FALSE(geck::util::providesGameData({ resources, game }));
     REQUIRE(geck::util::providesGameData({ resources, game / "master.dat", game }));
-    REQUIRE_FALSE(geck::util::providesGameData({ tmp.root / "gone" / "master.dat" }));
+    REQUIRE_FALSE(geck::util::providesGameData({ tmp.path() / "gone" / "master.dat" }));
 
-    const auto extracted = tmp.root / "extracted";
-    touchFile(extracted / "color.pal");
-    touchFile(extracted / "art" / "tiles" / "tiles.lst");
+    const auto extracted = tmp.path() / "extracted";
+    writeFile(extracted / "color.pal", "");
+    writeFile(extracted / "art" / "tiles" / "tiles.lst", "");
     REQUIRE(geck::util::providesGameData({ resources, extracted }));
 }
 
 TEST_CASE("gameLocationDataPaths lists an install the way Add Path does, from any of its spellings", "[paths]") {
-    TempDir tmp;
-    const auto game = tmp.root / "Fallout 2";
+    const geck::test::TempDir tmp{ "game-location-data-paths" };
+    const auto game = tmp.path() / "Fallout 2";
     createFallout2DataLayout(game);
-    touchFile(game / "fallout2.exe");
+    writeFile(game / "fallout2.exe", "");
     const std::vector<std::filesystem::path> expected{ game / "master.dat", game / "critter.dat", game };
 
     REQUIRE(geck::util::gameLocationDataPaths(game) == expected);
@@ -343,8 +344,8 @@ TEST_CASE("gameLocationDataPaths lists an install the way Add Path does, from an
     REQUIRE(geck::util::gameLocationDataPaths(game / "fallout2.exe") == expected);
 
     REQUIRE(geck::util::gameLocationDataPaths({}).empty());
-    REQUIRE(geck::util::gameLocationDataPaths(tmp.root / "nowhere").empty());
-    const auto modOnly = tmp.root / "mod";
+    REQUIRE(geck::util::gameLocationDataPaths(tmp.path() / "nowhere").empty());
+    const auto modOnly = tmp.path() / "mod";
     mkdirs(modOnly / "data");
     REQUIRE(geck::util::gameLocationDataPaths(modOnly).empty()); // no master.dat: not a game
 }
@@ -410,9 +411,9 @@ TEST_CASE("parseSteamLibraryFolders reads the pre-2021 libraryfolders.vdf", "[pa
 }
 
 TEST_CASE("steamLibraryFolders finds a Fallout 2 in a library on another drive", "[paths][steam]") {
-    TempDir tmp;
-    const auto steam = tmp.root / "Steam";
-    const auto library = tmp.root / "SteamLibrary";
+    const geck::test::TempDir tmp{ "steam-library-folders" };
+    const auto steam = tmp.path() / "Steam";
+    const auto library = tmp.path() / "SteamLibrary";
     const auto game = library / "steamapps" / "common" / "Fallout 2";
     createFallout2DataLayout(game);
     mkdirs(steam / "steamapps");
@@ -440,8 +441,8 @@ TEST_CASE("steamLibraryFolders finds a Fallout 2 in a library on another drive",
 }
 
 TEST_CASE("gameProgram finds the program Play starts in a game's folder", "[paths][play]") {
-    TempDir tmp;
-    const auto game = tmp.root / "Fallout 2";
+    const geck::test::TempDir tmp{ "game-program" };
+    const auto game = tmp.path() / "Fallout 2";
     createFallout2DataLayout(game);
     REQUIRE(geck::util::gameProgram(game).empty());
 

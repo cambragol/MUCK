@@ -219,7 +219,7 @@ void MapSpriteLoader::updateTileSprite(
 
     if (!tilePath) {
         auto screenPos = indexToScreenPosition(tileIndex, isRoof);
-        sprites[tileIndex].setTexture(blankTexture());
+        sprites[tileIndex].setTexture(Object::blankTexture());
         sprites[tileIndex].setColor(TileColors::transparent());
         sprites[tileIndex].setPosition({
             static_cast<float>(screenPos.x),

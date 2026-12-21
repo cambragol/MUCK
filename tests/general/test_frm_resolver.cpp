@@ -102,12 +102,23 @@ TEST_CASE("resolveFid resolves critters by base name", "[frm_resolver]") {
 // The name in critters.lst ends at the comma, whatever its length: Make Critter takes three to six letters, and a
 // critter with five was looked for under its name and the comma, so it was not drawn at all.
 TEST_CASE("resolve finds a critter whose name is not six letters", "[resource][frm]") {
-    FixtureResources fx;
-    writeFile(fx.root / "art/critters/critters.lst",
-        "hmwarr,Tribal Warrior\nhmbob,11,1\nbob,11\nhmbori,11\nlongname,11,1\nhmlast\nhmgap ,11\nhmbee\n");
-    auto& resolver = fx.resources.frmResolver();
-    const auto critter = [&](uint32_t index) {
-        return resolver.resolve((static_cast<uint32_t>(Frm::FRM_TYPE::CRITTER) << 24) | index);
+    geck::test::DataTree fx{ "geck_critter_name_test" };
+
+    fx.write("art/critters/critters.lst",
+        "hmwarr,Tribal Warrior\n"
+        "hmbob,11,1\n"
+        "bob,11\n"
+        "hmbori,11\n"
+        "longname,11,1\n"
+        "hmlast\n"
+        "hmgap ,11\n"
+        "hmbee\n");
+
+    auto& resolver = fx.mount().frmResolver();
+
+    const auto critter = [&resolver](uint32_t index) {
+        return resolver.resolve(
+            geck::FrmId(geck::ObjectType::Critter, index).fid());
     };
 
     CHECK(critter(0) == "art/critters/hmwarraa.frm");
@@ -119,10 +130,11 @@ TEST_CASE("resolve finds a critter whose name is not six letters", "[resource][f
     CHECK(critter(6) == "art/critters/hmgapaa.frm");
     CHECK(critter(7) == "art/critters/hmbeeaa.frm");
 
-    for (const uint32_t index : { 0u, 1u, 2u, 4u, 5u, 6u, 7u }) { // and back, to the same line of the list
+    for (const uint32_t index : { 0u, 1u, 2u, 4u, 5u, 6u, 7u }) {
         const auto fid = resolver.resolveFid(critter(index));
         REQUIRE(fid.has_value());
-        CHECK(typeByte(*fid) == static_cast<uint32_t>(Frm::FRM_TYPE::CRITTER));
+
+        CHECK(geck::FrmId(*fid).objectType() == geck::ObjectType::Critter);
         CHECK((*fid & 0xFFF) == index);
     }
 }

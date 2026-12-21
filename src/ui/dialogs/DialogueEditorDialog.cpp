@@ -95,8 +95,8 @@ DialogueEditorDialog::~DialogueEditorDialog() {
 
 void DialogueEditorDialog::setupUI() {
     auto* main = new QHBoxLayout(this);
-    main->setContentsMargins(SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE);
-    main->setSpacing(SPACING_LOOSE);
+    main->setContentsMargins(ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE);
+    main->setSpacing(ui::theme::spacing::LOOSE);
     auto* left = new QVBoxLayout();
     _screen = new DialogueScreenWidget();
     _screen->setObjectName("dialogueScreen");

@@ -61,7 +61,6 @@ public:
         static const std::string NO_BASE_PATH;
         return NO_BASE_PATH;
     }
-    }
 
     [[nodiscard]] const std::string& VirtualPath() const override {
         [[maybe_unused]] auto lock = vfspp::MultiThreadedPolicy::Lock(m_Mutex);

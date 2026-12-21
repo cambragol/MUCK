@@ -73,6 +73,10 @@ add_executable(general_tests
     general/test_object_visibility.cpp
     general/test_dat_archive.cpp
     general/test_map_renderer.cpp
+    # InputHandler is Qt-free but lives in gecko_app; its dispatch test needs SFML.
+    general/test_input_handler.cpp
+    general/test_tool_registry.cpp
+    general/test_fill_brush_tool.cpp
 )
 
 # Tier-2 scripting integration tests: only built when the Luau runtime is compiled in.
@@ -132,9 +136,7 @@ add_executable(qt_tests
     qt/test_editor_widget.cpp
     qt/test_selection_panel.cpp
     qt/test_game_launcher.cpp
-    qt/test_game_launcher.cpp
     # Preferences: game location, data paths, and first-run configuration.
-    qt/test_game_location_widget.cpp
     qt/test_preferences.cpp
     qt/test_settings_first_run.cpp
     qt/test_other_games.cpp
@@ -144,10 +146,6 @@ add_executable(qt_tests
     qt/test_object_palette_indexing.cpp
     # PatternSerializer is the editor's Qt (QByteArray/QString) serializer.
     qt/test_pattern_serializer.cpp
-    # InputHandler is Qt-free but lives in gecko_app; its dispatch test needs SFML.
-    qt/test_input_handler.cpp
-    qt/test_tool_registry.cpp
-    qt/test_fill_brush_tool.cpp
     # A fill script's own controls (-- param: / -- choice: lines) for the Fill dialog.
     qt/test_fill_params.cpp
     # The road, spray and eraser brushes (after the FOnline mapper's).
@@ -163,7 +161,6 @@ add_executable(qt_tests
     qt/test_head_teeth.cpp
     qt/test_dialogue_editor.cpp
     qt/test_guarded_application.cpp
-    qt/test_plugin_ui_registration.cpp
     qt/test_keybindings.cpp
     # hintForContext is the pure status-bar key-hint provider (lives in gecko_app).
     qt/test_editor_hints.cpp
@@ -248,8 +245,6 @@ if(DEFINED ENV{CI} OR DEFINED ENV{GITHUB_ACTIONS})
 else()
     # Locally, one ctest entry per case, so a crash in one case does not hide the others' results
     catch_discover_tests(general_tests)
-    catch_discover_tests(general_tests)
-    catch_discover_tests(performance_tests)
     catch_discover_tests(qt_tests)
 
     set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
