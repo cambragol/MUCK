@@ -37,7 +37,10 @@ int stripExitGrids(resource::GameResources& resources, const StripExitGridsOptio
         out << "no exit grid markers found - nothing to remove\n";
     }
 
-    MapWriter writer(makeProtoLoader(resources));
+    MapWriter writer{ [&resources](int32_t pid) {
+        return resources.loadPro(static_cast<uint32_t>(pid));
+    } };
+
     writer.openFile(options.outPath);
     if (!writer.write(mapFile)) {
         out << "error: failed to write map: " << options.outPath << "\n";

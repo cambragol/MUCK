@@ -152,7 +152,7 @@ HeadFramingWidget::HeadFramingWidget(QWidget* parent)
     : QWidget(parent) {
     auto* main = new QVBoxLayout(this);
     main->setContentsMargins(0, 0, 0, 0);
-    main->setSpacing(SPACING_NORMAL);
+    main->setSpacing(ui::theme::spacing::NORMAL);
     _canvas = new Canvas(this);
     main->addWidget(_canvas, 0, Qt::AlignHCenter);
 

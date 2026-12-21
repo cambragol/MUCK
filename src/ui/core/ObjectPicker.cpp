@@ -1,7 +1,6 @@
 #include "ObjectPicker.h"
 
 #include <algorithm>
-#include <iterator>
 #include <spdlog/spdlog.h>
 
 #include "editor/Object.h"
@@ -22,8 +21,11 @@ std::vector<std::shared_ptr<Object>> ObjectPicker::objectsAtPosition(sf::Vector2
     // the topmost-drawn object first: the pick then matches exactly what the user sees, and
     // repeated clicks cycle stacked objects from top to bottom.
     const auto& objects = _session.objects();
-    for (const std::size_t i : game_draw_order::drawOrder(game_draw_order::drawKeys(objects))) {
+
+    for (const std::size_t i :
+        game_draw_order::drawOrder(game_draw_order::drawKeys(objects))) {
         const auto& object = objects[i];
+
         if (isObjectVisible(object->getMapObject(), _session.visibility())
             && isPointInSpritePixel(worldPos, object->getSprite())) {
             objectsAtPos.push_back(object);

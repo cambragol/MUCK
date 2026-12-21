@@ -81,8 +81,8 @@ MakeCritterDialog::~MakeCritterDialog() = default;
 
 void MakeCritterDialog::setupUI() {
     auto* main = new QVBoxLayout(this);
-    main->setContentsMargins(SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE);
-    main->setSpacing(SPACING_LOOSE);
+    main->setContentsMargins(ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE);
+    main->setSpacing(ui::theme::spacing::LOOSE);
 
     auto* modelRow = new QHBoxLayout();
     modelRow->addWidget(new QLabel("Model:"));
@@ -96,7 +96,7 @@ void MakeCritterDialog::setupUI() {
     main->addLayout(modelRow);
 
     auto* panes = new QHBoxLayout();
-    panes->setSpacing(SPACING_LOOSE);
+    panes->setSpacing(ui::theme::spacing::LOOSE);
 
     auto* modelBox = new QGroupBox("The model");
     auto* modelLayout = new QVBoxLayout(modelBox);
@@ -168,7 +168,7 @@ void MakeCritterDialog::setupUI() {
     main->addLayout(panes, 1);
 
     auto* form = new QFormLayout();
-    form->setSpacing(SPACING_NORMAL);
+    form->setSpacing(SPACING_FORM);
 
     auto* lookRow = new QHBoxLayout();
     _kindCombo = new QComboBox();
@@ -337,7 +337,7 @@ QWidget* MakeCritterDialog::makeShapeTab() {
     _body->setFixedSize(MARKS_W, BODY_H);
     layout->addWidget(_body);
     auto* grid = new QGridLayout();
-    grid->setHorizontalSpacing(SPACING_NORMAL);
+    grid->setHorizontalSpacing(ui::theme::spacing::NORMAL);
     int i = 0;
     for (const ShapeSetting& s : shapeSettings()) {
         const QString name = s.name;

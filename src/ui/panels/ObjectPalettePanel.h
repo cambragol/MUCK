@@ -1,13 +1,17 @@
 #pragma once
 
-#include "ui/common/BasePanel.h"
 #include "ui/palette/PaletteModel.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/palette/PaletteView.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QList>
+#include <QGroupBox>
+#include <QLabel>
+#include <QLineEdit>
 #include <QSortFilterProxyModel>
+#include <QVBoxLayout>
+#include <QWidget>
 #include <QTabWidget>
 #include <QDrag>
 #include <QMimeData>
@@ -85,7 +89,7 @@ struct ObjectInfo {
  * - Search functionality within categories
  * - Single object placement mode
  */
-class ObjectPalettePanel : public BasePanel {
+class ObjectPalettePanel : public QWidget {
     Q_OBJECT
 
 public:
@@ -131,11 +135,6 @@ public:
     void loadObjects();
     void setMap(Map* map) { _map = map; }
 
-    // Object selection
-    int getSelectedObjectIndex() const { return _selectedObjectIndex; }
-    ObjectCategory getCurrentCategory() const { return _currentCategory; }
-    bool hasSelectedObject() const { return _selectedObjectIndex >= 0; }
-
     // Eyedropper: switch to the proto's category tab and filter to it so it is revealed and selected.
     // Returns the proto's {list index, category} — the caller uses it to arm click-to-place — or
     // std::nullopt if the PID's type is not shown here (e.g. a tile) or has no palette entry.
@@ -144,28 +143,35 @@ public:
     // Access to object info for drag and drop
     const ObjectInfo* getObjectInfo(int objectIndex, ObjectCategory category) const;
 
-signals:
-    void objectSelected(int objectIndex, ObjectCategory category);
-    void placeObjectRequested(int objectIndex, ObjectCategory category);
+    [[nodiscard]] const ObjectInfo* selectedObjectInfo() const {
+        return getObjectInfo(_selectedObjectIndex, _currentCategory);
+    }
 
 public slots:
     void onObjectClicked(int objectIndex);
     void onCategoryChanged(int tabIndex);
-    void onSearchTextChanged(const QString& text) override;
+    void onSearchTextChanged(const QString& text);
+
+signals:
+    void objectSelected(int objectIndex, ObjectCategory category);
 
 public:
     static constexpr int OBJECT_SIZE = 64; // icon size in the grid
 
 private:
-    void setupUI() override;
+    void setupUI();
     void setupGamePicker();
     void listOtherGames();
     void onGameChanged(int index);
+
     /// Back to the entry that was showing (after one that couldn't be read).
     void restoreGameRow();
+
     /// Mount `id`'s layers in a resource set of its own; false (after saying why) when it can't be read.
     bool loadOtherGame(const QString& id, const QString& label);
+
     [[nodiscard]] resource::GameResources& activeResources() const;
+
     void setupCategoryTabs();
     void setupSearchControls();
     void setupObjectView();
@@ -210,6 +216,7 @@ private:
 
     // Search controls
     QGroupBox* _searchGroup = nullptr;
+    QLineEdit* _searchLineEdit = nullptr;
 
     ui::PaletteView* _objectView = nullptr;
     ui::PaletteModel* _model = nullptr;

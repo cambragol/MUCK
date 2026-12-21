@@ -50,7 +50,7 @@ HeadMoveWidget::HeadMoveWidget(QWidget* parent)
     : QWidget(parent) {
     auto* main = new QVBoxLayout(this);
     main->setContentsMargins(0, 0, 0, 0);
-    main->setSpacing(SPACING_NORMAL);
+    main->setSpacing(ui::theme::spacing::NORMAL);
 
     auto* wornRow = new QHBoxLayout();
     _glassesCheck = new QCheckBox("It wears glasses");
@@ -58,7 +58,7 @@ HeadMoveWidget::HeadMoveWidget(QWidget* parent)
     _glassesCheck->setToolTip("The glasses keep their shape and stay on its nose, and its face moves behind them. They are found by "
                               "how they stand out from the face about its eyes, so the pupils' dots have to be on its pupils");
     wornRow->addWidget(_glassesCheck);
-    wornRow->addSpacing(SPACING_LOOSE);
+    wornRow->addSpacing(ui::theme::spacing::LOOSE);
     wornRow->addWidget(new QLabel("Eye patch:"));
     _coveredCombo = new QComboBox();
     _coveredCombo->setObjectName("coveredCombo");
@@ -71,7 +71,7 @@ HeadMoveWidget::HeadMoveWidget(QWidget* parent)
     main->addLayout(wornRow);
 
     auto* grid = new QGridLayout();
-    grid->setSpacing(SPACING_TIGHT);
+    grid->setSpacing(ui::theme::spacing::TIGHT);
     for (int n = 0; n < PICTURES; ++n) {
         auto* cell = new QVBoxLayout();
         cell->setSpacing(0);

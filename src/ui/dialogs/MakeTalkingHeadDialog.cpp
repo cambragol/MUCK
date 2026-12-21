@@ -36,6 +36,7 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QInputDialog>
 
 #include <algorithm>
 
@@ -80,8 +81,8 @@ MakeTalkingHeadDialog::~MakeTalkingHeadDialog() {
 
 void MakeTalkingHeadDialog::setupUI() {
     auto* main = new QVBoxLayout(this);
-    main->setContentsMargins(SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE, SPACING_LOOSE);
-    main->setSpacing(SPACING_LOOSE);
+    main->setContentsMargins(ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE, ui::theme::spacing::LOOSE);
+    main->setSpacing(ui::theme::spacing::LOOSE);
 
     auto* modelRow = new QHBoxLayout();
     modelRow->addWidget(new QLabel("Model:"));
@@ -100,7 +101,7 @@ void MakeTalkingHeadDialog::setupUI() {
     main->addLayout(modelRow);
 
     auto* panes = new QHBoxLayout();
-    panes->setSpacing(SPACING_LOOSE);
+    panes->setSpacing(ui::theme::spacing::LOOSE);
     auto* modelBox = new QGroupBox("The head");
     auto* modelLayout = new QVBoxLayout(modelBox);
     _tabs = new QTabWidget();
@@ -808,7 +809,9 @@ void MakeTalkingHeadDialog::chooseLine() {
     if (sound.isEmpty()) {
         return;
     }
-    const QString words = QtDialogs::getString(this, "The Line's Words",
+    const QString words = QInputDialog::getText(
+        this,
+        "The Line's Words",
         "What it says (the lip-sync reads the words by it; leave it empty to go by the sound alone):");
     addLine(sound, words);
 }

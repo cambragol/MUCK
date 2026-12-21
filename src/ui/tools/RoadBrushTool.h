@@ -1,7 +1,7 @@
 #pragma once
 
 #include "format/map/Map.h"
-#include "ui/tools/ITool.h"
+#include "editing/tools/ITool.h"
 
 #include <algorithm>
 #include <array>

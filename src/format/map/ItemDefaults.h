@@ -11,21 +11,21 @@ namespace geck {
 // Without this every item gecko made held nothing: ammo boxes with 0 rounds
 // (shown as an amount of 0, and an empty box in game) and unloaded weapons.
 inline void applyItemDefaults(MapObject& object, const Pro& pro) {
-    if (pro.type() != Pro::OBJECT_TYPE::ITEM) {
+    if (pro.type() != ObjectType::Item) {
         return;
     }
     switch (pro.itemType()) {
-        case Pro::ITEM_TYPE::WEAPON:
+        case ItemType::Weapon:
             object.ammo = pro.weaponData.ammoCapacity;
             object.ammo_pid = static_cast<uint32_t>(pro.weaponData.ammoPID);
             break;
-        case Pro::ITEM_TYPE::AMMO:
+        case ItemType::Ammo:
             object.ammo = pro.ammoData.quantity;
             break;
-        case Pro::ITEM_TYPE::MISC:
+        case ItemType::Misc:
             object.ammo = pro.miscData.charges;
             break;
-        case Pro::ITEM_TYPE::KEY:
+        case ItemType::Key:
             object.keycode = pro.keyData.keyId;
             break;
         default:
@@ -34,7 +34,7 @@ inline void applyItemDefaults(MapObject& object, const Pro& pro) {
 }
 
 inline bool isAmmoProto(const Pro& pro) {
-    return pro.type() == Pro::OBJECT_TYPE::ITEM && pro.itemType() == Pro::ITEM_TYPE::AMMO;
+    return pro.type() == ObjectType::Item && pro.itemType() == ItemType::Ammo;
 }
 
 // An ammo stack's amount is counted in rounds, as the game shows it: the

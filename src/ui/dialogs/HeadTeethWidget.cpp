@@ -46,9 +46,9 @@ HeadTeethWidget::HeadTeethWidget(QWidget* parent)
     : QWidget(parent) {
     auto* main = new QVBoxLayout(this);
     main->setContentsMargins(0, 0, 0, 0);
-    main->setSpacing(SPACING_NORMAL);
+    main->setSpacing(ui::theme::spacing::NORMAL);
     auto* pictures = new QGridLayout();
-    pictures->setSpacing(SPACING_TIGHT);
+    pictures->setSpacing(ui::theme::spacing::TIGHT);
     for (int n = 0; n < 4; ++n) {
         auto* picture = new QLabel();
         picture->setObjectName(QString("mouthPicture%1").arg(n));

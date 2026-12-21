@@ -4,6 +4,7 @@
 #include "TileUtils.h"
 #include "format/lst/Lst.h"
 #include "format/map/Map.h"
+#include "resource/ResourcePaths.h"
 
 #include <spdlog/spdlog.h>
 
@@ -28,7 +29,7 @@ sf::Sprite SpriteFactory::createEmptyTileSprite(
     int yOffset,
     const sf::Color& color) {
 
-    return createTileSprite(resources, BLANK_TILE_PATH, screenPos, yOffset, color);
+    return createTileSprite(resources, std::string(ResourcePaths::Frm::BLANK_TILE), screenPos, yOffset, color);
 }
 
 std::optional<std::string> SpriteFactory::drawableTilePath(resource::GameResources& resources, uint16_t tileId) {

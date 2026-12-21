@@ -77,7 +77,6 @@ public:
     [[nodiscard]] static std::optional<std::string> drawableTilePath(resource::GameResources& resources, uint16_t tileId);
 
 private:
-    static constexpr const char* BLANK_TILE_PATH = "art/tiles/blank.frm";
     static constexpr const char* TILES_PATH_PREFIX = "art/tiles/";
 };
 

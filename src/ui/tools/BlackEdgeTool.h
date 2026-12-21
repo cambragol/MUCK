@@ -1,7 +1,7 @@
 #pragma once
 
 #include "editor/helper/BlackEdge.h"
-#include "ui/tools/ITool.h"
+#include "editing/tools/ITool.h"
 
 #include <functional>
 #include <optional>

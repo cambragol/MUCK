@@ -9,23 +9,22 @@
 #include <SFML/Graphics.hpp>
 
 #include "editor/Hex.h"
+#include "format/ObjTypes.h"
 
 namespace geck {
 
-/**
- * @brief Object facing directions in the Fallout 2 hex grid system
- */
-enum class ObjectDirection : int {
-    NORTH_EAST = 0, ///< Facing North-East (default)
-    EAST = 1,       ///< Facing East
-    SOUTH_EAST = 2, ///< Facing South-East
-    SOUTH_WEST = 3, ///< Facing South-West
-    WEST = 4,       ///< Facing West
-    NORTH_WEST = 5  ///< Facing North-West
-};
-
 struct MapObject;
 class Frm;
+
+// Compatibility with existing MUCK code. Values match the engine's Rotation enum.
+enum class ObjectDirection : int {
+    NORTH_EAST = 0,
+    EAST = 1,
+    SOUTH_EAST = 2,
+    SOUTH_WEST = 3,
+    WEST = 4,
+    NORTH_WEST = 5
+};
 
 class Object {
 private:
@@ -54,16 +53,22 @@ public:
     [[nodiscard]] const sf::Sprite& getSprite() const noexcept;
     [[nodiscard]] sf::Sprite& getSprite() noexcept;
 
-    void setFrm(const Frm* frm);
     [[nodiscard]] const Frm* getFrm() const noexcept { return _frm; }
 
     void setHexPosition(const Hex& hex);
+
     /// Re-seats the sprite on its hex, e.g. after the MapObject's pixel offset changed.
     void refreshPosition();
-    /// The MapObject's own pixel offset (x/y), drawn as the engine draws it.
+
+    /// The MapObject's own pixel offset (x/y), drawn as the engine does it.
     [[nodiscard]] int offsetX() const;
     [[nodiscard]] int offsetY() const;
+
+    // Compatibility with existing MUCK callers.
     void setDirection(ObjectDirection direction);
+
+    // Engine rotation type used by Gecko.
+    void setDirection(Rotation direction);
     [[nodiscard]] int getDirection() const noexcept { return _direction; }
     void rotate();
 
@@ -80,6 +85,11 @@ public:
 
     [[nodiscard]] int width() const;
     [[nodiscard]] int height() const;
+
+    // A shared 1x1 transparent texture for sprites with nothing to draw yet (and empty tiles).
+    static const sf::Texture& blankTexture() {
+        return createBlankTexture();
+    }
 
 private:
     static sf::Texture& createBlankTexture();
