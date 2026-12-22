@@ -15,6 +15,9 @@
 #include <spdlog/spdlog.h>
 #include <SFML/Graphics/Image.hpp>
 
+#include "pattern/PatternSerializer.h"
+#include <QFile>
+#include <utility>
 #ifdef Q_WS_X11
 #include <Qt/qx11info_x11.h>
 #include <X11/Xlib.h>
@@ -448,6 +451,11 @@ void SFMLWidget::dragEnterEvent(QDragEnterEvent* event) {
         return;
     }
 
+    if (mimeData->hasFormat(ui::mime::GECK_STAMP_PATTERN) && _editorWidget) {
+        event->acceptProposedAction();
+        return;
+    }
+
     if (mimeData->hasFormat(ui::mime::GECK_OBJECT)) {
         QByteArray objectData = mimeData->data(ui::mime::GECK_OBJECT);
         QStringList parts = QString::fromUtf8(objectData).split(',');
@@ -472,6 +480,11 @@ void SFMLWidget::dragMoveEvent(QDragMoveEvent* event) {
     const QMimeData* mimeData = event->mimeData();
     if (!mimeData) {
         event->ignore();
+        return;
+    }
+
+    if (mimeData->hasFormat(ui::mime::GECK_STAMP_PATTERN) && _editorWidget) {
+        event->acceptProposedAction();
         return;
     }
 
@@ -501,7 +514,25 @@ void SFMLWidget::dropEvent(QDropEvent* event) {
         return;
     }
 
-    if (mimeData->hasFormat(ui::mime::GECK_OBJECT)) {
+    if (mimeData->hasFormat(ui::mime::GECK_STAMP_PATTERN) && _editorWidget) {
+        const QString path = QString::fromUtf8(mimeData->data(ui::mime::GECK_STAMP_PATTERN));
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            spdlog::warn("SFMLWidget: Couldn't open dragged stamp {}", path.toStdString());
+            event->ignore();
+            return;
+        }
+        auto stamp = pattern::PatternSerializer::deserialize(file.readAll());
+        if (!stamp) {
+            spdlog::warn("SFMLWidget: Couldn't read dragged stamp {}", path.toStdString());
+            event->ignore();
+            return;
+        }
+
+        _editorWidget->beginStampPattern(std::move(*stamp));
+        _editorWidget->placeStampPatternAt(mapToWorld(event->position()));
+        event->acceptProposedAction();
+    } else if (mimeData->hasFormat(ui::mime::GECK_OBJECT)) {
         if (_editorWidget) {
             sf::Vector2f worldPos = mapToWorld(event->position());
             _editorWidget->finishDragPreview(worldPos);

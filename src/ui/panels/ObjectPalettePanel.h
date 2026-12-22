@@ -4,6 +4,7 @@
 #include "ui/palette/PaletteModel.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/palette/PaletteView.h"
+#include "pattern/Pattern.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QList>
@@ -39,7 +40,8 @@ enum class ObjectCategory {
     SCENERY,  // Furniture, decorations, interactive objects
     CRITTERS, // NPCs, monsters, characters
     WALLS,    // Wall segments and structural elements
-    MISC      // Miscellaneous objects
+    MISC,     // Miscellaneous objects
+    STAMP_COLLECTION // Saved and bundled map stamps
 };
 
 } // namespace geck
@@ -147,6 +149,7 @@ public:
 signals:
     void objectSelected(int objectIndex, ObjectCategory category);
     void placeObjectRequested(int objectIndex, ObjectCategory category);
+    void stampPatternSelected(const QString& path);
 
 public slots:
     void onObjectClicked(int objectIndex);
@@ -174,6 +177,7 @@ private:
     [[nodiscard]] QString protoDisplayName(const Pro& pro, const QString& proFileName) const;
     /// Feed the model the current category's objects.
     void rebuildItems();
+    void loadStampPatterns();
     void updateStatusLabel();
     void selectRowForObject(int objectIndex);
 
@@ -191,6 +195,7 @@ private:
     QVBoxLayout* _mainLayout = nullptr;
 
     // Game picker: the map's own game, then the other games the mod tools list
+    QWidget* _gamePickerRow = nullptr;
     QComboBox* _gameCombo = nullptr;
     QLabel* _gameNote = nullptr;
     QCheckBox* _onlyNewCheck = nullptr; ///< another game: only the pieces the map's game doesn't have
@@ -227,6 +232,14 @@ private:
 
     // Object lists by category
     std::unordered_map<ObjectCategory, std::vector<std::unique_ptr<ObjectInfo>>> _objectsByCategory;
+
+    struct StampEntry {
+        QString path;
+        pattern::Pattern pattern;
+        bool currentGameNumbers = true;
+        QPixmap thumbnail;
+    };
+    std::vector<StampEntry> _stampEntries;
 };
 
 } // namespace geck

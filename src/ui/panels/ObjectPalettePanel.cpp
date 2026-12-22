@@ -12,6 +12,10 @@
 #include "ui/dragdrop/MimeTypes.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/QtDialogs.h"
+#include "pattern/PatternLibrary.h"
+#include "pattern/PatternSerializer.h"
+#include "pattern/PatternThumbnail.h"
+#include "editor/HexagonGrid.h"
 
 #include <QCheckBox>
 #include <QPainter>
@@ -20,6 +24,10 @@
 #include <QApplication>
 #include <QStyle>
 #include <QFileInfo>
+#include <QFile>
+#include <QDirIterator>
+#include <QSet>
+#include <algorithm>
 #include <QDir>
 #include <SFML/Graphics.hpp>
 #include <spdlog/spdlog.h>
@@ -92,8 +100,10 @@ void ObjectPalettePanel::setupUI() {
 }
 
 void ObjectPalettePanel::setupGamePicker() {
-    auto* row = new QHBoxLayout();
-    row->addWidget(new QLabel("Game:", this));
+    _gamePickerRow = new QWidget(this);
+    auto* row = new QHBoxLayout(_gamePickerRow);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->addWidget(new QLabel("Game:", _gamePickerRow));
     auto* combo = new GamePickerCombo(this);
     combo->setObjectName("gamePicker");
     combo->addItem("This game", QString());
@@ -107,7 +117,7 @@ void ObjectPalettePanel::setupGamePicker() {
     _gameCombo = combo;
     connect(_gameCombo, &QComboBox::currentIndexChanged, this, &ObjectPalettePanel::onGameChanged);
     row->addWidget(_gameCombo, 1);
-    _mainLayout->addLayout(row);
+    _mainLayout->addWidget(_gamePickerRow);
 
     _onlyNewCheck = new QCheckBox("Only pieces Fallout 2 doesn't have", this);
     _onlyNewCheck->setObjectName("onlyNewPieces");
@@ -340,6 +350,7 @@ void ObjectPalettePanel::setupCategoryTabs() {
     _categoryTabs->addTab(new QWidget(), getCategoryDisplayName(ObjectCategory::CRITTERS));
     _categoryTabs->addTab(new QWidget(), getCategoryDisplayName(ObjectCategory::WALLS));
     _categoryTabs->addTab(new QWidget(), getCategoryDisplayName(ObjectCategory::MISC));
+    _categoryTabs->addTab(new QWidget(), getCategoryDisplayName(ObjectCategory::STAMP_COLLECTION));
 
     connect(_categoryTabs, &QTabWidget::currentChanged, this, &ObjectPalettePanel::onCategoryChanged);
 
@@ -364,6 +375,19 @@ void ObjectPalettePanel::setupSearchControls() {
 void ObjectPalettePanel::setupObjectView() {
     _model = new ui::PaletteModel(this);
     _model->setIconProvider([this](const ui::PaletteItem& item) {
+        if (_currentCategory == ObjectCategory::STAMP_COLLECTION) {
+            if (item.engineIndex < 0 || item.engineIndex >= static_cast<int>(_stampEntries.size())) {
+                return QPixmap();
+            }
+            auto& entry = _stampEntries[static_cast<size_t>(item.engineIndex)];
+            if (!entry.currentGameNumbers) return QPixmap();
+            if (entry.thumbnail.isNull()) {
+                static const HexagonGrid hexgrid;
+                entry.thumbnail = pattern::PatternThumbnail::forPattern(
+                    entry.pattern, entry.path, _resources, hexgrid, OBJECT_SIZE);
+            }
+            return entry.thumbnail;
+        }
         const ObjectInfo* info = getObjectInfo(item.engineIndex, _currentCategory);
         return info ? createObjectThumbnail(info, _currentCategory) : QPixmap();
     });
@@ -380,7 +404,7 @@ void ObjectPalettePanel::setupObjectView() {
     _filter = new QSortFilterProxyModel(this);
     _filter->setSourceModel(_model);
     _filter->setFilterCaseSensitivity(Qt::CaseInsensitive);
-    _filter->setFilterRole(ui::PaletteModel::LabelRole);
+    _filter->setFilterRole(ui::PaletteModel::FilterTextRole);
 
     // Caption each icon with the proto's engine name (protoDisplayName), falling back to its .pro
     // filename. Both halves are needed: the model supplies the text, the view the room for it.
@@ -394,10 +418,20 @@ void ObjectPalettePanel::setupObjectView() {
 
     connect(_objectView->selectionModel(), &QItemSelectionModel::currentChanged, this,
         [this](const QModelIndex& current, const QModelIndex&) {
-            if (current.isValid()) {
+            if (current.isValid() && _currentCategory != ObjectCategory::STAMP_COLLECTION) {
                 onObjectClicked(current.data(ui::PaletteModel::EngineIndexRole).toInt());
             }
         });
+
+    // A stamp is an action: handle every click, including a click on the already-current row.
+    connect(_objectView, &QListView::clicked, this, [this](const QModelIndex& index) {
+        if (_currentCategory != ObjectCategory::STAMP_COLLECTION || !index.isValid()) {
+            return;
+        }
+        _objectView->selectionModel()->setCurrentIndex(
+            index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        onObjectClicked(index.data(ui::PaletteModel::EngineIndexRole).toInt());
+    });
 
     _mainLayout->addWidget(_objectView, 1);
 }
@@ -525,6 +559,41 @@ void ObjectPalettePanel::rebuildItems() {
         return;
     }
 
+    if (_currentCategory == ObjectCategory::STAMP_COLLECTION) {
+        loadStampPatterns();
+        std::vector<ui::PaletteItem> stampItems;
+        stampItems.reserve(_stampEntries.size());
+        for (int i = 0; i < static_cast<int>(_stampEntries.size()); ++i) {
+            const auto& entry = _stampEntries[static_cast<size_t>(i)];
+            const QString name = QString::fromStdString(entry.pattern.name);
+            stampItems.push_back({ i, name, entry.path, name + " " + QFileInfo(entry.path).dir().dirName() });
+        }
+        _model->setMimeProvider(ui::mime::GECK_STAMP_PATTERN, [this](const ui::PaletteItem& item) -> QMimeData* {
+            if (item.engineIndex < 0 || item.engineIndex >= static_cast<int>(_stampEntries.size())) {
+                return nullptr;
+            }
+            const StampEntry& entry = _stampEntries[static_cast<size_t>(item.engineIndex)];
+            // Other-game stamps must go through the conversion path in MainWindow first.
+            if (!entry.currentGameNumbers) {
+                return nullptr;
+            }
+            auto* payload = new QMimeData;
+            payload->setData(ui::mime::GECK_STAMP_PATTERN, entry.path.toUtf8());
+            return payload;
+        });
+        _objectView->setDragEnabled(true);
+        _model->setItems(std::move(stampItems));
+        updateStatusLabel();
+        return;
+    }
+
+    _model->setMimeProvider(ui::mime::GECK_OBJECT, [this](const ui::PaletteItem& item) {
+        auto* payload = new QMimeData;
+        payload->setData(ui::mime::GECK_OBJECT,
+            QByteArray::number(item.engineIndex) + "," + QByteArray::number(static_cast<int>(_currentCategory)));
+        return payload;
+    });
+    _objectView->setDragEnabled(true);
     const auto& objects = getObjectList(_currentCategory);
     std::vector<ui::PaletteItem> items;
     items.reserve(objects.size());
@@ -538,7 +607,7 @@ void ObjectPalettePanel::rebuildItems() {
         }
         const QString label = info->displayName.isEmpty() ? info->proFileName : info->displayName;
         const QString tooltip = label == info->proFileName ? label : label + "\n" + info->proFileName;
-        items.push_back({ position, label, tooltip });
+        items.push_back({ position, label, tooltip, label });
     }
 
     _model->setItems(std::move(items));
@@ -551,8 +620,9 @@ void ObjectPalettePanel::updateStatusLabel() {
     }
     const int shown = _filter->rowCount();
     const int total = _model ? _model->rowCount() : 0;
-    _statusLabel->setText(shown == total ? QString("%1 objects").arg(total)
-                                         : QString("%1 of %2 objects").arg(shown).arg(total));
+    const QString noun = _currentCategory == ObjectCategory::STAMP_COLLECTION ? "stamps" : "objects";
+    _statusLabel->setText(shown == total ? QString("%1 %2").arg(total).arg(noun)
+                                         : QString("%1 of %2 %3").arg(shown).arg(total).arg(noun));
 }
 
 void ObjectPalettePanel::selectRowForObject(int objectIndex) {
@@ -615,6 +685,10 @@ QPixmap ObjectPalettePanel::createObjectThumbnail(const ObjectInfo* objectInfo, 
             categoryColor = ui::theme::colors::categoryMisc();
             categoryText = "MISC";
             break;
+        case ObjectCategory::STAMP_COLLECTION:
+            categoryColor = ui::theme::colors::categoryMisc();
+            categoryText = "STAMP";
+            break;
     }
 
     thumbnail.fill(categoryColor);
@@ -640,6 +714,48 @@ QPixmap ObjectPalettePanel::createObjectThumbnail(const ObjectInfo* objectInfo, 
     return thumbnail;
 }
 
+void ObjectPalettePanel::loadStampPatterns() {
+    _stampEntries.clear();
+    QStringList roots;
+    const QString customRoot = pattern::PatternLibrary::rootDir();
+    const QString bundledRoot = pattern::PatternLibrary::bundledDir();
+    if (!customRoot.isEmpty()) roots.push_back(customRoot);
+    if (!bundledRoot.isEmpty() && bundledRoot != customRoot) roots.push_back(bundledRoot);
+
+    QSet<QString> seen;
+    for (const QString& root : roots) {
+        QDirIterator it(root, {"*.json"}, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const QString canonical = QFileInfo(path).canonicalFilePath();
+            const QString key = canonical.isEmpty() ? path : canonical;
+            if (seen.contains(key)) continue;
+            seen.insert(key);
+
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) continue;
+            QString error;
+            auto stamp = pattern::PatternSerializer::deserialize(file.readAll(), &error);
+            if (!stamp) {
+                spdlog::debug("ObjectPalettePanel: skipping invalid stamp {}: {}", path.toStdString(), error.toStdString());
+                continue;
+            }
+            bool currentGameNumbers = true;
+            if (!bundledRoot.isEmpty() && path.startsWith(QDir(bundledRoot).absolutePath() + QDir::separator())) {
+                const QString topFolder = QDir(bundledRoot).relativeFilePath(path).section('/', 0, 0);
+                currentGameNumbers = topFolder.compare("Fallout 2", Qt::CaseInsensitive) == 0
+                    || topFolder.compare("HogLord Props", Qt::CaseInsensitive) == 0;
+            }
+            _stampEntries.push_back({ path, std::move(*stamp), currentGameNumbers, {} });
+        }
+    }
+    std::sort(_stampEntries.begin(), _stampEntries.end(), [](const StampEntry& a, const StampEntry& b) {
+        const int byName = QString::fromStdString(a.pattern.name).compare(
+            QString::fromStdString(b.pattern.name), Qt::CaseInsensitive);
+        return byName == 0 ? a.path.compare(b.path, Qt::CaseInsensitive) < 0 : byName < 0;
+    });
+}
+
 QString ObjectPalettePanel::getCategoryPath(ObjectCategory category) const {
     switch (category) {
         case ObjectCategory::ITEMS:
@@ -652,6 +768,8 @@ QString ObjectPalettePanel::getCategoryPath(ObjectCategory category) const {
             return "proto/walls";
         case ObjectCategory::MISC:
             return "proto/misc";
+        case ObjectCategory::STAMP_COLLECTION:
+            return {};
     }
     return "";
 }
@@ -668,6 +786,8 @@ QString ObjectPalettePanel::getCategoryDisplayName(ObjectCategory category) cons
             return "Walls";
         case ObjectCategory::MISC:
             return "Misc";
+        case ObjectCategory::STAMP_COLLECTION:
+            return "Stamp Collection";
     }
     return "Unknown";
 }
@@ -680,6 +800,13 @@ void ObjectPalettePanel::onObjectClicked(int objectIndex) {
     // themselves.
     _selectedObjectIndex = objectIndex;
 
+    if (_currentCategory == ObjectCategory::STAMP_COLLECTION) {
+        if (objectIndex >= 0 && objectIndex < static_cast<int>(_stampEntries.size())) {
+            Q_EMIT stampPatternSelected(_stampEntries[static_cast<size_t>(objectIndex)].path);
+        }
+        return;
+    }
+
     Q_EMIT objectSelected(objectIndex, _currentCategory);
 
     spdlog::debug("ObjectPalettePanel: Selected object {} in category {}",
@@ -687,11 +814,23 @@ void ObjectPalettePanel::onObjectClicked(int objectIndex) {
 }
 
 void ObjectPalettePanel::onCategoryChanged(int tabIndex) {
+    clearObjectSelection();
     _currentCategory = static_cast<ObjectCategory>(tabIndex);
 
     spdlog::debug("ObjectPalettePanel: Changed to category {}", static_cast<int>(_currentCategory));
 
-    loadCategoryObjects(_currentCategory);
+    if (_currentCategory == ObjectCategory::STAMP_COLLECTION) {
+        _searchLineEdit->setPlaceholderText("Enter stamp name...");
+        _gamePickerRow->setVisible(false);
+        _onlyNewCheck->setVisible(false);
+        _gameNote->setVisible(false);
+    } else {
+        _searchLineEdit->setPlaceholderText("Enter object name...");
+        _gamePickerRow->setVisible(true);
+        _onlyNewCheck->setVisible(!_activeGame.isEmpty() && _newPieces.contains(_activeGame));
+        _gameNote->setVisible(!_activeGame.isEmpty() || _showingOwn);
+        loadCategoryObjects(_currentCategory);
+    }
     rebuildItems();
 }
 

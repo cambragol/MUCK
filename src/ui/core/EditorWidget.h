@@ -264,6 +264,7 @@ public:
     // variant, and cycleStampVariant() advances which orientation is placed.
     void beginStampPattern(pattern::Pattern pattern);
     void cycleStampVariant();
+    void placeStampPatternAt(sf::Vector2f worldPos);
 
     // Copy / cut / paste of map areas through the app-wide clipboard (MainWindow::mapClipboard), so
     // a copy can be pasted on another elevation or into another map. Copy takes the selected floor

@@ -99,6 +99,7 @@
 #include <QTabWidget>
 #include <QFileDialog>
 #include <QFile>
+#include <QDir>
 #include <QFileInfo>
 #include <QCheckBox>
 #include <QCoreApplication>
@@ -2325,6 +2326,52 @@ void MainWindow::connectPanelSignals() {
             if (info && info->pro && info->sourceGame.isEmpty()) {
                 _currentEditorWidget->activateSprayTool(static_cast<uint32_t>(info->pro->header.PID));
             }
+        });
+        connect(_objectPalettePanel, &ObjectPalettePanel::stampPatternSelected, this, [this](const QString& path) {
+            if (!_currentEditorWidget || !hasActiveMap()) {
+                QtDialogs::showInfo(this, "Stamp Pattern",
+                    "Open a map first (File > Open Map, or File > New Map for an empty one): a stamp is placed on the map you are editing.");
+                return;
+            }
+            QString stampPath = path;
+            const QString bundledRoot = pattern::PatternLibrary::bundledDir();
+            if (!bundledRoot.isEmpty() && path.startsWith(QDir(bundledRoot).absolutePath() + QDir::separator())) {
+                const QString relative = QDir(bundledRoot).relativeFilePath(path);
+                const QString topFolder = relative.section('/', 0, 0);
+                const bool ownNumbers = topFolder.compare("Fallout 2", Qt::CaseInsensitive) == 0
+                    || topFolder.compare("HogLord Props", Qt::CaseInsensitive) == 0;
+                if (!ownNumbers) {
+                    if (!modToolsConfigured()) {
+                        QtDialogs::showWarning(this, "Stamp from Another Game",
+                            "This bundled stamp uses another game's object numbers, but the mod tools aren't configured.");
+                        return;
+                    }
+                    ModToolsRunner runner(ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->getPythonExecutable());
+                    const QJsonObject folders = runner.runAndWait({ "stamp-games" }).json.value("folders").toObject();
+                    const QJsonObject game = folders.value(topFolder).toObject();
+                    const QString gameId = game.value("id").toString();
+                    if (gameId.isEmpty()) {
+                        QtDialogs::showWarning(this, "Stamp from Another Game",
+                            "The mod tools couldn't identify the source game for this stamp.");
+                        return;
+                    }
+                    const auto converted = convertStampFromOtherGame(gameId, path);
+                    if (!converted) return;
+                    stampPath = *converted;
+                }
+            }
+
+            QFile file(stampPath);
+            if (!file.open(QIODevice::ReadOnly)) {
+                QtDialogs::showWarning(this, "Stamp Pattern", "Couldn't open stamp: " + stampPath);
+                return;
+            }
+            auto stamp = pattern::PatternSerializer::deserialize(file.readAll());
+            if (!stamp) {
+                QtDialogs::showWarning(this, "Stamp Pattern", "Couldn't read stamp: " + stampPath);
+                return;
+            }
+            _currentEditorWidget->beginStampPattern(std::move(*stamp));
         });
     }
     if (_tilePalettePanel) {
