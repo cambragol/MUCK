@@ -14,6 +14,9 @@ namespace ui {
         /// MIME type for object data (from palette or object list)
         constexpr const char* GECK_OBJECT = "application/x-geck-object";
 
+        /// MIME type for a stamp pattern file dragged from the stamp collection.
+        constexpr const char* GECK_STAMP_PATTERN = "application/x-geck-stamp-pattern";
+
         /// MIME type for tile data (from tile palette)
         constexpr const char* GECK_TILE = "application/x-geck-tile";
 

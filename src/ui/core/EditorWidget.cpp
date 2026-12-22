@@ -2853,6 +2853,10 @@ void EditorWidget::beginStampPattern(pattern::Pattern pattern) {
     Q_EMIT statusMessageRequested(message);
 }
 
+void EditorWidget::placeStampPatternAt(sf::Vector2f worldPos) {
+    stampPatternAt(worldPos);
+}
+
 void EditorWidget::cycleStampVariant() {
     if (!_stampPattern || _stampPattern->variants.size() <= 1) {
         return;

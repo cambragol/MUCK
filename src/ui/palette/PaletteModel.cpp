@@ -66,6 +66,8 @@ QVariant PaletteModel::data(const QModelIndex& index, int role) const {
             return _showLabels ? item->label : QString();
         case LabelRole:
             return item->label;
+        case FilterTextRole:
+            return item->filterText.isEmpty() ? item->label : item->filterText;
         case Qt::ToolTipRole:
             return item->tooltip;
         case EngineIndexRole:

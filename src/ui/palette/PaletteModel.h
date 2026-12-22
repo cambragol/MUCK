@@ -17,6 +17,7 @@ struct PaletteItem {
     int engineIndex = -1; ///< tiles.lst index, proto number, ... - what the panel emits on selection
     QString label;        ///< shown under the icon
     QString tooltip;
+    QString filterText; ///< Optional additional text used only by the proxy filter.
 };
 
 /**
@@ -39,6 +40,7 @@ public:
     static constexpr int EngineIndexRole = Qt::UserRole + 1;
     /// The item's name, whether or not it is shown as a caption. Filter on this, not DisplayRole.
     static constexpr int LabelRole = Qt::UserRole + 2;
+    static constexpr int FilterTextRole = Qt::UserRole + 3;
 
     explicit PaletteModel(QObject* parent = nullptr);
 
