@@ -569,6 +569,8 @@ target_link_libraries(gecko_resource PUBLIC
 add_library(gecko_core STATIC
     util/ProHelper.h
     util/ProHelper.cpp
+    fission/FissionIds.h
+    fission/FissionIds.cpp
     util/Coordinates.h
     util/FileIo.h
     util/Coordinates.cpp
