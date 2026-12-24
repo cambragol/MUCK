@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "DataFileSystem.h"
+#include "fission/FissionArtRegistry.h"
 #include "fission/FissionProtoRegistry.h"
 #include "FrmResolver.h"
 #include "ResourceRepository.h"
@@ -31,22 +32,26 @@ public:
     /// Resolve a master-game PID through its vanilla LST, or a FISSION mod PID
     /// through the hashed prototype registry. FISSION mod PIDs are identified by
     /// their reserved low-24-bit index range, exactly as in FISSION's pid_is_modded().
-    /// A critter FID override that needs art availability to choose its rotation
-    /// requires the overload below; this overload refuses to guess in that case.
+    /// FISSION critter FID overrides use the mounted art registry to check whether
+    /// the requested animation exists before choosing a directional rotation.
     [[nodiscard]] Pro* loadPro(uint32_t pid);
 
     /// Resolve a PID to its source .pro path using the same master/FISSION routing
     /// as loadPro(). This is useful for editor operations that need the raw file.
     [[nodiscard]] std::filesystem::path protoPath(uint32_t pid);
 
-    /// Overload for FISSION prototype overrides that need to test art availability
-    /// when selecting a critter death-animation rotation. The callback will be wired
-    /// to the FISSION art registry when that asset family is integrated.
+    /// Overload for callers that need to supply a custom art-availability check
+    /// when FISSION selects a critter death-animation rotation. The default overload
+    /// uses the mounted FISSION art registry automatically.
     [[nodiscard]] Pro* loadPro(uint32_t pid, const fission::FissionProtoLoadOptions& options);
 
     /// Rebuild the read-only FISSION prototype registry after adding/removing data
     /// layers. The first FISSION PID lookup also builds it lazily.
     [[nodiscard]] fission::FissionProtoRegistryReport rebuildFissionProtoRegistry();
+
+    /// Rebuild the read-only FISSION art registry after adding/removing data layers.
+    /// The first FRM resolver access also builds it lazily.
+    [[nodiscard]] fission::FissionArtRegistryReport rebuildFissionArtRegistry();
 
     [[nodiscard]] FrmResolver& frmResolver();
 
@@ -65,12 +70,16 @@ private:
 
     DataFileSystem _files;
     ResourceRepository _repository;
+    fission::FissionArtRegistry _fissionArtRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
     fission::FissionProtoRegistry _fissionProtoRegistry;
     mutable std::mutex _fissionProtoRegistryMutex;
     bool _fissionProtoRegistryBuilt = false;
     uint64_t _fissionProtoRegistryGeneration = 0;
+    mutable std::mutex _fissionArtRegistryMutex;
+    bool _fissionArtRegistryBuilt = false;
+    uint64_t _fissionArtRegistryGeneration = 0;
 };
 
 } // namespace geck::resource

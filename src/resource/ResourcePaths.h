@@ -23,6 +23,9 @@ namespace ResourcePaths {
         constexpr std::string_view MISC = "art/misc/misc.lst";
         constexpr std::string_view INTERFACE = "art/intrface/intrface.lst";
         constexpr std::string_view INVENTORY = "art/inven/inven.lst";
+        constexpr std::string_view HEADS = "art/heads/heads.lst";
+        constexpr std::string_view BACKGROUND = "art/backgrnd/backgrnd.lst";
+        constexpr std::string_view SKILLDEX = "art/skilldex/skilldex.lst";
 
         // Proto lists
         constexpr std::string_view PROTO_ITEMS = "proto/items/items.lst";
@@ -95,6 +98,9 @@ namespace ResourcePaths {
         constexpr std::string_view MISC = "art/misc/";
         constexpr std::string_view INTERFACE = "art/intrface/";
         constexpr std::string_view INVENTORY = "art/inven/";
+        constexpr std::string_view HEADS = "art/heads/";
+        constexpr std::string_view BACKGROUND = "art/backgrnd/";
+        constexpr std::string_view SKILLDEX = "art/skilldex/";
 
         // Proto directories
         constexpr std::string_view PROTO_ITEMS = "proto/items/";

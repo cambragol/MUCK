@@ -17,7 +17,8 @@ namespace geck::resource {
 GameResources::GameResources()
     : _files()
     , _repository(_files)
-    , _frmResolver(_repository)
+    , _fissionArtRegistry()
+    , _frmResolver(_repository, _files, _fissionArtRegistry)
     , _textures(_repository, _files) {
 }
 
@@ -43,16 +44,36 @@ Pro* GameResources::loadPro(uint32_t pid, const fission::FissionProtoLoadOptions
 
     const FissionProtoLookup resolved = resolveFissionProto(pid);
 
+    // Build the art index before forming the cache key: FISSION's critter override
+    // may choose its rotation based on which animation files are mounted.
+    (void)frmResolver();
+    uint64_t artGeneration = 0;
+    {
+        const std::scoped_lock lock(_fissionArtRegistryMutex);
+        artGeneration = _fissionArtRegistryGeneration;
+    }
+
     // Cache the processed prototype separately from its raw .pro path: the raw file
     // may also be opened by file-browser/editor code, while this instance carries
     // FISSION's generated PID, message ID and list overrides.
     const std::string cacheKey = "@fission-proto/" + std::to_string(resolved.generation)
-        + "/" + std::to_string(pid);
+        + "/" + std::to_string(artGeneration) + "/" + std::to_string(pid);
     if (Pro* cached = _repository.find<Pro>(cacheKey)) {
         return cached;
     }
 
-    auto proto = fission::loadFissionProto(resolved.entry, _files, options);
+    fission::FissionProtoLoadOptions loadOptions = options;
+    if (!loadOptions.artExists) {
+        loadOptions.artExists = [this](uint32_t fid) {
+            try {
+                return _files.exists(frmResolver().resolve(fid));
+            } catch (const std::exception&) {
+                return false;
+            }
+        };
+    }
+
+    auto proto = fission::loadFissionProto(resolved.entry, _files, loadOptions);
     return _repository.cacheParsed<Pro>(cacheKey, std::move(proto));
 }
 
@@ -98,7 +119,42 @@ fission::FissionProtoRegistryReport GameResources::rebuildFissionProtoRegistry()
     return report;
 }
 
+fission::FissionArtRegistryReport GameResources::rebuildFissionArtRegistry()
+{
+    const std::scoped_lock lock(_fissionArtRegistryMutex);
+    fission::FissionArtRegistryReport report = _fissionArtRegistry.rebuild(_files);
+    _fissionArtRegistryBuilt = true;
+    ++_fissionArtRegistryGeneration;
+    spdlog::info("FISSION art registry loaded {} asset(s) from {} list file(s)",
+        report.entriesLoaded, report.listFilesScanned);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION art registry found {} art-slot collision(s); later processed art-list entry wins (mounted data order determines layer precedence)",
+            report.collisions.size());
+    }
+    if (report.remapDirectivesSkipped != 0) {
+        spdlog::warn("FISSION art registry skipped {} vanilla art remap directive(s); vanilla-slot remapping is not integrated yet",
+            report.remapDirectivesSkipped);
+    }
+    return report;
+}
+
 FrmResolver& GameResources::frmResolver() {
+    const std::scoped_lock lock(_fissionArtRegistryMutex);
+    if (!_fissionArtRegistryBuilt) {
+        const fission::FissionArtRegistryReport report = _fissionArtRegistry.rebuild(_files);
+        _fissionArtRegistryBuilt = true;
+        ++_fissionArtRegistryGeneration;
+        spdlog::info("FISSION art registry loaded {} asset(s) from {} list file(s)",
+            report.entriesLoaded, report.listFilesScanned);
+        if (!report.collisions.empty()) {
+            spdlog::warn("FISSION art registry found {} art-slot collision(s); later processed art-list entry wins (mounted data order determines layer precedence)",
+                report.collisions.size());
+        }
+        if (report.remapDirectivesSkipped != 0) {
+            spdlog::warn("FISSION art registry skipped {} vanilla art remap directive(s); vanilla-slot remapping is not integrated yet",
+                report.remapDirectivesSkipped);
+        }
+    }
     return _frmResolver;
 }
 
@@ -113,6 +169,13 @@ void GameResources::clearCaches() {
     _fissionProtoRegistry.clear();
     _fissionProtoRegistryBuilt = false;
     ++_fissionProtoRegistryGeneration;
+
+    {
+        const std::scoped_lock artLock(_fissionArtRegistryMutex);
+        _fissionArtRegistry.clear();
+        _fissionArtRegistryBuilt = false;
+        ++_fissionArtRegistryGeneration;
+    }
 }
 
 void GameResources::clearAllDataPaths() {

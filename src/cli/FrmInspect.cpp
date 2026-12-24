@@ -44,7 +44,7 @@ namespace {
         std::string_view dir;
         std::string_view lst;
     };
-    constexpr std::array<ArtList, 8> kArtLists = { {
+    constexpr std::array<ArtList, 11> kArtLists = { {
         { ResourcePaths::Directories::ITEMS, ResourcePaths::Lst::ITEMS },
         { ResourcePaths::Directories::CRITTERS, ResourcePaths::Lst::CRITTERS },
         { ResourcePaths::Directories::SCENERY, ResourcePaths::Lst::SCENERY },
@@ -53,6 +53,9 @@ namespace {
         { ResourcePaths::Directories::MISC, ResourcePaths::Lst::MISC },
         { ResourcePaths::Directories::INTERFACE, ResourcePaths::Lst::INTERFACE },
         { ResourcePaths::Directories::INVENTORY, ResourcePaths::Lst::INVENTORY },
+        { ResourcePaths::Directories::HEADS, ResourcePaths::Lst::HEADS },
+        { ResourcePaths::Directories::BACKGROUND, ResourcePaths::Lst::BACKGROUND },
+        { ResourcePaths::Directories::SKILLDEX, ResourcePaths::Lst::SKILLDEX },
     } };
 
     std::string toLower(std::string s) {
@@ -80,6 +83,12 @@ namespace {
                 return "interface";
             case INVENTORY:
                 return "inventory";
+            case HEAD:
+                return "head";
+            case BACKGROUND:
+                return "background";
+            case SKILLDEX:
+                return "skilldex";
             default:
                 return "unknown";
         }
@@ -438,9 +447,12 @@ int resolveFidCommand(resource::GameResources& resources, const std::string& fid
 
     // Decode the type byte (engine FID_TYPE = (fid & 0x0F000000) >> 24) and the base index.
     const auto type = static_cast<Frm::FRM_TYPE>((*fid & FileFormat::TYPE_MASK) >> FileFormat::TYPE_MASK_SHIFT);
-    const uint32_t index = (type == Frm::FRM_TYPE::CRITTER)
+    const uint32_t encodedIndex = (type == Frm::FRM_TYPE::CRITTER)
         ? (*fid & FileFormat::CRITTER_ID_MASK)
         : (*fid & FileFormat::BASE_ID_MASK);
+    const uint32_t index = (*fid & 0x80000000u) != 0
+        ? (encodedIndex & 0x0FFFu) + 4096u
+        : encodedIndex;
 
     json info;
     info["fid"] = *fid;

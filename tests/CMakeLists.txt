@@ -3,6 +3,7 @@ add_executable(general_tests
     general/test_ammo_caliber_names.cpp
     general/test_fallout_engine_enums.cpp
     general/test_fission_ids.cpp
+    general/test_fission_art_registry.cpp
     general/test_fission_proto_registry.cpp
     general/test_fission_proto_loader.cpp
     general/test_fission_proto_resolution.cpp
