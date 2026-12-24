@@ -571,6 +571,8 @@ add_library(gecko_core STATIC
     util/ProHelper.cpp
     fission/FissionIds.h
     fission/FissionIds.cpp
+    fission/FissionProtoRegistry.h
+    fission/FissionProtoRegistry.cpp
     util/Coordinates.h
     util/FileIo.h
     util/Coordinates.cpp
