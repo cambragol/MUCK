@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "DataFileSystem.h"
 #include "fission/FissionArtRegistry.h"
@@ -52,6 +55,8 @@ public:
     /// Rebuild the read-only FISSION art registry after adding/removing data layers.
     /// The first FRM resolver access also builds it lazily.
     [[nodiscard]] fission::FissionArtRegistryReport rebuildFissionArtRegistry();
+    /// FISSION tile art entries as (hashed index, list name), sorted by index.
+    [[nodiscard]] std::vector<std::pair<int, std::string>> fissionTileEntries();
 
     [[nodiscard]] FrmResolver& frmResolver();
 

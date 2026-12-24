@@ -8,7 +8,7 @@
 #include "editor/HexagonGrid.h"
 #include "editor/Object.h"
 #include "format/frm/Frm.h"
-#include "format/lst/Lst.h"
+#include "util/SpriteFactory.h"
 #include "format/map/Map.h"
 #include "resource/GameResources.h"
 #include "util/TileUtils.h"
@@ -54,13 +54,12 @@ std::optional<sf::Sprite> buildTileSprite(resource::GameResources& resources,
     if (tileId == static_cast<uint16_t>(Map::EMPTY_TILE)) {
         return std::nullopt;
     }
-    const auto* tileList = resources.repository().find<Lst>("art/tiles/tiles.lst");
-    if (tileList == nullptr || tileId >= tileList->list().size()) {
+    const auto tilePath = SpriteFactory::drawableTilePath(resources, tileId);
+    if (!tilePath) {
         return std::nullopt;
     }
     try {
-        const std::string tilePath = "art/tiles/" + tileList->list()[tileId];
-        sf::Sprite sprite{ resources.textures().get(tilePath) };
+        sf::Sprite sprite{ resources.textures().get(*tilePath) };
         const ScreenPosition pos = indexToScreenPosition(tileIndex, isRoof);
         sprite.setPosition({ static_cast<float>(pos.x), static_cast<float>(pos.y) });
         return sprite;

@@ -158,6 +158,17 @@ FrmResolver& GameResources::frmResolver() {
     return _frmResolver;
 }
 
+std::vector<std::pair<int, std::string>> GameResources::fissionTileEntries() {
+    // frmResolver() lazily builds the FISSION art registry before returning.
+    (void)frmResolver();
+
+    std::vector<std::pair<int, std::string>> entries;
+    for (const auto& entry : _fissionArtRegistry.entriesForType(fission::ArtType::TILE)) {
+        entries.emplace_back(entry.index, entry.assetName);
+    }
+    return entries;
+}
+
 TextureManager& GameResources::textures() {
     return _textures;
 }

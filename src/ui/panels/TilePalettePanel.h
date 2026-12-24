@@ -11,6 +11,9 @@
 #include <QSortFilterProxyModel>
 #include <QSpinBox>
 
+#include <map>
+#include <string>
+
 namespace geck {
 
 class Map;
@@ -120,6 +123,7 @@ private:
     resource::GameResources& _resources;
     Map* _map = nullptr;
     const Lst* _tileList = nullptr;
+    std::map<int, std::string> _fissionTileNames;
     selection::SelectionManager* _selectionManager = nullptr;
 
     // State
