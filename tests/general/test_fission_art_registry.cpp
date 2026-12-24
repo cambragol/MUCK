@@ -294,3 +294,26 @@ TEST_CASE("FISSION art resolver handles animation-encoded critter and head FIDs"
 
     fs::remove_all(root, ec);
 }
+
+TEST_CASE("FISSION extended tile art FIDs resolve through the shared art registry", "[fission][art][tile]")
+{
+    const fs::path root = testRoot("fission_art_resolution_tile");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(root / "art/tiles/tiles_testmod.lst", "stone_floor.frm\n");
+    writeFile(root / "art/tiles/stone_floor.frm");
+
+    GameResources resources;
+    resources.files().addDataPath(root);
+    auto& resolver = resources.frmResolver();
+
+    const uint32_t tileFid = extendedFid(
+        Frm::FRM_TYPE::TILE, makeArtIndex("stone_floor"));
+    CHECK(resolver.resolve(tileFid) == "art/tiles/stone_floor.frm");
+    CHECK(resolver.resolveFid("art/tiles/stone_floor.frm") == tileFid);
+
+    CHECK_THROWS(resolver.resolve(extendedFid(Frm::FRM_TYPE::TILE, 4097)));
+
+    fs::remove_all(root, ec);
+}
