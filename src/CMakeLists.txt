@@ -573,6 +573,8 @@ add_library(gecko_core STATIC
     fission/FissionIds.cpp
     fission/FissionProtoRegistry.h
     fission/FissionProtoRegistry.cpp
+    fission/FissionProtoLoader.h
+    fission/FissionProtoLoader.cpp
     util/Coordinates.h
     util/FileIo.h
     util/Coordinates.cpp
