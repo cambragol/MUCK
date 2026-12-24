@@ -185,9 +185,9 @@ namespace {
             std::string engineName;
             std::string file;
             try {
-                const std::string proPath = ProHelper::basePath(_resources, pid);
+                const std::string proPath = _resources.protoPath(pid).string();
                 file = baseName(proPath);
-                if (const Pro* pro = _resources.repository().load<Pro>(proPath); pro != nullptr) {
+                if (const Pro* pro = _resources.loadPro(pid); pro != nullptr) {
                     if (Msg* msg = ProHelper::msgFile(_resources, pro->type()); msg != nullptr) {
                         engineName = msg->message(pro->header.message_id).text;
                     }

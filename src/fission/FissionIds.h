@@ -10,6 +10,12 @@ namespace geck::fission {
 inline constexpr uint32_t MOD_PROTO_START = 0x800000;
 inline constexpr uint32_t MOD_PROTO_MAX = 0xFFFFFF;
 
+// Matches FISSION's pid_is_modded(): the low 24-bit index selects the mod PID namespace.
+inline constexpr bool isModProtoPid(uint32_t pid) noexcept
+{
+    return (pid & 0x00FFFFFFu) >= MOD_PROTO_START;
+}
+
 inline constexpr uint32_t MOD_GVAR_BASE = 4096;
 inline constexpr uint32_t MOD_GVAR_COUNT = 4096;
 

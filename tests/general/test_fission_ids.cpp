@@ -12,6 +12,9 @@ TEST_CASE("FISSION base hash and prototype PIDs match the engine", "[fission][id
     constexpr uint32_t expectedHash = 0xA41FCA7A;
 
     CHECK(hashStringCi("examplemod:plasma_rifle") == expectedHash);
+    CHECK_FALSE(isModProtoPid(Pro::makePid(Pro::OBJECT_TYPE::ITEM, MOD_PROTO_START - 1)));
+    CHECK(isModProtoPid(Pro::makePid(Pro::OBJECT_TYPE::ITEM, MOD_PROTO_START)));
+    CHECK(isModProtoPid(Pro::makePid(Pro::OBJECT_TYPE::ITEM, MOD_PROTO_MAX)));
     CHECK(hashStringCi("ExampleMod:PLASMA_RIFLE") == expectedHash);
     CHECK(hashStringCi("") == 5381u);
 

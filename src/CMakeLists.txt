@@ -515,6 +515,13 @@ add_library(gecko_resource STATIC
     vfs/Dat2File.hpp
     vfs/Dat2FileSystem.hpp
 
+    fission/FissionIds.h
+    fission/FissionIds.cpp
+    fission/FissionProtoRegistry.h
+    fission/FissionProtoRegistry.cpp
+    fission/FissionProtoLoader.h
+    fission/FissionProtoLoader.cpp
+
     resource/PathUtils.h
     resource/CritterFrmResolver.h
     resource/CritterFrmResolver.cpp
@@ -569,12 +576,6 @@ target_link_libraries(gecko_resource PUBLIC
 add_library(gecko_core STATIC
     util/ProHelper.h
     util/ProHelper.cpp
-    fission/FissionIds.h
-    fission/FissionIds.cpp
-    fission/FissionProtoRegistry.h
-    fission/FissionProtoRegistry.cpp
-    fission/FissionProtoLoader.h
-    fission/FissionProtoLoader.cpp
     util/Coordinates.h
     util/FileIo.h
     util/Coordinates.cpp

@@ -201,8 +201,7 @@ void ProInfoPanelWidget::refreshFromPro(resource::GameResources& resources, cons
     setNameAndDescription(name, description);
 
     try {
-        const std::string proPath = ProHelper::basePath(resources, currentPid);
-        const std::string filename = std::filesystem::path(proPath).filename().string();
+        const std::string filename = pro->path().filename().string();
         setFilenameText(QString::fromStdString(filename));
     } catch (const std::exception& e) {
         setFilenameText("(Unknown)");
