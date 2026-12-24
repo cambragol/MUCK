@@ -138,6 +138,67 @@ fission::FissionArtRegistryReport GameResources::rebuildFissionArtRegistry()
     return report;
 }
 
+
+fission::FissionMessageRegistryReport GameResources::rebuildFissionMessageRegistry(std::string_view language) {
+    const std::scoped_lock lock(_fissionMessageRegistryMutex);
+    _fissionMessageLanguage = language.empty() ? "english" : std::string(language);
+    fission::FissionMessageRegistryReport report = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+    _fissionMessageRegistryBuilt = true;
+    spdlog::info("FISSION message registry loaded {} message(s) from {} file(s)",
+        report.messagesLoaded, report.messageFilesLoaded);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION message registry found {} ID collision(s); later processed message file wins",
+            report.collisions.size());
+    }
+    if (report.missingMessageFiles != 0) {
+        spdlog::warn("FISSION message registry could not read {} referenced message file(s)",
+            report.missingMessageFiles);
+    }
+    if (report.malformedMessageLines != 0) {
+        spdlog::warn("FISSION message registry skipped {} malformed message line(s)",
+            report.malformedMessageLines);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionMessageRegistry() {
+    const std::scoped_lock lock(_fissionMessageRegistryMutex);
+    if (_fissionMessageRegistryBuilt) {
+        return;
+    }
+    const fission::FissionMessageRegistryReport report = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+    _fissionMessageRegistryBuilt = true;
+    spdlog::info("FISSION message registry loaded {} message(s) from {} file(s)",
+        report.messagesLoaded, report.messageFilesLoaded);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION message registry found {} ID collision(s); later processed message file wins",
+            report.collisions.size());
+    }
+    if (report.missingMessageFiles != 0) {
+        spdlog::warn("FISSION message registry could not read {} referenced message file(s)",
+            report.missingMessageFiles);
+    }
+    if (report.malformedMessageLines != 0) {
+        spdlog::warn("FISSION message registry skipped {} malformed message line(s)",
+            report.malformedMessageLines);
+    }
+}
+
+std::optional<fission::FissionMessageEntry> GameResources::fissionMessage(
+    fission::FissionMessageList list, int id) {
+    ensureFissionMessageRegistry();
+    return _fissionMessageRegistry.find(list, id);
+}
+
+std::optional<fission::FissionMessageEntry> GameResources::fissionProtoMessage(
+    Pro::OBJECT_TYPE type, int id) {
+    const auto list = fission::fissionProtoMessageList(type);
+    if (!list) {
+        return std::nullopt;
+    }
+    return fissionMessage(*list, id);
+}
+
 FrmResolver& GameResources::frmResolver() {
     const std::scoped_lock lock(_fissionArtRegistryMutex);
     if (!_fissionArtRegistryBuilt) {
@@ -180,6 +241,12 @@ void GameResources::clearCaches() {
     _fissionProtoRegistry.clear();
     _fissionProtoRegistryBuilt = false;
     ++_fissionProtoRegistryGeneration;
+
+    {
+        const std::scoped_lock messageLock(_fissionMessageRegistryMutex);
+        _fissionMessageRegistry.clear();
+        _fissionMessageRegistryBuilt = false;
+    }
 
     {
         const std::scoped_lock artLock(_fissionArtRegistryMutex);

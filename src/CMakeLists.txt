@@ -523,6 +523,8 @@ add_library(gecko_resource STATIC
     fission/FissionProtoLoader.cpp
     fission/FissionArtRegistry.h
     fission/FissionArtRegistry.cpp
+    fission/FissionMessageRegistry.h
+    fission/FissionMessageRegistry.cpp
 
     resource/PathUtils.h
     resource/CritterFrmResolver.h

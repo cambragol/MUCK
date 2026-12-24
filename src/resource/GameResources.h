@@ -3,12 +3,15 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "DataFileSystem.h"
 #include "fission/FissionArtRegistry.h"
+#include "fission/FissionMessageRegistry.h"
 #include "fission/FissionProtoRegistry.h"
 #include "FrmResolver.h"
 #include "ResourceRepository.h"
@@ -55,6 +58,18 @@ public:
     /// Rebuild the read-only FISSION art registry after adding/removing data layers.
     /// The first FRM resolver access also builds it lazily.
     [[nodiscard]] fission::FissionArtRegistryReport rebuildFissionArtRegistry();
+
+    /// Rebuild FISSION mod message blocks after adding/removing data layers.
+    [[nodiscard]] fission::FissionMessageRegistryReport rebuildFissionMessageRegistry(
+        std::string_view language = "english");
+
+    /// Resolve a message in one of FISSION's separate runtime message lists.
+    [[nodiscard]] std::optional<fission::FissionMessageEntry> fissionMessage(
+        fission::FissionMessageList list, int id);
+
+    /// Convenience lookup for the message list belonging to a prototype type.
+    [[nodiscard]] std::optional<fission::FissionMessageEntry> fissionProtoMessage(
+        Pro::OBJECT_TYPE type, int id);
     /// FISSION tile art entries as (hashed index, list name), sorted by index.
     [[nodiscard]] std::vector<std::pair<int, std::string>> fissionTileEntries();
 
@@ -72,10 +87,12 @@ private:
     };
 
     [[nodiscard]] FissionProtoLookup resolveFissionProto(uint32_t pid);
+    void ensureFissionMessageRegistry();
 
     DataFileSystem _files;
     ResourceRepository _repository;
     fission::FissionArtRegistry _fissionArtRegistry;
+    fission::FissionMessageRegistry _fissionMessageRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
     fission::FissionProtoRegistry _fissionProtoRegistry;
@@ -85,6 +102,9 @@ private:
     mutable std::mutex _fissionArtRegistryMutex;
     bool _fissionArtRegistryBuilt = false;
     uint64_t _fissionArtRegistryGeneration = 0;
+    mutable std::mutex _fissionMessageRegistryMutex;
+    bool _fissionMessageRegistryBuilt = false;
+    std::string _fissionMessageLanguage = "english";
 };
 
 } // namespace geck::resource
