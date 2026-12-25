@@ -37,6 +37,33 @@ void logFissionMapRegistryReport(const fission::FissionMapRegistryReport& report
     }
 }
 
+void logFissionWorldmapRegistryReport(const fission::FissionWorldmapRegistryReport& report)
+{
+    spdlog::info("FISSION worldmap registry loaded {} vanilla encounter table(s), added {} mod table(s), {} named encounter(s), and recorded {} tile field(s)",
+        report.vanillaEncounterTablesLoaded, report.modEncounterTablesAdded,
+        report.modNamedEncountersAdded, report.modTileFieldsRecorded);
+    if (!report.vanillaFileFound) {
+        spdlog::warn("FISSION worldmap registry could not read data/worldmap.txt; mod worldmap files were not processed");
+    }
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION worldmap registry skipped {} encounter-table or named-encounter slot collision(s)",
+            report.collisions.size());
+    }
+    if (report.unresolvedMapNames != 0) {
+        spdlog::warn("FISSION worldmap registry could not resolve {} encounter map name(s)", report.unresolvedMapNames);
+    }
+    if (report.invalidTileSections != 0) {
+        spdlog::warn("FISSION worldmap registry skipped {} tile override section(s) outside the vanilla tile range",
+            report.invalidTileSections);
+    }
+    if (report.unreadableModFiles != 0) {
+        spdlog::warn("FISSION worldmap registry could not read {} mod file(s)", report.unreadableModFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION worldmap registry: {}", report.error);
+    }
+}
+
 } // namespace
 
 GameResources::GameResources()
@@ -395,6 +422,11 @@ fission::FissionMapRegistryReport GameResources::rebuildFissionMapRegistry()
         _fissionCityRegistry.clear();
         _fissionCityRegistryBuilt = false;
     }
+    {
+        const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+        _fissionWorldmapRegistry.clear();
+        _fissionWorldmapRegistryBuilt = false;
+    }
     return report;
 }
 
@@ -498,6 +530,143 @@ std::vector<fission::FissionCityEntry> GameResources::fissionCities()
     const std::scoped_lock cityLock(_fissionCityRegistryMutex);
     ensureFissionCityRegistryLocked();
     return _fissionCityRegistry.entries();
+}
+
+fission::FissionWorldmapRegistryReport GameResources::rebuildFissionWorldmapRegistry()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    const fission::FissionWorldmapRegistryReport report = _fissionWorldmapRegistry.rebuild(_files, _fissionMapRegistry);
+    _fissionWorldmapRegistryBuilt = true;
+    logFissionWorldmapRegistryReport(report);
+    return report;
+}
+
+void GameResources::ensureFissionWorldmapRegistryLocked()
+{
+    if (_fissionWorldmapRegistryBuilt) {
+        return;
+    }
+    const fission::FissionWorldmapRegistryReport report = _fissionWorldmapRegistry.rebuild(_files, _fissionMapRegistry);
+    _fissionWorldmapRegistryBuilt = true;
+    logFissionWorldmapRegistryReport(report);
+}
+
+std::optional<fission::FissionWorldmapEncounterTable> GameResources::fissionWorldmapEncounterTable(int index)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    const auto* entry = _fissionWorldmapRegistry.findEncounterTable(index);
+    return entry ? std::optional<fission::FissionWorldmapEncounterTable>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionWorldmapEncounterTable> GameResources::fissionWorldmapEncounterTableByName(
+    std::string_view lookupName)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    const auto* entry = _fissionWorldmapRegistry.findEncounterTableByName(lookupName);
+    return entry ? std::optional<fission::FissionWorldmapEncounterTable>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionWorldmapEncounterTable> GameResources::fissionWorldmapEncounterTables()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    return _fissionWorldmapRegistry.encounterTables();
+}
+
+std::optional<fission::FissionWorldmapNamedEncounter> GameResources::fissionWorldmapNamedEncounter(int index)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    const auto* entry = _fissionWorldmapRegistry.findNamedEncounter(index);
+    return entry ? std::optional<fission::FissionWorldmapNamedEncounter>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionWorldmapNamedEncounter> GameResources::fissionWorldmapNamedEncounterByLazyLookupIndex(int index)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    const auto* entry = _fissionWorldmapRegistry.findNamedEncounterByLazyLookupIndex(index);
+    return entry ? std::optional<fission::FissionWorldmapNamedEncounter>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionWorldmapNamedEncounter> GameResources::fissionWorldmapNamedEncounterByName(
+    std::string_view name)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    const auto* entry = _fissionWorldmapRegistry.findNamedEncounterByName(name);
+    return entry ? std::optional<fission::FissionWorldmapNamedEncounter>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionWorldmapNamedEncounter> GameResources::fissionWorldmapNamedEncounters()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    return _fissionWorldmapRegistry.namedEncounters();
+}
+
+std::optional<fission::FissionWorldmapTileOverride> GameResources::fissionWorldmapTileOverride(int tileIndex)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    const auto* entry = _fissionWorldmapRegistry.findTileOverride(tileIndex);
+    return entry ? std::optional<fission::FissionWorldmapTileOverride>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionWorldmapTileOverride> GameResources::fissionWorldmapTileOverrides()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    return _fissionWorldmapRegistry.tileOverrides();
+}
+
+int GameResources::fissionWorldmapVanillaEncounterTableCount()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    return _fissionWorldmapRegistry.vanillaEncounterTableCount();
+}
+
+int GameResources::fissionWorldmapVanillaTileCount()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    return _fissionWorldmapRegistry.vanillaTileCount();
+}
+
+int GameResources::fissionWorldmapNumHorizontalTiles()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+    ensureFissionWorldmapRegistryLocked();
+    return _fissionWorldmapRegistry.numHorizontalTiles();
 }
 
 fission::FissionElevatorRegistryReport GameResources::rebuildFissionElevatorRegistry(
@@ -682,6 +851,12 @@ void GameResources::clearCaches() {
         const std::scoped_lock cityLock(_fissionCityRegistryMutex);
         _fissionCityRegistry.clear();
         _fissionCityRegistryBuilt = false;
+    }
+
+    {
+        const std::scoped_lock worldmapLock(_fissionWorldmapRegistryMutex);
+        _fissionWorldmapRegistry.clear();
+        _fissionWorldmapRegistryBuilt = false;
     }
 
     {

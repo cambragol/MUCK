@@ -16,6 +16,7 @@
 #include "fission/FissionGvarRegistry.h"
 #include "fission/FissionMapRegistry.h"
 #include "fission/FissionCityRegistry.h"
+#include "fission/FissionWorldmapRegistry.h"
 #include "fission/FissionMessageRegistry.h"
 #include "fission/FissionProtoRegistry.h"
 #include "fission/FissionScriptRegistry.h"
@@ -107,6 +108,25 @@ public:
     [[nodiscard]] std::optional<fission::FissionCityEntry> fissionCityByName(std::string_view areaName);
     [[nodiscard]] std::vector<fission::FissionCityEntry> fissionCities();
 
+    /// Rebuild FISSION's encounter tables, named encounters, and per-tile overrides
+    /// from worldmap.txt and worldmap_<mod>.txt. The associated worldmap_<mod>.msg
+    /// files are resolved separately by the FISSION message registry.
+    [[nodiscard]] fission::FissionWorldmapRegistryReport rebuildFissionWorldmapRegistry();
+    [[nodiscard]] std::optional<fission::FissionWorldmapEncounterTable> fissionWorldmapEncounterTable(int index);
+    [[nodiscard]] std::optional<fission::FissionWorldmapEncounterTable> fissionWorldmapEncounterTableByName(
+        std::string_view lookupName);
+    [[nodiscard]] std::vector<fission::FissionWorldmapEncounterTable> fissionWorldmapEncounterTables();
+    [[nodiscard]] std::optional<fission::FissionWorldmapNamedEncounter> fissionWorldmapNamedEncounter(int index);
+    [[nodiscard]] std::optional<fission::FissionWorldmapNamedEncounter> fissionWorldmapNamedEncounterByLazyLookupIndex(int index);
+    [[nodiscard]] std::optional<fission::FissionWorldmapNamedEncounter> fissionWorldmapNamedEncounterByName(
+        std::string_view name);
+    [[nodiscard]] std::vector<fission::FissionWorldmapNamedEncounter> fissionWorldmapNamedEncounters();
+    [[nodiscard]] std::optional<fission::FissionWorldmapTileOverride> fissionWorldmapTileOverride(int tileIndex);
+    [[nodiscard]] std::vector<fission::FissionWorldmapTileOverride> fissionWorldmapTileOverrides();
+    [[nodiscard]] int fissionWorldmapVanillaEncounterTableCount();
+    [[nodiscard]] int fissionWorldmapVanillaTileCount();
+    [[nodiscard]] int fissionWorldmapNumHorizontalTiles();
+
     /// Rebuild FISSION's hardcoded, configured, and mod-defined elevator table.
     /// The caller selects Fallout 1 or Fallout 2 because the two games have
     /// different built-in elevator definitions.
@@ -158,6 +178,7 @@ private:
     void ensureFissionAiRegistryLocked();
     void ensureFissionMapRegistryLocked();
     void ensureFissionCityRegistryLocked();
+    void ensureFissionWorldmapRegistryLocked();
     void ensureFissionElevatorRegistryLocked(fission::FissionGameVersion version);
 
     DataFileSystem _files;
@@ -169,6 +190,7 @@ private:
     fission::FissionAiRegistry _fissionAiRegistry;
     fission::FissionMapRegistry _fissionMapRegistry;
     fission::FissionCityRegistry _fissionCityRegistry;
+    fission::FissionWorldmapRegistry _fissionWorldmapRegistry;
     fission::FissionElevatorRegistry _fissionElevatorRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
@@ -193,6 +215,8 @@ private:
     bool _fissionMapRegistryBuilt = false;
     mutable std::mutex _fissionCityRegistryMutex;
     bool _fissionCityRegistryBuilt = false;
+    mutable std::mutex _fissionWorldmapRegistryMutex;
+    bool _fissionWorldmapRegistryBuilt = false;
     mutable std::mutex _fissionElevatorRegistryMutex;
     bool _fissionElevatorRegistryBuilt = false;
     fission::FissionGameVersion _fissionElevatorGameVersion = fission::FissionGameVersion::Fallout2;
