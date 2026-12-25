@@ -390,6 +390,11 @@ fission::FissionMapRegistryReport GameResources::rebuildFissionMapRegistry()
     const fission::FissionMapRegistryReport report = _fissionMapRegistry.rebuild(_files);
     _fissionMapRegistryBuilt = true;
     logFissionMapRegistryReport(report);
+    {
+        const std::scoped_lock cityLock(_fissionCityRegistryMutex);
+        _fissionCityRegistry.clear();
+        _fissionCityRegistryBuilt = false;
+    }
     return report;
 }
 
@@ -424,6 +429,75 @@ std::vector<fission::FissionMapEntry> GameResources::fissionMaps()
     const std::scoped_lock lock(_fissionMapRegistryMutex);
     ensureFissionMapRegistryLocked();
     return _fissionMapRegistry.entries();
+}
+
+static void logFissionCityRegistryReport(const fission::FissionCityRegistryReport& report)
+{
+    spdlog::info("FISSION city registry loaded {} vanilla area(s), added {} mod area(s), applied {} vanilla override(s)",
+        report.vanillaAreasLoaded, report.modAreasAdded, report.baseAreasOverridden);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION city registry skipped {} area slot collision(s)", report.collisions.size());
+    }
+    if (report.unresolvedEntranceMaps != 0) {
+        spdlog::warn("FISSION city registry could not resolve {} entrance map name(s)",
+            report.unresolvedEntranceMaps);
+    }
+    if (report.unreadableModFiles != 0) {
+        spdlog::warn("FISSION city registry could not read {} mod file(s)", report.unreadableModFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION city registry: {}", report.error);
+    }
+}
+
+fission::FissionCityRegistryReport GameResources::rebuildFissionCityRegistry()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock cityLock(_fissionCityRegistryMutex);
+    const fission::FissionCityRegistryReport report = _fissionCityRegistry.rebuild(_files, _fissionMapRegistry);
+    _fissionCityRegistryBuilt = true;
+    logFissionCityRegistryReport(report);
+    return report;
+}
+
+void GameResources::ensureFissionCityRegistryLocked()
+{
+    if (_fissionCityRegistryBuilt) {
+        return;
+    }
+    const fission::FissionCityRegistryReport report = _fissionCityRegistry.rebuild(_files, _fissionMapRegistry);
+    _fissionCityRegistryBuilt = true;
+    logFissionCityRegistryReport(report);
+}
+
+std::optional<fission::FissionCityEntry> GameResources::fissionCity(int index)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock cityLock(_fissionCityRegistryMutex);
+    ensureFissionCityRegistryLocked();
+    const auto* entry = _fissionCityRegistry.findByIndex(index);
+    return entry ? std::optional<fission::FissionCityEntry>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionCityEntry> GameResources::fissionCityByName(std::string_view areaName)
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock cityLock(_fissionCityRegistryMutex);
+    ensureFissionCityRegistryLocked();
+    const auto* entry = _fissionCityRegistry.findByName(areaName);
+    return entry ? std::optional<fission::FissionCityEntry>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionCityEntry> GameResources::fissionCities()
+{
+    const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const std::scoped_lock cityLock(_fissionCityRegistryMutex);
+    ensureFissionCityRegistryLocked();
+    return _fissionCityRegistry.entries();
 }
 
 fission::FissionElevatorRegistryReport GameResources::rebuildFissionElevatorRegistry(
@@ -603,6 +677,11 @@ void GameResources::clearCaches() {
         const std::scoped_lock mapLock(_fissionMapRegistryMutex);
         _fissionMapRegistry.clear();
         _fissionMapRegistryBuilt = false;
+    }
+    {
+        const std::scoped_lock cityLock(_fissionCityRegistryMutex);
+        _fissionCityRegistry.clear();
+        _fissionCityRegistryBuilt = false;
     }
 
     {

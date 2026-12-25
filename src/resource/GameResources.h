@@ -15,6 +15,7 @@
 #include "fission/FissionArtRegistry.h"
 #include "fission/FissionGvarRegistry.h"
 #include "fission/FissionMapRegistry.h"
+#include "fission/FissionCityRegistry.h"
 #include "fission/FissionMessageRegistry.h"
 #include "fission/FissionProtoRegistry.h"
 #include "fission/FissionScriptRegistry.h"
@@ -99,6 +100,13 @@ public:
     [[nodiscard]] std::optional<fission::FissionMapEntry> fissionMapByLookupName(std::string_view lookupName);
     [[nodiscard]] std::vector<fission::FissionMapEntry> fissionMaps();
 
+    /// Rebuild FISSION's vanilla and mod world-map area table from city.txt and city_<mod>.txt.
+    /// Entrance map names resolve against the FISSION map registry.
+    [[nodiscard]] fission::FissionCityRegistryReport rebuildFissionCityRegistry();
+    [[nodiscard]] std::optional<fission::FissionCityEntry> fissionCity(int index);
+    [[nodiscard]] std::optional<fission::FissionCityEntry> fissionCityByName(std::string_view areaName);
+    [[nodiscard]] std::vector<fission::FissionCityEntry> fissionCities();
+
     /// Rebuild FISSION's hardcoded, configured, and mod-defined elevator table.
     /// The caller selects Fallout 1 or Fallout 2 because the two games have
     /// different built-in elevator definitions.
@@ -149,6 +157,7 @@ private:
     void ensureFissionScriptRegistryLocked();
     void ensureFissionAiRegistryLocked();
     void ensureFissionMapRegistryLocked();
+    void ensureFissionCityRegistryLocked();
     void ensureFissionElevatorRegistryLocked(fission::FissionGameVersion version);
 
     DataFileSystem _files;
@@ -159,6 +168,7 @@ private:
     fission::FissionScriptRegistry _fissionScriptRegistry;
     fission::FissionAiRegistry _fissionAiRegistry;
     fission::FissionMapRegistry _fissionMapRegistry;
+    fission::FissionCityRegistry _fissionCityRegistry;
     fission::FissionElevatorRegistry _fissionElevatorRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
@@ -181,6 +191,8 @@ private:
     bool _fissionAiRegistryBuilt = false;
     mutable std::mutex _fissionMapRegistryMutex;
     bool _fissionMapRegistryBuilt = false;
+    mutable std::mutex _fissionCityRegistryMutex;
+    bool _fissionCityRegistryBuilt = false;
     mutable std::mutex _fissionElevatorRegistryMutex;
     bool _fissionElevatorRegistryBuilt = false;
     fission::FissionGameVersion _fissionElevatorGameVersion = fission::FissionGameVersion::Fallout2;
