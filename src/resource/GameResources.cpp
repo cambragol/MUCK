@@ -359,6 +359,91 @@ std::vector<fission::FissionAiPacketEntry> GameResources::fissionAiPackets() {
     return _fissionAiRegistry.entries();
 }
 
+fission::FissionElevatorRegistryReport GameResources::rebuildFissionElevatorRegistry(
+    fission::FissionGameVersion version) {
+    const std::scoped_lock lock(_fissionElevatorRegistryMutex);
+    const fission::FissionElevatorRegistryReport report = _fissionElevatorRegistry.rebuild(_files, version);
+    _fissionElevatorRegistryBuilt = true;
+    _fissionElevatorGameVersion = version;
+    spdlog::info("FISSION elevator registry loaded {} entries ({} hardcoded slots, {} mod additions, {} overrides)",
+        _fissionElevatorRegistry.entries().size(), report.hardcodedElevatorsSeeded,
+        report.modElevatorsAdded, report.modOverridesApplied);
+    if (report.malformedSections != 0) {
+        spdlog::warn("FISSION elevator registry skipped {} malformed section(s)", report.malformedSections);
+    }
+    if (report.missingOverrideTargets != 0) {
+        spdlog::warn("FISSION elevator registry found {} override(s) with missing LegacyId targets",
+            report.missingOverrideTargets);
+    }
+    if (report.idReplacements != 0) {
+        spdlog::warn("FISSION elevator registry replaced {} existing entry/entries after generated-ID collisions",
+            report.idReplacements);
+    }
+    if (report.unreadableModFiles != 0) {
+        spdlog::warn("FISSION elevator registry could not read {} mod file(s)", report.unreadableModFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION elevator registry: {}", report.error);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionElevatorRegistryLocked(fission::FissionGameVersion version) {
+    if (_fissionElevatorRegistryBuilt && _fissionElevatorGameVersion == version) {
+        return;
+    }
+    const fission::FissionElevatorRegistryReport report = _fissionElevatorRegistry.rebuild(_files, version);
+    _fissionElevatorRegistryBuilt = true;
+    _fissionElevatorGameVersion = version;
+    spdlog::info("FISSION elevator registry loaded {} entries ({} hardcoded, {} mod additions, {} overrides)",
+        _fissionElevatorRegistry.entries().size(), report.hardcodedElevatorsSeeded,
+        report.modElevatorsAdded, report.modOverridesApplied);
+    if (report.malformedSections != 0) {
+        spdlog::warn("FISSION elevator registry skipped {} malformed section(s)", report.malformedSections);
+    }
+    if (report.missingOverrideTargets != 0) {
+        spdlog::warn("FISSION elevator registry found {} override(s) with missing LegacyId targets",
+            report.missingOverrideTargets);
+    }
+    if (report.idReplacements != 0) {
+        spdlog::warn("FISSION elevator registry replaced {} existing entry/entries after generated-ID collisions",
+            report.idReplacements);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION elevator registry: {}", report.error);
+    }
+}
+
+std::optional<fission::FissionElevatorEntry> GameResources::fissionElevator(
+    int id, fission::FissionGameVersion version) {
+    const std::scoped_lock lock(_fissionElevatorRegistryMutex);
+    ensureFissionElevatorRegistryLocked(version);
+    const auto* entry = _fissionElevatorRegistry.findById(id);
+    return entry ? std::optional<fission::FissionElevatorEntry>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionElevatorEntry> GameResources::fissionElevatorByName(
+    std::string_view modName, std::string_view sectionName, fission::FissionGameVersion version) {
+    const std::scoped_lock lock(_fissionElevatorRegistryMutex);
+    ensureFissionElevatorRegistryLocked(version);
+    const auto* entry = _fissionElevatorRegistry.findByName(modName, sectionName);
+    return entry ? std::optional<fission::FissionElevatorEntry>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionElevatorEntry> GameResources::fissionElevators(
+    fission::FissionGameVersion version) {
+    const std::scoped_lock lock(_fissionElevatorRegistryMutex);
+    ensureFissionElevatorRegistryLocked(version);
+    return _fissionElevatorRegistry.entries();
+}
+
+std::vector<fission::FissionAutomaticElevatorAppearance> GameResources::fissionAutomaticElevatorAppearances(
+    fission::FissionGameVersion version) {
+    const std::scoped_lock lock(_fissionElevatorRegistryMutex);
+    ensureFissionElevatorRegistryLocked(version);
+    return _fissionElevatorRegistry.automaticAppearances();
+}
+
 std::optional<fission::FissionScriptEntry> GameResources::fissionScript(int programIndex) {
     const std::scoped_lock lock(_fissionScriptRegistryMutex);
     ensureFissionScriptRegistryLocked();
@@ -445,6 +530,12 @@ void GameResources::clearCaches() {
         const std::scoped_lock aiLock(_fissionAiRegistryMutex);
         _fissionAiRegistry.clear();
         _fissionAiRegistryBuilt = false;
+    }
+
+    {
+        const std::scoped_lock elevatorLock(_fissionElevatorRegistryMutex);
+        _fissionElevatorRegistry.clear();
+        _fissionElevatorRegistryBuilt = false;
     }
 }
 

@@ -11,6 +11,7 @@
 
 #include "DataFileSystem.h"
 #include "fission/FissionAiRegistry.h"
+#include "fission/FissionElevatorRegistry.h"
 #include "fission/FissionArtRegistry.h"
 #include "fission/FissionGvarRegistry.h"
 #include "fission/FissionMessageRegistry.h"
@@ -89,6 +90,23 @@ public:
         std::string_view modName, std::string_view sectionName);
     [[nodiscard]] std::vector<fission::FissionAiPacketEntry> fissionAiPackets();
 
+    /// Rebuild FISSION's hardcoded, configured, and mod-defined elevator table.
+    /// The caller selects Fallout 1 or Fallout 2 because the two games have
+    /// different built-in elevator definitions.
+    [[nodiscard]] fission::FissionElevatorRegistryReport rebuildFissionElevatorRegistry(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] std::optional<fission::FissionElevatorEntry> fissionElevator(
+        int id,
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] std::optional<fission::FissionElevatorEntry> fissionElevatorByName(
+        std::string_view modName,
+        std::string_view sectionName,
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] std::vector<fission::FissionElevatorEntry> fissionElevators(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] std::vector<fission::FissionAutomaticElevatorAppearance> fissionAutomaticElevatorAppearances(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+
     /// Rebuild the read-only FISSION script table after changing mounted data paths.
     /// The base scripts.lst determines the vanilla range; scripts_<mod>.lst entries
     /// are assigned stable indices in the remaining 0-4095 slots.
@@ -121,6 +139,7 @@ private:
     void ensureFissionGvarRegistryLocked();
     void ensureFissionScriptRegistryLocked();
     void ensureFissionAiRegistryLocked();
+    void ensureFissionElevatorRegistryLocked(fission::FissionGameVersion version);
 
     DataFileSystem _files;
     ResourceRepository _repository;
@@ -129,6 +148,7 @@ private:
     fission::FissionGvarRegistry _fissionGvarRegistry;
     fission::FissionScriptRegistry _fissionScriptRegistry;
     fission::FissionAiRegistry _fissionAiRegistry;
+    fission::FissionElevatorRegistry _fissionElevatorRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
     fission::FissionProtoRegistry _fissionProtoRegistry;
@@ -148,6 +168,9 @@ private:
     std::string _fissionScriptLanguage = "english";
     mutable std::mutex _fissionAiRegistryMutex;
     bool _fissionAiRegistryBuilt = false;
+    mutable std::mutex _fissionElevatorRegistryMutex;
+    bool _fissionElevatorRegistryBuilt = false;
+    fission::FissionGameVersion _fissionElevatorGameVersion = fission::FissionGameVersion::Fallout2;
 };
 
 } // namespace geck::resource
