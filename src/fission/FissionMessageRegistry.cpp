@@ -350,6 +350,7 @@ FissionMessageRegistryReport FissionMessageRegistry::rebuild(
 {
     FissionMessageRegistryReport report;
     std::vector<MessageMap> rebuilt(static_cast<std::size_t>(FissionMessageList::COUNT));
+    std::vector<std::pair<FissionMessageList, std::filesystem::path>> rebuiltLoadedFiles;
     const std::string messageDirectory = languageDirectory(language);
 
     const auto loadFile = [&](
@@ -373,6 +374,7 @@ FissionMessageRegistryReport FissionMessageRegistry::rebuild(
             return;
         }
 
+        const std::size_t malformedBefore = report.malformedMessageLines;
         const std::string contents(bytes->begin(), bytes->end());
         const auto parsed = parseMessageFile(contents, report.malformedMessageLines);
         for (const ParsedMessage& message : parsed) {
@@ -422,6 +424,9 @@ FissionMessageRegistryReport FissionMessageRegistry::rebuild(
                 destination.emplace(entry.id, std::move(entry));
             }
             ++report.messagesLoaded;
+        }
+        if (report.malformedMessageLines == malformedBefore) {
+            rebuiltLoadedFiles.emplace_back(list, path);
         }
         ++report.messageFilesLoaded;
     };
@@ -536,6 +541,7 @@ FissionMessageRegistryReport FissionMessageRegistry::rebuild(
     {
         const std::scoped_lock lock(_mutex);
         _messages = std::move(rebuilt);
+        _loadedFiles = std::move(rebuiltLoadedFiles);
     }
     return report;
 }
@@ -571,12 +577,24 @@ std::vector<FissionMessageEntry> FissionMessageRegistry::entries(FissionMessageL
     return result;
 }
 
+bool FissionMessageRegistry::hasLoadedFile(
+    FissionMessageList list,
+    const std::filesystem::path& path) const
+{
+    const std::string requested = normalizePath(path.generic_string());
+    const std::scoped_lock lock(_mutex);
+    return std::any_of(_loadedFiles.begin(), _loadedFiles.end(), [&](const auto& loaded) {
+        return loaded.first == list && normalizePath(loaded.second.generic_string()) == requested;
+    });
+}
+
 void FissionMessageRegistry::clear()
 {
     const std::scoped_lock lock(_mutex);
     for (auto& messageMap : _messages) {
         messageMap.clear();
     }
+    _loadedFiles.clear();
 }
 
 } // namespace geck::fission

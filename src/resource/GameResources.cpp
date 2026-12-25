@@ -193,6 +193,11 @@ fission::FissionArtRegistryReport GameResources::rebuildFissionArtRegistry()
 
 fission::FissionMessageRegistryReport GameResources::rebuildFissionMessageRegistry(std::string_view language) {
     const std::scoped_lock lock(_fissionMessageRegistryMutex);
+    {
+        const std::scoped_lock pipboyLock(_fissionPipboyRegistryMutex);
+        _fissionPipboyRegistry.clear();
+        _fissionPipboyRegistryBuilt = false;
+    }
     _fissionMessageLanguage = language.empty() ? "english" : std::string(language);
     fission::FissionMessageRegistryReport report = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
     _fissionMessageRegistryBuilt = true;
@@ -815,6 +820,9 @@ void GameResources::clearCaches() {
         const std::scoped_lock messageLock(_fissionMessageRegistryMutex);
         _fissionMessageRegistry.clear();
         _fissionMessageRegistryBuilt = false;
+        const std::scoped_lock pipboyLock(_fissionPipboyRegistryMutex);
+        _fissionPipboyRegistry.clear();
+        _fissionPipboyRegistryBuilt = false;
     }
 
     {
@@ -869,6 +877,94 @@ void GameResources::clearCaches() {
 void GameResources::clearAllDataPaths() {
     clearCaches();
     _files.clear();
+}
+
+fission::FissionPipboyRegistryReport GameResources::rebuildFissionPipboyRegistry(std::string_view language) {
+    const std::scoped_lock messageLock(_fissionMessageRegistryMutex);
+    _fissionMessageLanguage = language.empty() ? "english" : std::string(language);
+    (void)_fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+    _fissionMessageRegistryBuilt = true;
+
+    const std::scoped_lock pipboyLock(_fissionPipboyRegistryMutex);
+    fission::FissionPipboyRegistryReport report =
+        _fissionPipboyRegistry.rebuild(_files, _fissionMessageRegistry, _fissionMessageLanguage);
+    _fissionPipboyRegistryBuilt = true;
+    _fissionPipboyLanguage = _fissionMessageLanguage;
+
+    spdlog::info("FISSION Pip-Boy registry loaded {} vanilla quest(s), {} mod quest(s), {} vanilla holodisk(s), and {} mod holodisk(s)",
+        report.vanillaQuestsLoaded,
+        report.modQuestEntriesLoaded,
+        report.vanillaHolodisksLoaded,
+        report.modHolodisksLoaded);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION Pip-Boy registry found {} quest slot collision(s); later mod entries were rejected",
+            report.collisions.size());
+    }
+    if (report.missingHolodiskMessageFiles != 0) {
+        spdlog::warn("FISSION Pip-Boy registry found {} missing mod holodisk message file(s)",
+            report.missingHolodiskMessageFiles);
+    }
+    if (report.invalidHolodiskMessageFiles != 0) {
+        spdlog::warn("FISSION Pip-Boy registry skipped {} mod holodisk(s) whose message files were invalid",
+            report.invalidHolodiskMessageFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION Pip-Boy registry: {}", report.error);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionPipboyRegistry() {
+    const std::scoped_lock messageLock(_fissionMessageRegistryMutex);
+    if (!_fissionMessageRegistryBuilt) {
+        const auto report = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+        _fissionMessageRegistryBuilt = true;
+        spdlog::info("FISSION message registry loaded {} message(s) from {} file(s)",
+            report.messagesLoaded, report.messageFilesLoaded);
+    }
+
+    const std::scoped_lock pipboyLock(_fissionPipboyRegistryMutex);
+    if (_fissionPipboyRegistryBuilt && _fissionPipboyLanguage == _fissionMessageLanguage) {
+        return;
+    }
+    const auto report = _fissionPipboyRegistry.rebuild(_files, _fissionMessageRegistry, _fissionMessageLanguage);
+    _fissionPipboyRegistryBuilt = true;
+    _fissionPipboyLanguage = _fissionMessageLanguage;
+    spdlog::info("FISSION Pip-Boy registry loaded {} vanilla quest(s), {} mod quest(s), {} vanilla holodisk(s), and {} mod holodisk(s)",
+        report.vanillaQuestsLoaded,
+        report.modQuestEntriesLoaded,
+        report.vanillaHolodisksLoaded,
+        report.modHolodisksLoaded);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION Pip-Boy registry found {} quest slot collision(s); later mod entries were rejected",
+            report.collisions.size());
+    }
+    if (report.missingHolodiskMessageFiles != 0) {
+        spdlog::warn("FISSION Pip-Boy registry found {} missing mod holodisk message file(s)",
+            report.missingHolodiskMessageFiles);
+    }
+    if (report.invalidHolodiskMessageFiles != 0) {
+        spdlog::warn("FISSION Pip-Boy registry skipped {} mod holodisk(s) whose message files were invalid",
+            report.invalidHolodiskMessageFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION Pip-Boy registry: {}", report.error);
+    }
+}
+
+std::optional<fission::FissionQuestEntry> GameResources::fissionQuest(int slot) {
+    ensureFissionPipboyRegistry();
+    return _fissionPipboyRegistry.findQuest(slot);
+}
+
+std::vector<fission::FissionQuestEntry> GameResources::fissionQuests() {
+    ensureFissionPipboyRegistry();
+    return _fissionPipboyRegistry.quests();
+}
+
+std::vector<fission::FissionHolodiskEntry> GameResources::fissionHolodisks() {
+    ensureFissionPipboyRegistry();
+    return _fissionPipboyRegistry.holodisks();
 }
 
 } // namespace geck::resource

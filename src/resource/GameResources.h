@@ -23,6 +23,7 @@
 #include "FrmResolver.h"
 #include "ResourceRepository.h"
 #include "TextureManager.h"
+#include "fission/FissionPipboyRegistry.h"
 
 namespace geck {
 class Pro;
@@ -165,6 +166,14 @@ public:
     void clearCaches();
     void clearAllDataPaths();
 
+    /// Rebuild FISSION quest and holodisk metadata. Mod holodisk entries are
+    /// included only when their message block was successfully loaded.
+    [[nodiscard]] fission::FissionPipboyRegistryReport rebuildFissionPipboyRegistry(
+        std::string_view language = "english");
+    [[nodiscard]] std::optional<fission::FissionQuestEntry> fissionQuest(int slot);
+    [[nodiscard]] std::vector<fission::FissionQuestEntry> fissionQuests();
+    [[nodiscard]] std::vector<fission::FissionHolodiskEntry> fissionHolodisks();
+
 private:
     struct FissionProtoLookup {
         fission::FissionProtoEntry entry;
@@ -220,6 +229,12 @@ private:
     mutable std::mutex _fissionElevatorRegistryMutex;
     bool _fissionElevatorRegistryBuilt = false;
     fission::FissionGameVersion _fissionElevatorGameVersion = fission::FissionGameVersion::Fallout2;
+
+    void ensureFissionPipboyRegistry();
+    fission::FissionPipboyRegistry _fissionPipboyRegistry;
+    mutable std::mutex _fissionPipboyRegistryMutex;
+    bool _fissionPipboyRegistryBuilt = false;
+    std::string _fissionPipboyLanguage = "english";
 };
 
 } // namespace geck::resource

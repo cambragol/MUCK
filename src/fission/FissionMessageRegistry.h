@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "format/pro/Pro.h"
@@ -90,12 +91,15 @@ public:
     [[nodiscard]] std::optional<FissionMessageEntry> find(
         FissionMessageList list, int id) const;
     [[nodiscard]] std::vector<FissionMessageEntry> entries(FissionMessageList list) const;
+    [[nodiscard]] bool hasLoadedFile(
+        FissionMessageList list, const std::filesystem::path& path) const;
 
     void clear();
 
 private:
     using MessageMap = std::map<int, FissionMessageEntry>;
     std::vector<MessageMap> _messages = std::vector<MessageMap>(static_cast<std::size_t>(FissionMessageList::COUNT));
+    std::vector<std::pair<FissionMessageList, std::filesystem::path>> _loadedFiles;
     mutable std::mutex _mutex;
 };
 
