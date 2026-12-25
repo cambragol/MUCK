@@ -201,11 +201,26 @@ void ProInfoPanelWidget::refreshFromPro(resource::GameResources& resources, cons
     setNameAndDescription(name, description);
 
     try {
-        const std::string filename = pro->path().filename().string();
-        setFilenameText(QString::fromStdString(filename));
+        const std::string filename = resources.protoPath(currentPid).filename().string();
+        if (filename.empty()) {
+            setFilenameText("(Unknown)");
+        } else {
+            setFilenameText(QString::fromStdString(filename));
+        }
     } catch (const std::exception& e) {
-        setFilenameText("(Unknown)");
-        spdlog::warn("ProInfoPanelWidget::refreshFromPro() - Filename error: {}", e.what());
+        // A PRO can still be shown when its PID isn't in the mounted lists. In that case
+        // keep the filename from the file we actually opened.
+        try {
+            const std::string filename = pro->path().filename().string();
+            if (filename.empty()) {
+                setFilenameText("(Unknown)");
+            } else {
+                setFilenameText(QString::fromStdString(filename));
+            }
+        } catch (const std::exception&) {
+            setFilenameText("(Unknown)");
+        }
+        spdlog::warn("ProInfoPanelWidget::refreshFromPro() - PID filename error: {}", e.what());
     }
 
     _windowTitleText = QString("%1 (%2) - PRO editor").arg(name, objectTypeLabel(*pro));

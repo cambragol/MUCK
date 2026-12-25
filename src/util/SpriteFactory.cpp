@@ -6,6 +6,7 @@
 #include "format/frm/Frm.h"
 #include "format/map/Map.h"
 #include "format/map/Tile.h"
+#include "resource/ResourcePaths.h"
 
 #include <spdlog/spdlog.h>
 
@@ -56,7 +57,21 @@ std::optional<std::string> SpriteFactory::drawableTilePath(resource::GameResourc
         }
     }
 
-    const auto* lst = resources.repository().load<Lst>("art/tiles/tiles.lst");
+    const std::string tilesListPath(ResourcePaths::Lst::TILES);
+    const Lst* lst = resources.repository().find<Lst>(tilesListPath);
+    if (lst == nullptr) {
+        if (!resources.files().exists(tilesListPath)) {
+            return std::nullopt;
+        }
+        try {
+            lst = resources.repository().load<Lst>(tilesListPath);
+        } catch (const std::exception& e) {
+            // A preview can be drawn without legacy tile data. Treat a missing or
+            // unreadable list like any other tile that this game cannot draw.
+            spdlog::debug("SpriteFactory: tiles.lst is unavailable: {}", e.what());
+            return std::nullopt;
+        }
+    }
     if (lst == nullptr || tileId >= lst->list().size()) {
         return std::nullopt;
     }

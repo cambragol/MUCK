@@ -145,3 +145,14 @@ TEST_CASE("A tile the mounted game can't draw shows as an empty square instead o
     loader.updateTileSprite(*hex, false, 0, tiles, floors, roofs);
     CHECK(floors[0].getColor().a == 255);
 }
+
+
+TEST_CASE("A legacy tile with no mounted tiles.lst is simply not drawable", "[tiles][sprites]") {
+    UnseenTilesData data;
+    std::filesystem::remove(data.root / "art" / "tiles" / "tiles.lst");
+
+    resource::GameResources resources;
+    resources.files().addDataPath(data.root);
+
+    CHECK_FALSE(SpriteFactory::drawableTilePath(resources, GRASS).has_value());
+}
