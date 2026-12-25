@@ -13,6 +13,7 @@
 #include "fission/FissionArtRegistry.h"
 #include "fission/FissionMessageRegistry.h"
 #include "fission/FissionProtoRegistry.h"
+#include "fission/FissionScriptRegistry.h"
 #include "FrmResolver.h"
 #include "ResourceRepository.h"
 #include "TextureManager.h"
@@ -70,6 +71,18 @@ public:
     /// Convenience lookup for the message list belonging to a prototype type.
     [[nodiscard]] std::optional<fission::FissionMessageEntry> fissionProtoMessage(
         Pro::OBJECT_TYPE type, int id);
+
+    /// Rebuild the read-only FISSION script table after changing mounted data paths.
+    /// The base scripts.lst determines the vanilla range; scripts_<mod>.lst entries
+    /// are assigned stable indices in the remaining 0-4095 slots.
+    [[nodiscard]] fission::FissionScriptRegistryReport rebuildFissionScriptRegistry(
+        std::string_view language = "english");
+
+    /// Resolve a 0-based FISSION program index to its script-list entry and compiled
+    /// .int resource path. The MapScript SID type is separate from this index.
+    [[nodiscard]] std::optional<fission::FissionScriptEntry> fissionScript(int programIndex);
+    [[nodiscard]] std::optional<fission::FissionScriptEntry> fissionScriptByName(std::string_view name);
+
     /// FISSION tile art entries as (hashed index, list name), sorted by index.
     [[nodiscard]] std::vector<std::pair<int, std::string>> fissionTileEntries();
 
@@ -88,11 +101,13 @@ private:
 
     [[nodiscard]] FissionProtoLookup resolveFissionProto(uint32_t pid);
     void ensureFissionMessageRegistry();
+    void ensureFissionScriptRegistryLocked();
 
     DataFileSystem _files;
     ResourceRepository _repository;
     fission::FissionArtRegistry _fissionArtRegistry;
     fission::FissionMessageRegistry _fissionMessageRegistry;
+    fission::FissionScriptRegistry _fissionScriptRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
     fission::FissionProtoRegistry _fissionProtoRegistry;
@@ -105,6 +120,9 @@ private:
     mutable std::mutex _fissionMessageRegistryMutex;
     bool _fissionMessageRegistryBuilt = false;
     std::string _fissionMessageLanguage = "english";
+    mutable std::mutex _fissionScriptRegistryMutex;
+    bool _fissionScriptRegistryBuilt = false;
+    std::string _fissionScriptLanguage = "english";
 };
 
 } // namespace geck::resource

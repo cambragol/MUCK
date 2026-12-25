@@ -199,6 +199,62 @@ std::optional<fission::FissionMessageEntry> GameResources::fissionProtoMessage(
     return fissionMessage(*list, id);
 }
 
+fission::FissionScriptRegistryReport GameResources::rebuildFissionScriptRegistry(std::string_view language) {
+    const std::scoped_lock lock(_fissionScriptRegistryMutex);
+    _fissionScriptLanguage = language.empty() ? "english" : std::string(language);
+    const fission::FissionScriptRegistryReport report = _fissionScriptRegistry.rebuild(_files, _fissionScriptLanguage);
+    _fissionScriptRegistryBuilt = true;
+    spdlog::info("FISSION script registry loaded {} script(s) ({} vanilla slots, {} mod list file(s))",
+        report.entriesLoaded, report.vanillaScriptCount, report.modListFilesScanned);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION script registry found {} hashed slot collision(s); later list entries were rejected, matching FISSION",
+            report.collisions.size());
+    }
+    if (report.missingProgramFiles != 0) {
+        spdlog::warn("FISSION script registry found {} listed script(s) without a compiled .int program",
+            report.missingProgramFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION script registry: {}", report.error);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionScriptRegistryLocked() {
+    if (_fissionScriptRegistryBuilt) {
+        return;
+    }
+    const auto report = _fissionScriptRegistry.rebuild(_files, _fissionScriptLanguage);
+    _fissionScriptRegistryBuilt = true;
+    spdlog::info("FISSION script registry loaded {} script(s) ({} vanilla slots, {} mod list file(s))",
+        report.entriesLoaded, report.vanillaScriptCount, report.modListFilesScanned);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION script registry found {} hashed slot collision(s); later list entries were rejected, matching FISSION",
+            report.collisions.size());
+    }
+    if (report.missingProgramFiles != 0) {
+        spdlog::warn("FISSION script registry found {} listed script(s) without a compiled .int program",
+            report.missingProgramFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION script registry: {}", report.error);
+    }
+}
+
+std::optional<fission::FissionScriptEntry> GameResources::fissionScript(int programIndex) {
+    const std::scoped_lock lock(_fissionScriptRegistryMutex);
+    ensureFissionScriptRegistryLocked();
+    const auto* entry = _fissionScriptRegistry.findByIndex(programIndex);
+    return entry ? std::optional<fission::FissionScriptEntry>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionScriptEntry> GameResources::fissionScriptByName(std::string_view name) {
+    const std::scoped_lock lock(_fissionScriptRegistryMutex);
+    ensureFissionScriptRegistryLocked();
+    const auto* entry = _fissionScriptRegistry.findByName(name);
+    return entry ? std::optional<fission::FissionScriptEntry>(*entry) : std::nullopt;
+}
+
 FrmResolver& GameResources::frmResolver() {
     const std::scoped_lock lock(_fissionArtRegistryMutex);
     if (!_fissionArtRegistryBuilt) {
@@ -253,6 +309,12 @@ void GameResources::clearCaches() {
         _fissionArtRegistry.clear();
         _fissionArtRegistryBuilt = false;
         ++_fissionArtRegistryGeneration;
+    }
+
+    {
+        const std::scoped_lock scriptLock(_fissionScriptRegistryMutex);
+        _fissionScriptRegistry.clear();
+        _fissionScriptRegistryBuilt = false;
     }
 }
 

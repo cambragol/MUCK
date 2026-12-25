@@ -68,3 +68,27 @@ These are intentionally separate from the shared string hash:
 Hash-derived slots can collide. This module reproduces the identifier rules;
 collision discovery/reporting remains the responsibility of the FISSION/MUCK
 project registry and validation layers.
+
+## Script registration
+
+FISSION's script table is a shared 0-based program-index table, separate from the
+high-byte script execution type stored in a runtime SID. The base
+`scripts/scripts.lst` (or `scripts/<language>/scripts.lst` when present) reserves
+one index per line read, including unnamed/comment-only lines. A listed program
+name is the text before the first lowercase `.int` and may be at most 13 bytes.
+The `local_vars=` value is read only from lines that also contain `#`.
+
+Supplementary `scripts/scripts_<mod>.lst` files are enumerated, deduplicated by
+case-insensitive filename, then processed in case-sensitive filename order. A
+mod script's index is calculated by `makeScriptIndex(name, vanillaCount)`,
+using the existing base-36 filename rule; the
+mod filename suffix is informational and is not part of the index hash. If two
+entries claim the same slot, FISSION keeps the first sorted entry and skips the
+later one. Unlike art assets, script-slot collisions are not resolved by
+load-order replacement and must not be assigned fallback indices.
+
+The compiled `scripts/<name>.int` is an opaque runtime resource. MUCK's registry
+records its resolved path and whether a file is mounted; it does not decode or
+compile `.int` bytecode. Localized compiled programs under
+`scripts/<language>/` are preferred when present, with the default path used
+otherwise.
