@@ -531,6 +531,8 @@ add_library(gecko_resource STATIC
     fission/FissionAiRegistry.cpp
     fission/FissionElevatorRegistry.h
     fission/FissionElevatorRegistry.cpp
+    fission/FissionMapRegistry.h
+    fission/FissionMapRegistry.cpp
     fission/FissionScriptRegistry.h
     fission/FissionScriptRegistry.cpp
 

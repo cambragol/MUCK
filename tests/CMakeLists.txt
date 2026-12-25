@@ -8,6 +8,7 @@ add_executable(general_tests
     general/test_fission_gvar_registry.cpp
     general/test_fission_ai_registry.cpp
     general/test_fission_elevator_registry.cpp
+    general/test_fission_map_registry.cpp
     general/test_fission_script_registry.cpp
     general/test_fission_proto_registry.cpp
     general/test_fission_proto_loader.cpp

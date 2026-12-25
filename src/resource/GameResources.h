@@ -14,6 +14,7 @@
 #include "fission/FissionElevatorRegistry.h"
 #include "fission/FissionArtRegistry.h"
 #include "fission/FissionGvarRegistry.h"
+#include "fission/FissionMapRegistry.h"
 #include "fission/FissionMessageRegistry.h"
 #include "fission/FissionProtoRegistry.h"
 #include "fission/FissionScriptRegistry.h"
@@ -90,6 +91,14 @@ public:
         std::string_view modName, std::string_view sectionName);
     [[nodiscard]] std::vector<fission::FissionAiPacketEntry> fissionAiPackets();
 
+    /// Rebuild FISSION's base and mod map index table. Mod map slots and their
+    /// three-per-map message offsets are calculated using FISSION's filename hash.
+    [[nodiscard]] fission::FissionMapRegistryReport rebuildFissionMapRegistry();
+    [[nodiscard]] std::optional<fission::FissionMapEntry> fissionMap(int index);
+    /// Exact, case-sensitive lookup_name match, matching FISSION's world-map lookup.
+    [[nodiscard]] std::optional<fission::FissionMapEntry> fissionMapByLookupName(std::string_view lookupName);
+    [[nodiscard]] std::vector<fission::FissionMapEntry> fissionMaps();
+
     /// Rebuild FISSION's hardcoded, configured, and mod-defined elevator table.
     /// The caller selects Fallout 1 or Fallout 2 because the two games have
     /// different built-in elevator definitions.
@@ -139,6 +148,7 @@ private:
     void ensureFissionGvarRegistryLocked();
     void ensureFissionScriptRegistryLocked();
     void ensureFissionAiRegistryLocked();
+    void ensureFissionMapRegistryLocked();
     void ensureFissionElevatorRegistryLocked(fission::FissionGameVersion version);
 
     DataFileSystem _files;
@@ -148,6 +158,7 @@ private:
     fission::FissionGvarRegistry _fissionGvarRegistry;
     fission::FissionScriptRegistry _fissionScriptRegistry;
     fission::FissionAiRegistry _fissionAiRegistry;
+    fission::FissionMapRegistry _fissionMapRegistry;
     fission::FissionElevatorRegistry _fissionElevatorRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
@@ -168,6 +179,8 @@ private:
     std::string _fissionScriptLanguage = "english";
     mutable std::mutex _fissionAiRegistryMutex;
     bool _fissionAiRegistryBuilt = false;
+    mutable std::mutex _fissionMapRegistryMutex;
+    bool _fissionMapRegistryBuilt = false;
     mutable std::mutex _fissionElevatorRegistryMutex;
     bool _fissionElevatorRegistryBuilt = false;
     fission::FissionGameVersion _fissionElevatorGameVersion = fission::FissionGameVersion::Fallout2;

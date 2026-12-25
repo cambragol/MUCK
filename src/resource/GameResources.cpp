@@ -13,6 +13,31 @@
 #include <spdlog/spdlog.h>
 
 namespace geck::resource {
+namespace {
+
+void logFissionMapRegistryReport(const fission::FissionMapRegistryReport& report)
+{
+    spdlog::info("FISSION map registry loaded {} vanilla map(s), {} mod map(s) from {} mod file(s)",
+        report.vanillaMapsLoaded, report.modMapsAdded, report.modListFilesScanned);
+    if (!report.vanillaListFound) {
+        spdlog::warn("FISSION map registry could not read data/maps.txt; continuing with mod map files");
+    }
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION map registry found {} hashed slot collision(s); later conflicting maps were skipped",
+            report.collisions.size());
+    }
+    if (report.missingMapNames != 0) {
+        spdlog::warn("FISSION map registry found {} map entr(y/ies) without map_name", report.missingMapNames);
+    }
+    if (report.unreadableModFiles != 0) {
+        spdlog::warn("FISSION map registry could not read {} mod map file(s)", report.unreadableModFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION map registry: {}", report.error);
+    }
+}
+
+} // namespace
 
 GameResources::GameResources()
     : _files()
@@ -359,6 +384,48 @@ std::vector<fission::FissionAiPacketEntry> GameResources::fissionAiPackets() {
     return _fissionAiRegistry.entries();
 }
 
+fission::FissionMapRegistryReport GameResources::rebuildFissionMapRegistry()
+{
+    const std::scoped_lock lock(_fissionMapRegistryMutex);
+    const fission::FissionMapRegistryReport report = _fissionMapRegistry.rebuild(_files);
+    _fissionMapRegistryBuilt = true;
+    logFissionMapRegistryReport(report);
+    return report;
+}
+
+void GameResources::ensureFissionMapRegistryLocked()
+{
+    if (_fissionMapRegistryBuilt) {
+        return;
+    }
+    const fission::FissionMapRegistryReport report = _fissionMapRegistry.rebuild(_files);
+    _fissionMapRegistryBuilt = true;
+    logFissionMapRegistryReport(report);
+}
+
+std::optional<fission::FissionMapEntry> GameResources::fissionMap(int index)
+{
+    const std::scoped_lock lock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const auto* entry = _fissionMapRegistry.findByIndex(index);
+    return entry ? std::optional<fission::FissionMapEntry>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionMapEntry> GameResources::fissionMapByLookupName(std::string_view lookupName)
+{
+    const std::scoped_lock lock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    const auto* entry = _fissionMapRegistry.findByLookupName(lookupName);
+    return entry ? std::optional<fission::FissionMapEntry>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionMapEntry> GameResources::fissionMaps()
+{
+    const std::scoped_lock lock(_fissionMapRegistryMutex);
+    ensureFissionMapRegistryLocked();
+    return _fissionMapRegistry.entries();
+}
+
 fission::FissionElevatorRegistryReport GameResources::rebuildFissionElevatorRegistry(
     fission::FissionGameVersion version) {
     const std::scoped_lock lock(_fissionElevatorRegistryMutex);
@@ -530,6 +597,12 @@ void GameResources::clearCaches() {
         const std::scoped_lock aiLock(_fissionAiRegistryMutex);
         _fissionAiRegistry.clear();
         _fissionAiRegistryBuilt = false;
+    }
+
+    {
+        const std::scoped_lock mapLock(_fissionMapRegistryMutex);
+        _fissionMapRegistry.clear();
+        _fissionMapRegistryBuilt = false;
     }
 
     {
