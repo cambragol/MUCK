@@ -1,15 +1,17 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace geck {
 
-/// One AI packet from `data/ai.txt` — the behaviour the engine drives a critter with. A critter's
-/// `ai_packet` field is the `packet_num` here. Only the purpose-relevant fields are kept (the file
-/// also carries animation frame ranges, fonts, colours, etc. that say nothing about behaviour).
-/// String fields hold the engine's own labels (`coward`/`berserk`, `snipe`/`charge`, …) verbatim —
-/// no remapping, per the engine-fidelity rule.
+/// One combat AI packet from `data/ai.txt` or `data/ai_<mod>.txt`. This is the behaviour the
+/// engine drives a critter with. A critter's `ai_packet` field is the `packet_num` here. Only the
+/// purpose-relevant fields are kept (the file also carries animation frame ranges, fonts, colours,
+/// etc. that say nothing about behaviour). String fields hold the engine's own labels verbatim,
+/// with no remapping, per the engine-fidelity rule.
 struct AiPacket {
     int packetNum = -1;         ///< matches MapObject::ai_packet
     std::string name;           ///< the ai.txt section header, e.g. "Aggressive - Tough"
@@ -22,7 +24,7 @@ struct AiPacket {
     int secondaryFreq = 0;      ///< how often it uses its secondary attack
 };
 
-/// `data/ai.txt` parsed into packets keyed by `packet_num`. Built by parseAiTxt(); read-only after.
+/// Vanilla and mod AI packets keyed by their runtime packet number. Built by loadAiTxt() and read-only after.
 class AiTxt {
 public:
     void add(AiPacket packet) { _byNum[packet.packetNum] = std::move(packet); }
@@ -35,7 +37,7 @@ public:
 
     [[nodiscard]] std::size_t size() const { return _byNum.size(); }
 
-    /// All packets keyed by packet_num — for enumerating them (e.g. populating a picker).
+    /// All packets keyed by packet_num for enumerating them (e.g. populating a picker).
     [[nodiscard]] const std::unordered_map<int, AiPacket>& packets() const { return _byNum; }
 
 private:

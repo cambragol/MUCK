@@ -289,6 +289,76 @@ void GameResources::ensureFissionScriptRegistryLocked() {
     }
 }
 
+fission::FissionAiRegistryReport GameResources::rebuildFissionAiRegistry() {
+    const std::scoped_lock lock(_fissionAiRegistryMutex);
+    const fission::FissionAiRegistryReport report = _fissionAiRegistry.rebuild(_files);
+    _fissionAiRegistryBuilt = true;
+    spdlog::info("FISSION combat AI registry loaded {} packet(s) ({} vanilla, {} mod file(s))",
+        report.entriesLoaded, report.vanillaPacketsLoaded, report.modFilesScanned);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION combat AI registry found {} packet-number collision(s); later packets were rejected",
+            report.collisions.size());
+    }
+    if (report.malformedSections != 0) {
+        spdlog::warn("FISSION combat AI registry skipped {} malformed packet section(s)",
+            report.malformedSections);
+    }
+    if (report.unreadableModFiles != 0 || report.invalidModFiles != 0) {
+        spdlog::warn("FISSION combat AI registry skipped {} unreadable and {} invalid mod file(s)",
+            report.unreadableModFiles, report.invalidModFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION combat AI registry: {}", report.error);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionAiRegistryLocked() {
+    if (_fissionAiRegistryBuilt) {
+        return;
+    }
+    const fission::FissionAiRegistryReport report = _fissionAiRegistry.rebuild(_files);
+    _fissionAiRegistryBuilt = true;
+    spdlog::info("FISSION combat AI registry loaded {} packet(s) ({} vanilla, {} mod file(s))",
+        report.entriesLoaded, report.vanillaPacketsLoaded, report.modFilesScanned);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION combat AI registry found {} packet-number collision(s); later packets were rejected",
+            report.collisions.size());
+    }
+    if (report.malformedSections != 0) {
+        spdlog::warn("FISSION combat AI registry skipped {} malformed packet section(s)",
+            report.malformedSections);
+    }
+    if (report.unreadableModFiles != 0 || report.invalidModFiles != 0) {
+        spdlog::warn("FISSION combat AI registry skipped {} unreadable and {} invalid mod file(s)",
+            report.unreadableModFiles, report.invalidModFiles);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION combat AI registry: {}", report.error);
+    }
+}
+
+std::optional<fission::FissionAiPacketEntry> GameResources::fissionAiPacket(int packetNum) {
+    const std::scoped_lock lock(_fissionAiRegistryMutex);
+    ensureFissionAiRegistryLocked();
+    const auto* entry = _fissionAiRegistry.findByPacketNum(packetNum);
+    return entry ? std::optional<fission::FissionAiPacketEntry>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionAiPacketEntry> GameResources::fissionAiPacketByName(
+    std::string_view modName, std::string_view sectionName) {
+    const std::scoped_lock lock(_fissionAiRegistryMutex);
+    ensureFissionAiRegistryLocked();
+    const auto* entry = _fissionAiRegistry.findByName(modName, sectionName);
+    return entry ? std::optional<fission::FissionAiPacketEntry>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionAiPacketEntry> GameResources::fissionAiPackets() {
+    const std::scoped_lock lock(_fissionAiRegistryMutex);
+    ensureFissionAiRegistryLocked();
+    return _fissionAiRegistry.entries();
+}
+
 std::optional<fission::FissionScriptEntry> GameResources::fissionScript(int programIndex) {
     const std::scoped_lock lock(_fissionScriptRegistryMutex);
     ensureFissionScriptRegistryLocked();
@@ -369,6 +439,12 @@ void GameResources::clearCaches() {
         const std::scoped_lock scriptLock(_fissionScriptRegistryMutex);
         _fissionScriptRegistry.clear();
         _fissionScriptRegistryBuilt = false;
+    }
+
+    {
+        const std::scoped_lock aiLock(_fissionAiRegistryMutex);
+        _fissionAiRegistry.clear();
+        _fissionAiRegistryBuilt = false;
     }
 }
 

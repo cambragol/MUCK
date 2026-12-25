@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "DataFileSystem.h"
+#include "fission/FissionAiRegistry.h"
 #include "fission/FissionArtRegistry.h"
 #include "fission/FissionGvarRegistry.h"
 #include "fission/FissionMessageRegistry.h"
@@ -81,6 +82,13 @@ public:
     [[nodiscard]] std::optional<fission::FissionGvarEntry> fissionGvarByName(
         std::string_view modName, std::string_view symbol);
 
+    /// Rebuild FISSION vanilla and mod combat AI packets after changing mounted data paths.
+    [[nodiscard]] fission::FissionAiRegistryReport rebuildFissionAiRegistry();
+    [[nodiscard]] std::optional<fission::FissionAiPacketEntry> fissionAiPacket(int packetNum);
+    [[nodiscard]] std::optional<fission::FissionAiPacketEntry> fissionAiPacketByName(
+        std::string_view modName, std::string_view sectionName);
+    [[nodiscard]] std::vector<fission::FissionAiPacketEntry> fissionAiPackets();
+
     /// Rebuild the read-only FISSION script table after changing mounted data paths.
     /// The base scripts.lst determines the vanilla range; scripts_<mod>.lst entries
     /// are assigned stable indices in the remaining 0-4095 slots.
@@ -112,6 +120,7 @@ private:
     void ensureFissionMessageRegistry();
     void ensureFissionGvarRegistryLocked();
     void ensureFissionScriptRegistryLocked();
+    void ensureFissionAiRegistryLocked();
 
     DataFileSystem _files;
     ResourceRepository _repository;
@@ -119,6 +128,7 @@ private:
     fission::FissionMessageRegistry _fissionMessageRegistry;
     fission::FissionGvarRegistry _fissionGvarRegistry;
     fission::FissionScriptRegistry _fissionScriptRegistry;
+    fission::FissionAiRegistry _fissionAiRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
     fission::FissionProtoRegistry _fissionProtoRegistry;
@@ -136,6 +146,8 @@ private:
     mutable std::mutex _fissionScriptRegistryMutex;
     bool _fissionScriptRegistryBuilt = false;
     std::string _fissionScriptLanguage = "english";
+    mutable std::mutex _fissionAiRegistryMutex;
+    bool _fissionAiRegistryBuilt = false;
 };
 
 } // namespace geck::resource
