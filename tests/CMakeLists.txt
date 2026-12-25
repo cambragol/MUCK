@@ -5,6 +5,7 @@ add_executable(general_tests
     general/test_fission_ids.cpp
     general/test_fission_art_registry.cpp
     general/test_fission_message_registry.cpp
+    general/test_fission_gvar_registry.cpp
     general/test_fission_script_registry.cpp
     general/test_fission_proto_registry.cpp
     general/test_fission_proto_loader.cpp

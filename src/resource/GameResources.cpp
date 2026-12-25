@@ -199,6 +199,54 @@ std::optional<fission::FissionMessageEntry> GameResources::fissionProtoMessage(
     return fissionMessage(*list, id);
 }
 
+fission::FissionGvarRegistryReport GameResources::rebuildFissionGvarRegistry() {
+    const std::scoped_lock lock(_fissionGvarRegistryMutex);
+    const fission::FissionGvarRegistryReport report = _fissionGvarRegistry.rebuild(_files);
+    _fissionGvarRegistryBuilt = true;
+    spdlog::info("FISSION GVAR registry loaded {} variable(s) ({} vanilla, {} mod file(s))",
+        report.entriesLoaded, report.vanillaCount, report.modFilesScanned);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION GVAR registry found {} hashed slot collision(s); later definitions were rejected",
+            report.collisions.size());
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION GVAR registry: {}", report.error);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionGvarRegistryLocked() {
+    if (_fissionGvarRegistryBuilt) {
+        return;
+    }
+    const fission::FissionGvarRegistryReport report = _fissionGvarRegistry.rebuild(_files);
+    _fissionGvarRegistryBuilt = true;
+    spdlog::info("FISSION GVAR registry loaded {} variable(s) ({} vanilla, {} mod file(s))",
+        report.entriesLoaded, report.vanillaCount, report.modFilesScanned);
+    if (!report.collisions.empty()) {
+        spdlog::warn("FISSION GVAR registry found {} hashed slot collision(s); later definitions were rejected",
+            report.collisions.size());
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION GVAR registry: {}", report.error);
+    }
+}
+
+std::optional<fission::FissionGvarEntry> GameResources::fissionGvar(int index) {
+    const std::scoped_lock lock(_fissionGvarRegistryMutex);
+    ensureFissionGvarRegistryLocked();
+    const auto* entry = _fissionGvarRegistry.findByIndex(index);
+    return entry ? std::optional<fission::FissionGvarEntry>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionGvarEntry> GameResources::fissionGvarByName(
+    std::string_view modName, std::string_view symbol) {
+    const std::scoped_lock lock(_fissionGvarRegistryMutex);
+    ensureFissionGvarRegistryLocked();
+    const auto* entry = _fissionGvarRegistry.findByName(modName, symbol);
+    return entry ? std::optional<fission::FissionGvarEntry>(*entry) : std::nullopt;
+}
+
 fission::FissionScriptRegistryReport GameResources::rebuildFissionScriptRegistry(std::string_view language) {
     const std::scoped_lock lock(_fissionScriptRegistryMutex);
     _fissionScriptLanguage = language.empty() ? "english" : std::string(language);
@@ -309,6 +357,12 @@ void GameResources::clearCaches() {
         _fissionArtRegistry.clear();
         _fissionArtRegistryBuilt = false;
         ++_fissionArtRegistryGeneration;
+    }
+
+    {
+        const std::scoped_lock gvarLock(_fissionGvarRegistryMutex);
+        _fissionGvarRegistry.clear();
+        _fissionGvarRegistryBuilt = false;
     }
 
     {

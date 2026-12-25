@@ -11,6 +11,7 @@
 
 #include "DataFileSystem.h"
 #include "fission/FissionArtRegistry.h"
+#include "fission/FissionGvarRegistry.h"
 #include "fission/FissionMessageRegistry.h"
 #include "fission/FissionProtoRegistry.h"
 #include "fission/FissionScriptRegistry.h"
@@ -72,6 +73,14 @@ public:
     [[nodiscard]] std::optional<fission::FissionMessageEntry> fissionProtoMessage(
         Pro::OBJECT_TYPE type, int id);
 
+    /// Rebuild FISSION vanilla and mod GVAR assignments after changing mounted data paths.
+    [[nodiscard]] fission::FissionGvarRegistryReport rebuildFissionGvarRegistry();
+
+    /// Resolve a GVAR index or a mod-defined GVAR by its mod and symbol names.
+    [[nodiscard]] std::optional<fission::FissionGvarEntry> fissionGvar(int index);
+    [[nodiscard]] std::optional<fission::FissionGvarEntry> fissionGvarByName(
+        std::string_view modName, std::string_view symbol);
+
     /// Rebuild the read-only FISSION script table after changing mounted data paths.
     /// The base scripts.lst determines the vanilla range; scripts_<mod>.lst entries
     /// are assigned stable indices in the remaining 0-4095 slots.
@@ -101,12 +110,14 @@ private:
 
     [[nodiscard]] FissionProtoLookup resolveFissionProto(uint32_t pid);
     void ensureFissionMessageRegistry();
+    void ensureFissionGvarRegistryLocked();
     void ensureFissionScriptRegistryLocked();
 
     DataFileSystem _files;
     ResourceRepository _repository;
     fission::FissionArtRegistry _fissionArtRegistry;
     fission::FissionMessageRegistry _fissionMessageRegistry;
+    fission::FissionGvarRegistry _fissionGvarRegistry;
     fission::FissionScriptRegistry _fissionScriptRegistry;
     FrmResolver _frmResolver;
     TextureManager _textures;
@@ -120,6 +131,8 @@ private:
     mutable std::mutex _fissionMessageRegistryMutex;
     bool _fissionMessageRegistryBuilt = false;
     std::string _fissionMessageLanguage = "english";
+    mutable std::mutex _fissionGvarRegistryMutex;
+    bool _fissionGvarRegistryBuilt = false;
     mutable std::mutex _fissionScriptRegistryMutex;
     bool _fissionScriptRegistryBuilt = false;
     std::string _fissionScriptLanguage = "english";
