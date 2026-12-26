@@ -64,6 +64,35 @@ void logFissionWorldmapRegistryReport(const fission::FissionWorldmapRegistryRepo
     }
 }
 
+void logFissionEndingRegistryReport(const fission::FissionEndingRegistryReport& report)
+{
+    spdlog::info("FISSION ending registry loaded {} endgame slide(s) ({} vanilla, {} mod) and {} death ending(s) ({} vanilla, {} mod)",
+        report.endgameVanillaEntriesLoaded + report.endgameModEntriesLoaded,
+        report.endgameVanillaEntriesLoaded, report.endgameModEntriesLoaded,
+        report.enddeathVanillaEntriesLoaded + report.enddeathModEntriesLoaded,
+        report.enddeathVanillaEntriesLoaded, report.enddeathModEntriesLoaded);
+    if (!report.fallout1 && !report.endgameVanillaFileFound) {
+        spdlog::warn("FISSION ending registry could not read data/endgame.txt; continuing with mod ending files");
+    }
+    if (!report.fallout1 && !report.enddeathVanillaFileFound) {
+        spdlog::warn("FISSION ending registry could not read data/enddeath.txt; continuing with mod death-ending files");
+    }
+    if (report.usesFallout1DefaultSlideshow) {
+        spdlog::info("FISSION ending registry: Fallout 1 hardcoded slideshow remains active");
+    }
+    if (report.usesFallout1DefaultDeathNarrators) {
+        spdlog::info("FISSION ending registry: Fallout 1 hardcoded death narrators remain active");
+    }
+    if (report.endgameUnreadableModFiles != 0 || report.enddeathUnreadableModFiles != 0) {
+        spdlog::warn("FISSION ending registry could not read {} endgame and {} enddeath mod file(s)",
+            report.endgameUnreadableModFiles, report.enddeathUnreadableModFiles);
+    }
+    if (report.endgameMalformedRowsSkipped != 0 || report.enddeathMalformedRowsSkipped != 0) {
+        spdlog::warn("FISSION ending registry skipped {} malformed endgame and {} malformed enddeath row(s)",
+            report.endgameMalformedRowsSkipped, report.enddeathMalformedRowsSkipped);
+    }
+}
+
 } // namespace
 
 GameResources::GameResources()
@@ -818,6 +847,11 @@ void GameResources::clearCaches() {
         _fissionKarmaRegistryBuilt = false;
     }
     {
+        const std::scoped_lock endingLock(_fissionEndingRegistryMutex);
+        _fissionEndingRegistry.clear();
+        _fissionEndingRegistryBuilt = false;
+    }
+    {
         const std::scoped_lock partyLock(_fissionPartyRegistryMutex);
         _fissionPartyRegistry.clear();
         _fissionPartyRegistryBuilt = false;
@@ -1091,6 +1125,60 @@ std::vector<fission::FissionKarmaEntry> GameResources::fissionKarmaEntries(
     const std::scoped_lock lock(_fissionKarmaRegistryMutex);
     ensureFissionKarmaRegistryLocked(version);
     return _fissionKarmaRegistry.entries();
+}
+
+fission::FissionEndingRegistryReport GameResources::rebuildFissionEndingRegistry(
+    fission::FissionGameVersion version)
+{
+    const std::scoped_lock lock(_fissionEndingRegistryMutex);
+    const auto report = _fissionEndingRegistry.rebuild(
+        _files, version == fission::FissionGameVersion::Fallout1);
+    _fissionEndingRegistryBuilt = true;
+    _fissionEndingGameVersion = version;
+    logFissionEndingRegistryReport(report);
+    return report;
+}
+
+void GameResources::ensureFissionEndingRegistryLocked(fission::FissionGameVersion version)
+{
+    if (_fissionEndingRegistryBuilt && _fissionEndingGameVersion == version) {
+        return;
+    }
+    const auto report = _fissionEndingRegistry.rebuild(
+        _files, version == fission::FissionGameVersion::Fallout1);
+    _fissionEndingRegistryBuilt = true;
+    _fissionEndingGameVersion = version;
+    logFissionEndingRegistryReport(report);
+}
+
+std::vector<fission::FissionEndgameEntry> GameResources::fissionEndgameEntries(
+    fission::FissionGameVersion version)
+{
+    const std::scoped_lock lock(_fissionEndingRegistryMutex);
+    ensureFissionEndingRegistryLocked(version);
+    return _fissionEndingRegistry.endgameEntries();
+}
+
+std::vector<fission::FissionEnddeathEntry> GameResources::fissionEnddeathEntries(
+    fission::FissionGameVersion version)
+{
+    const std::scoped_lock lock(_fissionEndingRegistryMutex);
+    ensureFissionEndingRegistryLocked(version);
+    return _fissionEndingRegistry.enddeathEntries();
+}
+
+bool GameResources::fissionUsesFallout1DefaultSlideshow(fission::FissionGameVersion version)
+{
+    const std::scoped_lock lock(_fissionEndingRegistryMutex);
+    ensureFissionEndingRegistryLocked(version);
+    return _fissionEndingRegistry.usesFallout1DefaultSlideshow();
+}
+
+bool GameResources::fissionUsesFallout1DefaultDeathNarrators(fission::FissionGameVersion version)
+{
+    const std::scoped_lock lock(_fissionEndingRegistryMutex);
+    ensureFissionEndingRegistryLocked(version);
+    return _fissionEndingRegistry.usesFallout1DefaultDeathNarrators();
 }
 
 } // namespace geck::resource

@@ -26,6 +26,7 @@
 #include "fission/FissionPipboyRegistry.h"
 #include "fission/FissionPartyRegistry.h"
 #include "fission/FissionKarmaRegistry.h"
+#include "fission/FissionEndingRegistry.h"
 
 namespace geck {
 class Pro;
@@ -188,6 +189,19 @@ public:
     [[nodiscard]] std::vector<fission::FissionKarmaEntry> fissionKarmaEntries(
         fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
 
+    /// Rebuild and query FISSION's vanilla and mod endgame/death-ending tables.
+    /// Fallout 1's hardcoded defaults are used only when the corresponding table is empty.
+    [[nodiscard]] fission::FissionEndingRegistryReport rebuildFissionEndingRegistry(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] std::vector<fission::FissionEndgameEntry> fissionEndgameEntries(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] std::vector<fission::FissionEnddeathEntry> fissionEnddeathEntries(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] bool fissionUsesFallout1DefaultSlideshow(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] bool fissionUsesFallout1DefaultDeathNarrators(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+
 private:
     struct FissionProtoLookup {
         fission::FissionProtoEntry entry;
@@ -261,6 +275,12 @@ private:
     mutable std::mutex _fissionKarmaRegistryMutex;
     bool _fissionKarmaRegistryBuilt = false;
     fission::FissionGameVersion _fissionKarmaGameVersion = fission::FissionGameVersion::Fallout2;
+
+    void ensureFissionEndingRegistryLocked(fission::FissionGameVersion version);
+    fission::FissionEndingRegistry _fissionEndingRegistry;
+    mutable std::mutex _fissionEndingRegistryMutex;
+    bool _fissionEndingRegistryBuilt = false;
+    fission::FissionGameVersion _fissionEndingGameVersion = fission::FissionGameVersion::Fallout2;
 };
 
 } // namespace geck::resource
