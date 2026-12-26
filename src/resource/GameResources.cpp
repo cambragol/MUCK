@@ -811,6 +811,12 @@ TextureManager& GameResources::textures() {
 void GameResources::clearCaches() {
     _textures.clear();
     _repository.clear();
+
+    {
+        const std::scoped_lock partyLock(_fissionPartyRegistryMutex);
+        _fissionPartyRegistry.clear();
+        _fissionPartyRegistryBuilt = false;
+    }
     const std::scoped_lock lock(_fissionProtoRegistryMutex);
     _fissionProtoRegistry.clear();
     _fissionProtoRegistryBuilt = false;
@@ -965,6 +971,63 @@ std::vector<fission::FissionQuestEntry> GameResources::fissionQuests() {
 std::vector<fission::FissionHolodiskEntry> GameResources::fissionHolodisks() {
     ensureFissionPipboyRegistry();
     return _fissionPipboyRegistry.holodisks();
+}
+
+fission::FissionPartyRegistryReport GameResources::rebuildFissionPartyRegistry() {
+    const std::scoped_lock lock(_fissionPartyRegistryMutex);
+    const auto report = _fissionPartyRegistry.rebuild(_files);
+    _fissionPartyRegistryBuilt = true;
+    spdlog::info("FISSION party registry loaded {} vanilla companion(s) and {} mod companion(s) from {} mod file(s)",
+        report.vanillaEntriesLoaded, report.modEntriesLoaded, report.modFilesScanned);
+    if (report.duplicatePidsRejected != 0) {
+        spdlog::warn("FISSION party registry rejected {} duplicate companion PID(s)", report.duplicatePidsRejected);
+    }
+    if (report.stableIdCollisions != 0) {
+        spdlog::warn("FISSION party registry rejected {} stable-ID collision(s)", report.stableIdCollisions);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION party registry: {}", report.error);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionPartyRegistryLocked() {
+    if (_fissionPartyRegistryBuilt) {
+        return;
+    }
+    const auto report = _fissionPartyRegistry.rebuild(_files);
+    _fissionPartyRegistryBuilt = true;
+    spdlog::info("FISSION party registry loaded {} vanilla companion(s) and {} mod companion(s) from {} mod file(s)",
+        report.vanillaEntriesLoaded, report.modEntriesLoaded, report.modFilesScanned);
+    if (report.duplicatePidsRejected != 0) {
+        spdlog::warn("FISSION party registry rejected {} duplicate companion PID(s)", report.duplicatePidsRejected);
+    }
+    if (report.stableIdCollisions != 0) {
+        spdlog::warn("FISSION party registry rejected {} stable-ID collision(s)", report.stableIdCollisions);
+    }
+    if (!report.error.empty()) {
+        spdlog::warn("FISSION party registry: {}", report.error);
+    }
+}
+
+std::optional<fission::FissionPartyMemberEntry> GameResources::fissionPartyMemberByPid(int pid) {
+    const std::scoped_lock lock(_fissionPartyRegistryMutex);
+    ensureFissionPartyRegistryLocked();
+    const auto* entry = _fissionPartyRegistry.findByPid(pid);
+    return entry ? std::optional<fission::FissionPartyMemberEntry>(*entry) : std::nullopt;
+}
+
+std::optional<fission::FissionPartyMemberEntry> GameResources::fissionPartyMemberByStableId(uint32_t stableId) {
+    const std::scoped_lock lock(_fissionPartyRegistryMutex);
+    ensureFissionPartyRegistryLocked();
+    const auto* entry = _fissionPartyRegistry.findByStableId(stableId);
+    return entry ? std::optional<fission::FissionPartyMemberEntry>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionPartyMemberEntry> GameResources::fissionPartyMembers() {
+    const std::scoped_lock lock(_fissionPartyRegistryMutex);
+    ensureFissionPartyRegistryLocked();
+    return _fissionPartyRegistry.entries();
 }
 
 } // namespace geck::resource

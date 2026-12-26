@@ -17,6 +17,7 @@ add_executable(general_tests
     general/test_fission_proto_resolution.cpp
     general/test_fission_extended_tile_words.cpp
     general/test_fission_pipboy_registry.cpp
+    general/test_fission_party_registry.cpp
     general/test_hexagon_grid.cpp
     general/test_message_enum_utils.cpp
     general/test_reading_gam.cpp

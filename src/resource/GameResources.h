@@ -24,6 +24,7 @@
 #include "ResourceRepository.h"
 #include "TextureManager.h"
 #include "fission/FissionPipboyRegistry.h"
+#include "fission/FissionPartyRegistry.h"
 
 namespace geck {
 class Pro;
@@ -174,6 +175,12 @@ public:
     [[nodiscard]] std::vector<fission::FissionQuestEntry> fissionQuests();
     [[nodiscard]] std::vector<fission::FissionHolodiskEntry> fissionHolodisks();
 
+    /// Rebuild and query the read-only FISSION party companion definitions.
+    [[nodiscard]] fission::FissionPartyRegistryReport rebuildFissionPartyRegistry();
+    [[nodiscard]] std::optional<fission::FissionPartyMemberEntry> fissionPartyMemberByPid(int pid);
+    [[nodiscard]] std::optional<fission::FissionPartyMemberEntry> fissionPartyMemberByStableId(uint32_t stableId);
+    [[nodiscard]] std::vector<fission::FissionPartyMemberEntry> fissionPartyMembers();
+
 private:
     struct FissionProtoLookup {
         fission::FissionProtoEntry entry;
@@ -235,6 +242,12 @@ private:
     mutable std::mutex _fissionPipboyRegistryMutex;
     bool _fissionPipboyRegistryBuilt = false;
     std::string _fissionPipboyLanguage = "english";
+
+
+    void ensureFissionPartyRegistryLocked();
+    fission::FissionPartyRegistry _fissionPartyRegistry;
+    mutable std::mutex _fissionPartyRegistryMutex;
+    bool _fissionPartyRegistryBuilt = false;
 };
 
 } // namespace geck::resource

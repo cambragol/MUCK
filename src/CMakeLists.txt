@@ -542,6 +542,8 @@ add_library(gecko_resource STATIC
 
     fission/FissionPipboyRegistry.h
     fission/FissionPipboyRegistry.cpp
+    fission/FissionPartyRegistry.h
+    fission/FissionPartyRegistry.cpp
 
     resource/PathUtils.h
     resource/CritterFrmResolver.h
