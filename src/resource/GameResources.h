@@ -25,6 +25,7 @@
 #include "TextureManager.h"
 #include "fission/FissionPipboyRegistry.h"
 #include "fission/FissionPartyRegistry.h"
+#include "fission/FissionKarmaRegistry.h"
 
 namespace geck {
 class Pro;
@@ -181,6 +182,12 @@ public:
     [[nodiscard]] std::optional<fission::FissionPartyMemberEntry> fissionPartyMemberByStableId(uint32_t stableId);
     [[nodiscard]] std::vector<fission::FissionPartyMemberEntry> fissionPartyMembers();
 
+    /// Rebuild and query FISSION's Fallout 2 karma definitions; Fallout 1 uses its hardcoded roster.
+    [[nodiscard]] fission::FissionKarmaRegistryReport rebuildFissionKarmaRegistry(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+    [[nodiscard]] std::vector<fission::FissionKarmaEntry> fissionKarmaEntries(
+        fission::FissionGameVersion version = fission::FissionGameVersion::Fallout2);
+
 private:
     struct FissionProtoLookup {
         fission::FissionProtoEntry entry;
@@ -248,6 +255,12 @@ private:
     fission::FissionPartyRegistry _fissionPartyRegistry;
     mutable std::mutex _fissionPartyRegistryMutex;
     bool _fissionPartyRegistryBuilt = false;
+
+    void ensureFissionKarmaRegistryLocked(fission::FissionGameVersion version);
+    fission::FissionKarmaRegistry _fissionKarmaRegistry;
+    mutable std::mutex _fissionKarmaRegistryMutex;
+    bool _fissionKarmaRegistryBuilt = false;
+    fission::FissionGameVersion _fissionKarmaGameVersion = fission::FissionGameVersion::Fallout2;
 };
 
 } // namespace geck::resource

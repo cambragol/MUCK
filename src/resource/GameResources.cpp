@@ -813,6 +813,11 @@ void GameResources::clearCaches() {
     _repository.clear();
 
     {
+        const std::scoped_lock karmaLock(_fissionKarmaRegistryMutex);
+        _fissionKarmaRegistry.clear();
+        _fissionKarmaRegistryBuilt = false;
+    }
+    {
         const std::scoped_lock partyLock(_fissionPartyRegistryMutex);
         _fissionPartyRegistry.clear();
         _fissionPartyRegistryBuilt = false;
@@ -1028,6 +1033,64 @@ std::vector<fission::FissionPartyMemberEntry> GameResources::fissionPartyMembers
     const std::scoped_lock lock(_fissionPartyRegistryMutex);
     ensureFissionPartyRegistryLocked();
     return _fissionPartyRegistry.entries();
+}
+
+fission::FissionKarmaRegistryReport GameResources::rebuildFissionKarmaRegistry(
+    fission::FissionGameVersion version)
+{
+    const std::scoped_lock lock(_fissionKarmaRegistryMutex);
+    const auto report = _fissionKarmaRegistry.rebuild(
+        _files, version == fission::FissionGameVersion::Fallout2);
+    _fissionKarmaRegistryBuilt = true;
+    _fissionKarmaGameVersion = version;
+    spdlog::info("FISSION karma registry loaded {} entry/entries ({} vanilla, {} mod) from {} mod file(s)",
+        report.entriesLoaded, report.vanillaEntriesLoaded, report.modEntriesLoaded, report.modFilesScanned);
+    if (report.skippedForFallout1) {
+        spdlog::info("FISSION karma registry skipped for Fallout 1; the game uses its hardcoded karma roster");
+    }
+    if (!report.vanillaFileFound && !report.skippedForFallout1) {
+        spdlog::warn("FISSION karma registry could not read data/karmavar.txt; continuing with mod karma files");
+    }
+    if (report.unreadableModFiles != 0) {
+        spdlog::warn("FISSION karma registry could not read {} mod file(s)", report.unreadableModFiles);
+    }
+    if (report.malformedRowsSkipped != 0) {
+        spdlog::warn("FISSION karma registry skipped {} incomplete row(s)", report.malformedRowsSkipped);
+    }
+    return report;
+}
+
+void GameResources::ensureFissionKarmaRegistryLocked(fission::FissionGameVersion version)
+{
+    if (_fissionKarmaRegistryBuilt && _fissionKarmaGameVersion == version) {
+        return;
+    }
+    const auto report = _fissionKarmaRegistry.rebuild(
+        _files, version == fission::FissionGameVersion::Fallout2);
+    _fissionKarmaRegistryBuilt = true;
+    _fissionKarmaGameVersion = version;
+    spdlog::info("FISSION karma registry loaded {} entry/entries ({} vanilla, {} mod) from {} mod file(s)",
+        report.entriesLoaded, report.vanillaEntriesLoaded, report.modEntriesLoaded, report.modFilesScanned);
+    if (report.skippedForFallout1) {
+        spdlog::info("FISSION karma registry skipped for Fallout 1; the game uses its hardcoded karma roster");
+    }
+    if (!report.vanillaFileFound && !report.skippedForFallout1) {
+        spdlog::warn("FISSION karma registry could not read data/karmavar.txt; continuing with mod karma files");
+    }
+    if (report.unreadableModFiles != 0) {
+        spdlog::warn("FISSION karma registry could not read {} mod file(s)", report.unreadableModFiles);
+    }
+    if (report.malformedRowsSkipped != 0) {
+        spdlog::warn("FISSION karma registry skipped {} incomplete row(s)", report.malformedRowsSkipped);
+    }
+}
+
+std::vector<fission::FissionKarmaEntry> GameResources::fissionKarmaEntries(
+    fission::FissionGameVersion version)
+{
+    const std::scoped_lock lock(_fissionKarmaRegistryMutex);
+    ensureFissionKarmaRegistryLocked(version);
+    return _fissionKarmaRegistry.entries();
 }
 
 } // namespace geck::resource
