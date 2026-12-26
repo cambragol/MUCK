@@ -5,14 +5,12 @@
 #include "resource/DataFileSystem.h"
 
 #include <algorithm>
-#include <array>
+#include <charconv>
 #include <cctype>
-#include <cstdio>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
 #include <filesystem>
+#include <iterator>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -130,6 +128,52 @@ std::string stripLineEnding(std::string line)
     return line;
 }
 
+void skipWhitespace(std::string_view value, std::size_t& position)
+{
+    while (position < value.size()
+        && std::isspace(static_cast<unsigned char>(value[position]))) {
+        ++position;
+    }
+}
+
+bool parseIntegerPrefix(std::string_view value, std::size_t& position, int& result)
+{
+    skipWhitespace(value, position);
+    bool negative = false;
+    if (position < value.size() && (value[position] == '+' || value[position] == '-')) {
+        negative = value[position] == '-';
+        ++position;
+    }
+
+    const std::size_t digitsStart = position;
+    if (digitsStart >= value.size()
+        || value[digitsStart] < '0' || value[digitsStart] > '9') {
+        return false;
+    }
+    std::uint64_t magnitude = 0;
+    const char* const begin = value.data() + position;
+    const char* const end = value.data() + value.size();
+    const auto parsed = std::from_chars(begin, end, magnitude, 10);
+    if (parsed.ptr == begin || parsed.ec != std::errc{}) {
+        return false;
+    }
+
+    const std::uint64_t positiveLimit = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+    const std::uint64_t negativeLimit = positiveLimit + 1;
+    if ((!negative && magnitude > positiveLimit) || (negative && magnitude > negativeLimit)) {
+        return false;
+    }
+
+    if (negative && magnitude == negativeLimit) {
+        result = std::numeric_limits<int>::min();
+    } else {
+        const int signedMagnitude = static_cast<int>(magnitude);
+        result = negative ? -signedMagnitude : signedMagnitude;
+    }
+    position = static_cast<std::size_t>(parsed.ptr - value.data());
+    return true;
+}
+
 bool parseQuestFields(
     std::string_view line,
     int& location,
@@ -138,10 +182,50 @@ bool parseQuestFields(
     int& displayThreshold,
     int& completedThreshold)
 {
-    const std::string bounded(line.substr(0, kMetadataLineSize));
-    return std::sscanf(bounded.c_str(), "%d, %d, %d, %d, %d",
-               &location, &descriptionOrOffset, &gvar, &displayThreshold, &completedThreshold)
-        == 5;
+    line = line.substr(0, kMetadataLineSize);
+    int* const fields[] = {
+        &location,
+        &descriptionOrOffset,
+        &gvar,
+        &displayThreshold,
+        &completedThreshold,
+    };
+
+    std::size_t position = 0;
+    for (std::size_t i = 0; i < std::size(fields); ++i) {
+        if (!parseIntegerPrefix(line, position, *fields[i])) {
+            return false;
+        }
+        if (i + 1 < std::size(fields)) {
+            skipWhitespace(line, position);
+            if (position >= line.size() || line[position] != ',') {
+                return false;
+            }
+            ++position;
+        }
+    }
+    return true;
+}
+
+std::string_view nextVanillaHolodiskToken(std::string_view line, std::size_t& position)
+{
+    while (position < line.size()
+        && (line[position] == ' ' || line[position] == '\t' || line[position] == ',')) {
+        ++position;
+    }
+    const std::size_t start = position;
+    while (position < line.size()
+        && line[position] != ' ' && line[position] != '\t' && line[position] != ',') {
+        ++position;
+    }
+    return line.substr(start, position - start);
+}
+
+int parseAtoiCompatible(std::string_view token)
+{
+    std::size_t position = 0;
+    int value = 0;
+    return parseIntegerPrefix(token, position, value) ? value : 0;
 }
 
 std::optional<std::filesystem::path> findModMessagePath(
@@ -312,35 +396,24 @@ void loadVanillaHolodisks(
     std::string line;
     while (std::getline(stream, line)) {
         line = stripLineEnding(std::move(line));
-        char buffer[kMetadataLineSize + 1] = {};
-        std::memcpy(buffer, line.data(), std::min(line.size(), kMetadataLineSize));
-
-        char* cursor = buffer;
-        while (*cursor != '\0' && std::isspace(static_cast<unsigned char>(*cursor))) {
-            ++cursor;
-        }
-        if (*cursor == '#') {
+        const std::string_view bounded(line.data(), std::min(line.size(), kMetadataLineSize));
+        std::size_t position = 0;
+        skipWhitespace(bounded, position);
+        if (position < bounded.size() && bounded[position] == '#') {
             continue;
         }
 
-        char* token = std::strtok(cursor, " \t,");
-        if (token == nullptr) {
+        const std::string_view gvarToken = nextVanillaHolodiskToken(bounded, position);
+        const std::string_view nameToken = nextVanillaHolodiskToken(bounded, position);
+        const std::string_view descriptionToken = nextVanillaHolodiskToken(bounded, position);
+        if (gvarToken.empty() || nameToken.empty() || descriptionToken.empty()) {
             continue;
         }
+
         FissionHolodiskEntry entry;
-        entry.gvar = std::atoi(token);
-
-        token = std::strtok(nullptr, " \t,");
-        if (token == nullptr) {
-            continue;
-        }
-        entry.nameMessageId = std::atoi(token);
-
-        token = std::strtok(nullptr, " \t,");
-        if (token == nullptr) {
-            continue;
-        }
-        entry.descriptionMessageId = std::atoi(token);
+        entry.gvar = parseAtoiCompatible(gvarToken);
+        entry.nameMessageId = parseAtoiCompatible(nameToken);
+        entry.descriptionMessageId = parseAtoiCompatible(descriptionToken);
         entry.vanilla = true;
         entry.sourcePath = path;
         attachSourceInfo(files, path, entry.sourceMount, entry.sourceLabel);
@@ -377,12 +450,28 @@ void loadModHolodisks(
 
             ++report.modHolodiskEntriesScanned;
             int gvar = 0;
-            char blockKeyBuffer[64] = {};
-            if (std::sscanf(line.c_str(), "%d, %63s", &gvar, blockKeyBuffer) != 2) {
+            std::size_t position = 0;
+            if (!parseIntegerPrefix(line, position, gvar)) {
                 ++report.malformedHolodiskLines;
                 continue;
             }
-            const std::string blockKey(blockKeyBuffer);
+            skipWhitespace(line, position);
+            if (position >= line.size() || line[position] != ',') {
+                ++report.malformedHolodiskLines;
+                continue;
+            }
+            ++position;
+            skipWhitespace(line, position);
+            const std::size_t blockKeyStart = position;
+            while (position < line.size()
+                && !std::isspace(static_cast<unsigned char>(line[position]))) {
+                ++position;
+            }
+            if (blockKeyStart == position) {
+                ++report.malformedHolodiskLines;
+                continue;
+            }
+            const std::string blockKey = line.substr(blockKeyStart, std::min<std::size_t>(63, position - blockKeyStart));
             const uint32_t baseId = makeMessageBlockBaseId(MessageBlockType::PIPBOY, modName, blockKey);
             if (baseId == 0) {
                 ++report.malformedHolodiskLines;
