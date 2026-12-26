@@ -515,6 +515,40 @@ add_library(gecko_resource STATIC
     vfs/Dat2File.hpp
     vfs/Dat2FileSystem.hpp
 
+    fission/FissionIds.h
+    fission/FissionIds.cpp
+    fission/FissionProtoRegistry.h
+    fission/FissionProtoRegistry.cpp
+    fission/FissionProtoLoader.h
+    fission/FissionProtoLoader.cpp
+    fission/FissionArtRegistry.h
+    fission/FissionArtRegistry.cpp
+    fission/FissionMessageRegistry.h
+    fission/FissionMessageRegistry.cpp
+    fission/FissionGvarRegistry.h
+    fission/FissionGvarRegistry.cpp
+    fission/FissionAiRegistry.h
+    fission/FissionAiRegistry.cpp
+    fission/FissionElevatorRegistry.h
+    fission/FissionElevatorRegistry.cpp
+    fission/FissionMapRegistry.h
+    fission/FissionMapRegistry.cpp
+    fission/FissionCityRegistry.h
+    fission/FissionCityRegistry.cpp
+    fission/FissionWorldmapRegistry.h
+    fission/FissionWorldmapRegistry.cpp
+    fission/FissionScriptRegistry.h
+    fission/FissionScriptRegistry.cpp
+
+    fission/FissionPipboyRegistry.h
+    fission/FissionPipboyRegistry.cpp
+    fission/FissionPartyRegistry.h
+    fission/FissionPartyRegistry.cpp
+    fission/FissionKarmaRegistry.h
+    fission/FissionKarmaRegistry.cpp
+    fission/FissionEndingRegistry.h
+    fission/FissionEndingRegistry.cpp
+
     resource/PathUtils.h
     resource/CritterFrmResolver.h
     resource/CritterFrmResolver.cpp

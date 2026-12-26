@@ -3,7 +3,10 @@
 #include "Constants.h"
 #include "TileUtils.h"
 #include "format/lst/Lst.h"
+#include "format/frm/Frm.h"
 #include "format/map/Map.h"
+#include "format/map/Tile.h"
+#include "resource/ResourcePaths.h"
 
 #include <spdlog/spdlog.h>
 
@@ -35,7 +38,40 @@ std::optional<std::string> SpriteFactory::drawableTilePath(resource::GameResourc
     if (tileId == Map::EMPTY_TILE) {
         return std::nullopt;
     }
-    const auto* lst = resources.repository().load<Lst>("art/tiles/tiles.lst");
+
+    if (tileId >= Tile::EXTENDED_ART_BASE) {
+        if (tileId >= Tile::EXTENDED_ART_LIMIT) {
+            return std::nullopt;
+        }
+
+        const uint32_t fid = 0x80000000u
+            | (static_cast<uint32_t>(Frm::FRM_TYPE::TILE) << FileFormat::TYPE_MASK_SHIFT)
+            | static_cast<uint32_t>(tileId - Tile::EXTENDED_ART_BASE);
+        try {
+            const std::string path = resources.frmResolver().resolve(fid);
+            (void)resources.textures().get(path);
+            return path;
+        } catch (const std::exception& e) {
+            spdlog::debug("SpriteFactory: FISSION tile {} has no art: {}", tileId, e.what());
+            return std::nullopt;
+        }
+    }
+
+    const std::string tilesListPath(ResourcePaths::Lst::TILES);
+    const Lst* lst = resources.repository().find<Lst>(tilesListPath);
+    if (lst == nullptr) {
+        if (!resources.files().exists(tilesListPath)) {
+            return std::nullopt;
+        }
+        try {
+            lst = resources.repository().load<Lst>(tilesListPath);
+        } catch (const std::exception& e) {
+            // A preview can be drawn without legacy tile data. Treat a missing or
+            // unreadable list like any other tile that this game cannot draw.
+            spdlog::debug("SpriteFactory: tiles.lst is unavailable: {}", e.what());
+            return std::nullopt;
+        }
+    }
     if (lst == nullptr || tileId >= lst->list().size()) {
         return std::nullopt;
     }

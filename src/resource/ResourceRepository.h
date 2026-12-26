@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <stdexcept>
 #include <vector>
+#include <utility>
 
 namespace geck::resource {
 
@@ -44,6 +45,28 @@ public:
         const std::string key = normalizeKey(path);
         const std::scoped_lock lock(_mutex);
         return findLocked<T>(key);
+    }
+
+    /// Cache an already parsed/processed resource under an independent key.
+    /// Used when a resource's runtime representation differs from its raw on-disk
+    /// representation (for example, a FISSION prototype with generated PID and
+    /// message IDs). The resource itself retains its real source path.
+    template <class T>
+    [[nodiscard]] T* cacheParsed(const std::filesystem::path& cacheKey, std::unique_ptr<T> resource) {
+        static_assert(std::is_base_of<IFile, T>::value, "Resource must derive from IFile");
+        if (!resource) {
+            throw std::invalid_argument("Cannot cache a null parsed resource");
+        }
+
+        const std::string key = normalizeKey(cacheKey);
+        const std::scoped_lock lock(_mutex);
+        if (auto* existing = findLocked<T>(key)) {
+            return existing;
+        }
+
+        T* resourcePtr = resource.get();
+        _resources.emplace(key, std::move(resource));
+        return resourcePtr;
     }
 
     template <class T>

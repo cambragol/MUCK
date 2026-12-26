@@ -2,6 +2,24 @@
 add_executable(general_tests
     general/test_ammo_caliber_names.cpp
     general/test_fallout_engine_enums.cpp
+    general/test_fission_ids.cpp
+    general/test_fission_art_registry.cpp
+    general/test_fission_message_registry.cpp
+    general/test_fission_gvar_registry.cpp
+    general/test_fission_ai_registry.cpp
+    general/test_fission_elevator_registry.cpp
+    general/test_fission_map_registry.cpp
+    general/test_fission_city_registry.cpp
+    general/test_fission_worldmap_registry.cpp
+    general/test_fission_script_registry.cpp
+    general/test_fission_proto_registry.cpp
+    general/test_fission_proto_loader.cpp
+    general/test_fission_proto_resolution.cpp
+    general/test_fission_extended_tile_words.cpp
+    general/test_fission_pipboy_registry.cpp
+    general/test_fission_party_registry.cpp
+    general/test_fission_karma_registry.cpp
+    general/test_fission_ending_registry.cpp
     general/test_hexagon_grid.cpp
     general/test_message_enum_utils.cpp
     general/test_reading_gam.cpp

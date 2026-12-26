@@ -197,8 +197,8 @@ TEST_CASE("PatternSerializer rejects malformed and out-of-spec input", "[pattern
     SECTION("a negative proPid would wrap when narrowed, so it is rejected") {
         checkRejected(variantDoc(R"("objects": [ { "dxHex": 0, "dyHex": 0, "proPid": -1, "frmPid": 0 } ])"), "proPid");
     }
-    SECTION("a tileId above the engine's 12-bit limit is rejected") {
-        checkRejected(variantDoc(R"("floor": [ { "dxTile": 0, "dyTile": 0, "tileId": 4096 } ])"), "tileId");
+    SECTION("tileId above FISSION's 13-bit logical range is rejected") {
+        checkRejected(variantDoc(R"("floor": [ { "dxTile": 0, "dyTile": 0, "tileId": 8192 } ])"), "tileId");
     }
     SECTION("a present-but-non-numeric direction is rejected, not defaulted") {
         checkRejected(variantDoc(R"("objects": [ { "dxHex": 0, "dyHex": 0, "proPid": 1, "frmPid": 2, "direction": "north" } ])"), "direction");
@@ -209,4 +209,23 @@ TEST_CASE("PatternSerializer rejects malformed and out-of-spec input", "[pattern
     SECTION("a direction outside 0..5 is rejected") {
         checkRejected(variantDoc(R"("objects": [ { "dxHex": 0, "dyHex": 0, "proPid": 1, "frmPid": 2, "direction": 6 } ])"), "direction");
     }
+}
+
+TEST_CASE("PatternSerializer round-trips FISSION extended tile art IDs", "[pattern][fission]") {
+    Pattern p;
+    p.name = "extended_floor";
+    PatternVariant variant;
+    variant.anchorHex = 0;
+    variant.floor.push_back(PatternTile{ 0, 0, 4096 });
+    variant.roof.push_back(PatternTile{ 1, 0, 8191 });
+    p.variants.push_back(variant);
+
+    const QByteArray json = PatternSerializer::serialize(p);
+    QString error;
+    const auto parsed = PatternSerializer::deserialize(json, &error);
+    INFO("error: " << error.toStdString());
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->variants.size() == 1);
+    CHECK(parsed->variants[0].floor[0].tileId == 4096);
+    CHECK(parsed->variants[0].roof[0].tileId == 8191);
 }

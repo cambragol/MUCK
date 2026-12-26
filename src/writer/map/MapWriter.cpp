@@ -2,11 +2,14 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+
 #include "format/pro/Pro.h"
 #include "format/map/MapScript.h"
 #include "format/map/MapObjectFields.h"
 #include "format/map/MapScriptFields.h"
 #include "format/map/Tile.h"
+#include "util/Constants.h"
 
 namespace geck {
 namespace {
@@ -39,11 +42,30 @@ bool MapWriter::write(const Map::MapFile& map) {
         }
 
         auto& utils = getBinaryUtils();
-        spdlog::info("Saving map {} version {}", map.header.filename, map.header.version);
-        _mapVersion = map.header.version;
+
+        bool hasExtendedTileArt = false;
+        for (const auto& [elevation, tiles] : map.tiles) {
+            (void)elevation;
+            if (std::any_of(tiles.begin(), tiles.end(), [](const Tile& tile) { return tile.hasExtendedArt(); })) {
+                hasExtendedTileArt = true;
+                break;
+            }
+        }
+
+        uint32_t outputMapVersion = map.header.version;
+        if (hasExtendedTileArt) {
+            outputMapVersion = Map::FISSION_EXTENDED_TILE_MAP_VERSION;
+        } else if (outputMapVersion == Map::FISSION_EXTENDED_TILE_MAP_VERSION) {
+            // Once the last extended tile is removed, return to the standard
+            // Fallout 2 format. Preserve version 19 maps for Fallout 1.
+            outputMapVersion = FileFormat::FALLOUT2_MAP_VERSION;
+        }
+
+        spdlog::info("Saving map {} version {}", map.header.filename, outputMapVersion);
+        _mapVersion = outputMapVersion;
 
         // Write map header
-        utils.writeWithLog(map.header.version, "map version");
+        utils.writeWithLog(outputMapVersion, "map version");
         utils.writeFixedString(map.header.filename, Map::FILENAME_LENGTH);
 
         utils.writeWithLog(map.header.player_default_position, "player default position");
@@ -86,8 +108,8 @@ bool MapWriter::write(const Map::MapFile& map) {
             auto it = map.tiles.find(elevation);
             if (it != map.tiles.end() && it->second.size() == Map::TILES_PER_ELEVATION) {
                 for (const auto& tile : it->second) {
-                    utils.writeBE16(tile.getRoof());
-                    utils.writeBE16(tile.getFloor());
+                    utils.writeBE16(tile.getRoofWord());
+                    utils.writeBE16(tile.getFloorWord());
                 }
             } else {
                 // Elevation flagged present but without a full tile grid in
