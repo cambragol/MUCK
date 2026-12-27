@@ -1,0 +1,104 @@
+#include "project/Project.h"
+
+#include <stdexcept>
+#include <utility>
+
+namespace geck::project {
+
+Project::Project(ProjectDescriptor descriptor, ProjectWorkspace workspace)
+    : _descriptor(std::move(descriptor))
+    , _workspace(std::move(workspace))
+{
+}
+
+Project Project::create(ProjectDescriptor descriptor, const std::filesystem::path& workspaceRoot)
+{
+    if (descriptor.projectId.empty()) {
+        descriptor.projectId = generateProjectId();
+    }
+
+    const auto issues = validateProjectDescriptor(descriptor);
+    if (!issues.empty()) {
+        throw std::invalid_argument("Invalid project descriptor: " + issues.front().message);
+    }
+
+    return Project(std::move(descriptor), ProjectWorkspace(workspaceRoot));
+}
+
+const ProjectDescriptor& Project::descriptor() const noexcept
+{
+    return _descriptor;
+}
+
+const ProjectWorkspace& Project::workspace() const noexcept
+{
+    return _workspace;
+}
+
+const TargetProfile& Project::targetProfile() const
+{
+    const TargetProfile* profile = findTargetProfile(_descriptor.target);
+    if (profile == nullptr) {
+        throw std::logic_error("Project contains an unsupported target profile");
+    }
+    return *profile;
+}
+
+bool Project::isFissionMod() const
+{
+    return targetProfile().packageKind == PackageKind::FissionMod;
+}
+
+bool Project::isTotalConversion() const
+{
+    return targetProfile().packageKind == PackageKind::TotalConversion;
+}
+
+bool Project::setDisplayName(std::string displayName, std::string* error)
+{
+    if (displayName.find_first_not_of(" \t\r\n") == std::string::npos) {
+        if (error != nullptr) {
+            *error = "Project display name cannot be empty";
+        }
+        return false;
+    }
+    _descriptor.displayName = std::move(displayName);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+bool Project::setInternalName(std::string internalName, std::string* error)
+{
+    if (internalName == _descriptor.internalName) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    if (_descriptor.internalNameLocked) {
+        if (error != nullptr) {
+            *error = "Project internal name is locked because generated identities depend on it";
+        }
+        return false;
+    }
+    if (!isValidInternalName(internalName)) {
+        if (error != nullptr) {
+            *error = "Internal name must contain 1-64 ASCII letters, digits or underscores";
+        }
+        return false;
+    }
+    _descriptor.internalName = std::move(internalName);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+void Project::lockInternalName() noexcept
+{
+    _descriptor.internalNameLocked = true;
+}
+
+} // namespace geck::project

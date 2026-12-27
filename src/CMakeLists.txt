@@ -583,6 +583,23 @@ add_library(gecko_resource STATIC
     resource/ScriptSourceLocator.h
     resource/ScriptSourceLocator.cpp
 )
+# Qt-free project/workspace domain model. Kept independent of game resources and the UI so
+# project descriptors and workspace path rules can be tested and reused by every frontend.
+add_library(gecko_project STATIC
+    project/Project.h
+    project/Project.cpp
+    project/ProjectDescriptor.h
+    project/ProjectDescriptor.cpp
+    project/ProjectTarget.h
+    project/ProjectTarget.cpp
+    project/ProjectWorkspace.h
+    project/ProjectWorkspace.cpp
+)
+add_library(gecko::project ALIAS gecko_project)
+target_include_directories(gecko_project PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
 add_library(gecko::resource ALIAS gecko_resource)
 
 target_include_directories(gecko_resource PUBLIC
@@ -757,6 +774,7 @@ target_link_libraries(gecko_app PUBLIC
     vault
     gecko_resource
     gecko_editing
+    gecko::project
 )
 
 # Headless gecko-cli (no Qt). The analyze/generate/render logic lives in the gecko_cli library so
