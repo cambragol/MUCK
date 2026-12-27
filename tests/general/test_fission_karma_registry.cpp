@@ -67,15 +67,15 @@ TEST_CASE("FISSION karma registry loads vanilla rows and sorts the full table by
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION karma registry appends mod files in FISSION filename order before GVAR sorting", "[fission][karma][registry][mod]")
+TEST_CASE("FISSION karma registry orders files inside a mount and replaces duplicate GVAR rows", "[fission][karma][registry][mod]")
 {
     const fs::path root = testRoot("fission_karma_mod");
     std::error_code ec;
     fs::remove_all(root, ec);
 
     writeFile(root / "data/karmavar.txt", "300, 3, 30, 31\n");
-    // karmaInit applies a case-sensitive strcmp sort after fileNameListInit's
-    // case-insensitive discovery/deduplication. Thus uppercase Z sorts before lowercase a.
+    // FISSION sorts the files case-insensitively within one mount: alpha is
+    // processed first and Zeta later, so Zeta replaces the same GVAR row.
     writeFile(root / "data/karmavar_Zeta.txt", "100, 1, 10, 11\n");
     writeFile(root / "data/karmavar_alpha.txt", "100, 2, 20, 21\n");
 
@@ -87,16 +87,14 @@ TEST_CASE("FISSION karma registry appends mod files in FISSION filename order be
     CHECK(report.vanillaEntriesLoaded == 1);
     CHECK(report.modFilesScanned == 2);
     CHECK(report.modEntriesLoaded == 2);
-    CHECK(report.entriesLoaded == 3);
-    REQUIRE(registry.entries().size() == 3);
+    CHECK(report.entriesLoaded == 2);
+    REQUIRE(registry.entries().size() == 2);
     CHECK(registry.entries()[0].gvar == 100);
     CHECK(registry.entries()[0].modName == "Zeta");
     CHECK(registry.entries()[0].artNum == 1);
-    CHECK(registry.entries()[1].gvar == 100);
-    CHECK(registry.entries()[1].modName == "alpha");
-    CHECK(registry.entries()[1].artNum == 2);
-    CHECK(registry.entries()[2].gvar == 300);
-    CHECK(registry.entries()[2].vanilla);
+    CHECK(registry.entries()[0].nameMessageId == 10);
+    CHECK(registry.entries()[1].gvar == 300);
+    CHECK(registry.entries()[1].vanilla);
 
     fs::remove_all(root, ec);
 }
@@ -156,7 +154,7 @@ TEST_CASE("FISSION karma registry retains atoi parsing and skips incomplete rows
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION karma registry retains duplicate GVAR rows in source order", "[fission][karma][registry][duplicates]")
+TEST_CASE("FISSION karma registry replaces duplicate GVAR rows including vanilla definitions", "[fission][karma][registry][duplicates]")
 {
     const fs::path root = testRoot("fission_karma_duplicates");
     std::error_code ec;
@@ -170,11 +168,59 @@ TEST_CASE("FISSION karma registry retains duplicate GVAR rows in source order", 
     FissionKarmaRegistry registry;
     const auto report = registry.rebuild(files);
 
-    CHECK(report.entriesLoaded == 3);
-    REQUIRE(registry.entries().size() == 3);
-    CHECK(registry.entries()[0].artNum == 1);
-    CHECK(registry.entries()[1].artNum == 2);
-    CHECK(registry.entries()[2].artNum == 3);
+    CHECK(report.vanillaEntriesLoaded == 2);
+    CHECK(report.modEntriesLoaded == 1);
+    CHECK(report.entriesLoaded == 1);
+    REQUIRE(registry.entries().size() == 1);
+    CHECK(registry.entries()[0].gvar == 50);
+    CHECK(registry.entries()[0].artNum == 3);
+    CHECK(registry.entries()[0].nameMessageId == 30);
+    CHECK(registry.entries()[0].descriptionMessageId == 31);
+    CHECK(registry.entries()[0].vanilla);
+    CHECK(registry.entries()[0].modName == "mod");
+    CHECK(registry.entries()[0].sourcePath == fs::path("data/karmavar_mod.txt"));
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION karma registry follows mounted-source order rather than filename order", "[fission][karma][registry][load-order]")
+{
+    const fs::path root = testRoot("fission_karma_mount_order");
+    const fs::path base = root / "base";
+    const fs::path lower = root / "lower";
+    const fs::path higher = root / "higher";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(base / "data/karmavar.txt", "600, 0, 0, 0\n");
+    writeFile(lower / "data/karmavar_Zeta.txt", "600, 1, 10, 11\n");
+    writeFile(higher / "data/karmavar_alpha.txt", "600, 2, 20, 21\n");
+
+    DataFileSystem files;
+    files.addDataPath(base);
+    files.addDataPath(lower);
+    files.addDataPath(higher);
+    FissionKarmaRegistry registry;
+    const auto report = registry.rebuild(files);
+
+    CHECK(report.modFilesScanned == 2);
+    CHECK(report.modEntriesLoaded == 2);
+    CHECK(report.entriesLoaded == 1);
+    REQUIRE(registry.entries().size() == 1);
+    CHECK(registry.entries()[0].artNum == 2);
+    CHECK(registry.entries()[0].modName == "alpha");
+    CHECK(registry.entries()[0].vanilla);
+
+    DataFileSystem reversedFiles;
+    reversedFiles.addDataPath(base);
+    reversedFiles.addDataPath(higher);
+    reversedFiles.addDataPath(lower);
+    FissionKarmaRegistry reversedRegistry;
+    const auto reversedReport = reversedRegistry.rebuild(reversedFiles);
+    CHECK(reversedReport.entriesLoaded == 1);
+    REQUIRE(reversedRegistry.entries().size() == 1);
+    CHECK(reversedRegistry.entries()[0].artNum == 1);
+    CHECK(reversedRegistry.entries()[0].modName == "Zeta");
 
     fs::remove_all(root, ec);
 }

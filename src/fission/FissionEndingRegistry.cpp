@@ -1,4 +1,5 @@
 #include "FissionEndingRegistry.h"
+#include "FissionRegistryUtils.h"
 
 #include "resource/DataFileSystem.h"
 
@@ -9,7 +10,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -30,16 +30,6 @@ char asciiLower(char c) noexcept
     return c;
 }
 
-std::string lowerAscii(std::string_view value)
-{
-    std::string result;
-    result.reserve(value.size());
-    for (char c : value) {
-        result.push_back(asciiLower(c));
-    }
-    return result;
-}
-
 bool startsWithCaseInsensitive(std::string_view value, std::string_view prefix) noexcept
 {
     if (value.size() < prefix.size()) {
@@ -55,8 +45,10 @@ bool startsWithCaseInsensitive(std::string_view value, std::string_view prefix) 
 
 bool endsWithCaseInsensitive(std::string_view value, std::string_view suffix) noexcept
 {
-    return value.size() >= suffix.size()
-        && startsWithCaseInsensitive(value.substr(value.size() - suffix.size()), suffix);
+    if (value.size() < suffix.size()) {
+        return false;
+    }
+    return startsWithCaseInsensitive(value.substr(value.size() - suffix.size()), suffix);
 }
 
 std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
@@ -114,7 +106,7 @@ std::filesystem::path findDataDirectory(
     return "data";
 }
 
-std::vector<std::filesystem::path> sortedModFiles(
+std::vector<std::filesystem::path> modFilesInMountOrder(
     const resource::DataFileSystem& files,
     const std::filesystem::path& dataDirectory,
     std::string_view prefix)
@@ -127,30 +119,7 @@ std::vector<std::filesystem::path> sortedModFiles(
         }
     }
 
-    // fileNameListInit first performs a case-insensitive sort and removes
-    // case-insensitive duplicate basenames. The ending initializers then sort
-    // the remaining names with strcmp (case-sensitive).
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.filename().string() < right.filename().string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-
-    std::sort(unique.begin(), unique.end(), [](const auto& left, const auto& right) {
-        return left.filename().string() < right.filename().string();
-    });
-    return unique;
+    return orderPathsByMountPriority(files, candidates);
 }
 
 std::string modNameFromPath(const std::filesystem::path& path, std::string_view prefix)
@@ -248,7 +217,21 @@ std::size_t appendEndgameFile(
         entry.vanilla = vanilla;
         entry.modName = modName;
         entry.sourcePath = sourcePath;
-        entries.push_back(std::move(entry));
+
+        const auto existing = std::find_if(entries.begin(), entries.end(), [&entry](const auto& candidate) {
+            return candidate.gvar == entry.gvar && candidate.value == entry.value;
+        });
+        if (existing == entries.end()) {
+            entries.push_back(std::move(entry));
+        } else {
+            // (GVAR, value) identifies one slideshow ending. Keep its slot while
+            // taking the payload and source metadata from the later definition.
+            existing->artNum = entry.artNum;
+            existing->voiceOverBaseName = std::move(entry.voiceOverBaseName);
+            existing->direction = entry.direction;
+            existing->modName = std::move(entry.modName);
+            existing->sourcePath = std::move(entry.sourcePath);
+        }
         ++loaded;
     });
     return loaded;
@@ -286,7 +269,25 @@ std::size_t appendEnddeathFile(
         entry.vanilla = vanilla;
         entry.modName = modName;
         entry.sourcePath = sourcePath;
-        entries.push_back(std::move(entry));
+
+        const auto existing = std::find_if(entries.begin(), entries.end(), [&entry](const auto& candidate) {
+            return candidate.gvar == entry.gvar
+                && candidate.value == entry.value
+                && candidate.worldAreaKnown == entry.worldAreaKnown
+                && candidate.worldAreaNotKnown == entry.worldAreaNotKnown
+                && candidate.minLevel == entry.minLevel;
+        });
+        if (existing == entries.end()) {
+            entries.push_back(std::move(entry));
+        } else {
+            // A death ending is keyed by its complete selection condition.
+            // Replacing it also resets the runtime enabled flag, as FISSION does.
+            existing->percentage = entry.percentage;
+            existing->voiceOverBaseName = std::move(entry.voiceOverBaseName);
+            existing->enabled = false;
+            existing->modName = std::move(entry.modName);
+            existing->sourcePath = std::move(entry.sourcePath);
+        }
         ++loaded;
     });
     return loaded;
@@ -320,7 +321,7 @@ FissionEndingRegistryReport FissionEndingRegistry::rebuild(
             *endgameBytes, true, {}, sourcePath, _endgameEntries, report.endgameMalformedRowsSkipped);
     }
 
-    for (const auto& path : sortedModFiles(files, report.endgameDataDirectory, kEndgamePrefix)) {
+    for (const auto& path : modFilesInMountOrder(files, report.endgameDataDirectory, kEndgamePrefix)) {
         ++report.endgameModFilesScanned;
         const auto bytes = files.readRawBytes(path);
         if (!bytes) {
@@ -350,7 +351,7 @@ FissionEndingRegistryReport FissionEndingRegistry::rebuild(
             *enddeathBytes, true, {}, sourcePath, _enddeathEntries, report.enddeathMalformedRowsSkipped);
     }
 
-    for (const auto& path : sortedModFiles(files, report.enddeathDataDirectory, kEnddeathPrefix)) {
+    for (const auto& path : modFilesInMountOrder(files, report.enddeathDataDirectory, kEnddeathPrefix)) {
         ++report.enddeathModFilesScanned;
         const auto bytes = files.readRawBytes(path);
         if (!bytes) {

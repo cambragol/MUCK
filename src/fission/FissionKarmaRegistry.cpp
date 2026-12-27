@@ -1,4 +1,5 @@
 #include "FissionKarmaRegistry.h"
+#include "FissionRegistryUtils.h"
 
 #include "resource/DataFileSystem.h"
 
@@ -9,7 +10,6 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -50,16 +50,6 @@ bool endsWithCaseInsensitive(std::string_view value, std::string_view suffix) no
     return startsWithCaseInsensitive(value.substr(value.size() - suffix.size()), suffix);
 }
 
-std::string lowerAscii(std::string_view value)
-{
-    std::string result;
-    result.reserve(value.size());
-    for (char c : value) {
-        result.push_back(asciiLower(c));
-    }
-    return result;
-}
-
 std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
 {
     std::string value = path.generic_string();
@@ -70,7 +60,7 @@ std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
     return std::filesystem::path(value).lexically_normal();
 }
 
-std::vector<std::filesystem::path> sortedModFiles(
+std::vector<std::filesystem::path> modFilesInMountOrder(
     const resource::DataFileSystem& files,
     const std::filesystem::path& dataDirectory)
 {
@@ -90,29 +80,7 @@ std::vector<std::filesystem::path> sortedModFiles(
         candidates.push_back(path);
     }
 
-    // fileNameListInit first sorts case-insensitively and removes duplicate
-    // basenames. karmaInit then applies a second, case-sensitive strcmp sort.
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-
-    std::sort(unique.begin(), unique.end(), [](const auto& left, const auto& right) {
-        return left.filename().string() < right.filename().string();
-    });
-    return unique;
+    return orderPathsByMountPriority(files, candidates);
 }
 
 std::string modNameFromPath(const std::filesystem::path& path)
@@ -200,7 +168,21 @@ std::size_t appendKarmaFile(
             entry.vanilla = vanilla;
             entry.modName = modName;
             entry.sourcePath = sourcePath;
-            entries.push_back(std::move(entry));
+
+            const auto existing = std::find_if(entries.begin(), entries.end(), [&entry](const auto& candidate) {
+                return candidate.gvar == entry.gvar;
+            });
+            if (existing == entries.end()) {
+                entries.push_back(std::move(entry));
+            } else {
+                // GVAR is the logical key. Preserve the original registry slot
+                // classification while replacing its data with the later source.
+                existing->artNum = entry.artNum;
+                existing->nameMessageId = entry.nameMessageId;
+                existing->descriptionMessageId = entry.descriptionMessageId;
+                existing->modName = std::move(entry.modName);
+                existing->sourcePath = std::move(entry.sourcePath);
+            }
             ++loaded;
         } else {
             std::size_t first = 0;
@@ -280,7 +262,7 @@ FissionKarmaRegistryReport FissionKarmaRegistry::rebuild(
             *vanillaBytes, true, {}, report.vanillaFilePath, _entries, report.malformedRowsSkipped);
     }
 
-    for (const auto& modPath : sortedModFiles(files, report.dataDirectory)) {
+    for (const auto& modPath : modFilesInMountOrder(files, report.dataDirectory)) {
         ++report.modFilesScanned;
         const auto bytes = files.readRawBytes(modPath);
         if (!bytes) {

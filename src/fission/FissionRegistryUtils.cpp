@@ -38,32 +38,25 @@ std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
 
 } // namespace
 
-std::vector<std::filesystem::path> listDataFilesInMountOrder(
+std::vector<std::filesystem::path> orderPathsByMountPriority(
     const resource::DataFileSystem& files,
-    std::string_view filenamePrefix)
+    const std::vector<std::filesystem::path>& paths)
 {
     struct Candidate {
         std::filesystem::path path;
         std::size_t mountOrder = 0;
+        std::string lowerPath;
     };
 
     const auto mounts = files.mounts();
-    const std::string prefix = lowerAscii(filenamePrefix);
     std::vector<Candidate> candidates;
+    candidates.reserve(paths.size());
     std::unordered_set<std::string> seenPaths;
 
-    for (const auto& listed : files.list("*")) {
+    for (const auto& listed : paths) {
         const auto path = relativeVfsPath(listed);
-        if (lowerAscii(path.parent_path().generic_string()) != "data") {
-            continue;
-        }
-
-        const std::string filename = lowerAscii(path.filename().string());
-        if (!filename.starts_with(prefix) || !filename.ends_with(".txt")) {
-            continue;
-        }
-
-        if (!seenPaths.emplace(lowerAscii(path.generic_string())).second) {
+        const std::string key = lowerAscii(path.generic_string());
+        if (!seenPaths.emplace(key).second) {
             continue;
         }
 
@@ -83,13 +76,19 @@ std::vector<std::filesystem::path> listDataFilesInMountOrder(
             continue;
         }
 
-        candidates.push_back({path, mountOrder});
+        candidates.push_back({path, mountOrder, key});
     }
 
-    // Stable ordering is deliberate: within one mounted source, retain the
-    // VFS's enumeration order rather than inventing filename-based precedence.
+    // FISSION sorts each individual source's results case-insensitively, but
+    // never sorts across sources because source order carries mod precedence.
     std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& left, const Candidate& right) {
-        return left.mountOrder < right.mountOrder;
+        if (left.mountOrder != right.mountOrder) {
+            return left.mountOrder < right.mountOrder;
+        }
+        if (left.lowerPath != right.lowerPath) {
+            return left.lowerPath < right.lowerPath;
+        }
+        return left.path.generic_string() < right.path.generic_string();
     });
 
     std::vector<std::filesystem::path> result;
@@ -98,6 +97,28 @@ std::vector<std::filesystem::path> listDataFilesInMountOrder(
         result.push_back(std::move(candidate.path));
     }
     return result;
+}
+
+std::vector<std::filesystem::path> listDataFilesInMountOrder(
+    const resource::DataFileSystem& files,
+    std::string_view filenamePrefix)
+{
+    const std::string prefix = lowerAscii(filenamePrefix);
+    std::vector<std::filesystem::path> candidates;
+
+    for (const auto& listed : files.list("*")) {
+        const auto path = relativeVfsPath(listed);
+        if (lowerAscii(path.parent_path().generic_string()) != "data") {
+            continue;
+        }
+
+        const std::string filename = lowerAscii(path.filename().string());
+        if (filename.starts_with(prefix) && filename.ends_with(".txt")) {
+            candidates.push_back(path);
+        }
+    }
+
+    return orderPathsByMountPriority(files, candidates);
 }
 
 } // namespace geck::fission

@@ -1,6 +1,7 @@
 #include "FissionPartyRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionRegistryUtils.h"
 #include "reader/IniParser.h"
 #include "reader/TextParsing.h"
 #include "resource/DataFileSystem.h"
@@ -11,7 +12,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -166,6 +166,10 @@ FissionPartyMemberEntry parseEntry(
     entry.vanilla = vanilla;
     entry.modName = std::move(modName);
     entry.sourcePath = sourcePath;
+    if (!entry.vanilla) {
+        entry.overrideModName = entry.modName;
+        entry.overrideSourcePath = sourcePath;
+    }
 
     if (!entry.vanilla) {
         entry.stableId = makePartyMemberStableId(entry.modName, entry.sectionName);
@@ -201,7 +205,7 @@ bool hasPrefix(std::string_view value, std::string_view prefix) noexcept
         && value.substr(0, prefix.size()) == prefix;
 }
 
-std::vector<std::filesystem::path> sortedPartyModPaths(
+std::vector<std::filesystem::path> partyModPaths(
     const resource::DataFileSystem& files,
     const std::filesystem::path& dataDirectory)
 {
@@ -214,36 +218,13 @@ std::vector<std::filesystem::path> sortedPartyModPaths(
 
         const std::string filename = path.filename().string();
         if (!hasPrefix(filename, "party_") || filename.size() <= 10
-            || filename.substr(filename.size() - 4) != ".txt") {
+            || lowerAscii(filename.substr(filename.size() - 4)) != ".txt") {
             continue;
         }
         candidates.push_back(path);
     }
 
-    // fileNameListInit first sorts case-insensitively and removes duplicate
-    // basenames. partyMembersInit then sorts the remaining names with strcmp.
-    // Use a deterministic path tie-break for case-only duplicates from mounts.
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-
-    std::sort(unique.begin(), unique.end(), [](const auto& left, const auto& right) {
-        return left.filename().string() < right.filename().string();
-    });
-    return unique;
+    return orderPathsByMountPriority(files, candidates);
 }
 
 std::string modNameFromPartyFile(const std::filesystem::path& path)
@@ -264,20 +245,28 @@ std::string modNameFromPartyFile(const std::filesystem::path& path)
     return filename.substr(prefix.size(), length);
 }
 
-bool hasPidCollision(
-    const std::vector<FissionPartyMemberEntry>& entries,
-    int pid,
-    const FissionPartyMemberEntry*& existing)
+void replacePartyMemberDescription(
+    FissionPartyMemberEntry& existing,
+    const FissionPartyMemberEntry& replacement)
 {
-    for (const auto& entry : entries) {
-        // FISSION's duplicate check deliberately skips vanilla section 0.
-        if ((entry.vanilla && entry.sectionIndex == 0) || entry.pid != pid) {
-            continue;
-        }
-        existing = &entry;
-        return true;
-    }
-    return false;
+    existing.areaAttackModes = replacement.areaAttackModes;
+    existing.attackWho = replacement.attackWho;
+    existing.bestWeapons = replacement.bestWeapons;
+    existing.chemUse = replacement.chemUse;
+    existing.distances = replacement.distances;
+    existing.runAwayModes = replacement.runAwayModes;
+    existing.dispositions = replacement.dispositions;
+    existing.hasLevelUpEvery = replacement.hasLevelUpEvery;
+    existing.levelUpEvery = replacement.levelUpEvery;
+    existing.hasLevelMinimum = replacement.hasLevelMinimum;
+    existing.levelMinimum = replacement.levelMinimum;
+    existing.levelPids = replacement.levelPids;
+
+    // Keep the original registry slot and save identity. The mod name and
+    // source path are part of the stable-ID provenance; track the winning
+    // description source separately.
+    existing.overrideModName = replacement.modName;
+    existing.overrideSourcePath = replacement.sourcePath;
 }
 
 bool hasStableIdCollision(
@@ -331,7 +320,7 @@ FissionPartyRegistryReport FissionPartyRegistry::rebuild(const resource::DataFil
         ++report.vanillaEntriesLoaded;
     }
 
-    for (const auto& modPath : sortedPartyModPaths(files, report.vanillaFilePath.parent_path())) {
+    for (const auto& modPath : partyModPaths(files, report.vanillaFilePath.parent_path())) {
         ++report.modFilesScanned;
         const std::string modName = modNameFromPartyFile(modPath);
         if (modName.empty()) {
@@ -359,24 +348,25 @@ FissionPartyRegistryReport FissionPartyRegistry::rebuild(const resource::DataFil
             FissionPartyMemberEntry candidate = parseEntry(
                 *fields, sectionIndex, pid, false, modName, modPath);
 
-            const FissionPartyMemberEntry* existing = nullptr;
-            if (hasPidCollision(_entries, pid, existing)) {
-                ++report.duplicatePidsRejected;
-                report.collisions.push_back({
-                    FissionPartyMemberCollision::Kind::DuplicatePid,
-                    pid,
-                    candidate.stableId,
-                    existing->modName,
-                    existing->sectionName,
-                    existing->sourcePath,
-                    candidate.modName,
-                    candidate.sectionName,
-                    candidate.sourcePath,
-                });
+            auto vanillaMatch = std::find_if(_entries.begin(), _entries.end(), [pid](const auto& entry) {
+                return entry.vanilla && entry.sectionIndex != 0 && entry.pid == pid;
+            });
+            if (vanillaMatch != _entries.end()) {
+                replacePartyMemberDescription(*vanillaMatch, candidate);
+                ++report.vanillaPidOverrides;
                 continue;
             }
 
-            existing = nullptr;
+            auto modMatch = std::find_if(_entries.begin(), _entries.end(), [pid](const auto& entry) {
+                return !entry.vanilla && entry.pid == pid;
+            });
+            if (modMatch != _entries.end()) {
+                replacePartyMemberDescription(*modMatch, candidate);
+                ++report.modPidOverrides;
+                continue;
+            }
+
+            const FissionPartyMemberEntry* existing = nullptr;
             if (hasStableIdCollision(_entries, candidate.stableId, existing)) {
                 ++report.stableIdCollisions;
                 report.collisions.push_back({

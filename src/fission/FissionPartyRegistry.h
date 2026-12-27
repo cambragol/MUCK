@@ -20,8 +20,16 @@ struct FissionPartyMemberEntry {
     int pid = 0;
     uint32_t stableId = 0; // Zero for vanilla entries; mod entries use makePartyMemberStableId().
     bool vanilla = false;
+    // Identity origin: for mod entries these values are part of stableId and
+    // must not change when a later mod overrides the companion description.
     std::string modName;
     std::filesystem::path sourcePath;
+
+    // Source of the currently effective description. For a newly added mod
+    // companion these initially match modName/sourcePath; later overrides only
+    // update these fields, preserving the original save-game identity above.
+    std::string overrideModName;
+    std::filesystem::path overrideSourcePath;
 
     std::vector<std::string> areaAttackModes;
     std::vector<std::string> attackWho;
@@ -62,7 +70,9 @@ struct FissionPartyRegistryReport {
     std::size_t modFilesScanned = 0;
     std::size_t modSectionsScanned = 0;
     std::size_t modEntriesLoaded = 0;
-    std::size_t duplicatePidsRejected = 0;
+    std::size_t vanillaPidOverrides = 0;
+    std::size_t modPidOverrides = 0;
+    std::size_t duplicatePidsRejected = 0; // Retained for compatibility; PID overrides are no longer rejected.
     std::size_t stableIdCollisions = 0;
     std::vector<FissionPartyMemberCollision> collisions;
     std::string error;
@@ -72,11 +82,12 @@ struct FissionPartyRegistryReport {
  * Read-only view of FISSION's party.txt and party_<Mod>.txt companion definitions.
  *
  * Vanilla sections are consumed consecutively from [Party Member 0]. Mod files are
- * processed in the engine's final case-sensitive filename order, and sections are
- * consumed consecutively within each file. Mod PIDs are checked against vanilla
- * sections starting at index 1 (section 0 is deliberately excluded by FISSION),
- * then against previously accepted mod entries. Stable-ID collisions also keep
- * the first accepted definition; IDs are calculated by makePartyMemberStableId().
+ * processed from lowest to highest mounted-source priority, with case-insensitive
+ * filename ordering inside one source. A mod PID matching a vanilla section (except
+ * dummy section 0) replaces that section's description. A later mod PID matching an
+ * existing mod companion replaces its description while preserving the original
+ * stable save-game identity. New companions receive IDs from makePartyMemberStableId().
+ * Stable-ID collisions between distinct companion PIDs retain the first definition.
  */
 class FissionPartyRegistry final {
 public:

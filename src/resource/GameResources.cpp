@@ -1018,6 +1018,10 @@ fission::FissionPartyRegistryReport GameResources::rebuildFissionPartyRegistry()
     _fissionPartyRegistryBuilt = true;
     spdlog::info("FISSION party registry loaded {} vanilla companion(s) and {} mod companion(s) from {} mod file(s)",
         report.vanillaEntriesLoaded, report.modEntriesLoaded, report.modFilesScanned);
+    if (report.vanillaPidOverrides != 0 || report.modPidOverrides != 0) {
+        spdlog::info("FISSION party registry applied {} vanilla PID override(s) and {} mod PID override(s)",
+            report.vanillaPidOverrides, report.modPidOverrides);
+    }
     if (report.duplicatePidsRejected != 0) {
         spdlog::warn("FISSION party registry rejected {} duplicate companion PID(s)", report.duplicatePidsRejected);
     }
@@ -1038,6 +1042,10 @@ void GameResources::ensureFissionPartyRegistryLocked() {
     _fissionPartyRegistryBuilt = true;
     spdlog::info("FISSION party registry loaded {} vanilla companion(s) and {} mod companion(s) from {} mod file(s)",
         report.vanillaEntriesLoaded, report.modEntriesLoaded, report.modFilesScanned);
+    if (report.vanillaPidOverrides != 0 || report.modPidOverrides != 0) {
+        spdlog::info("FISSION party registry applied {} vanilla PID override(s) and {} mod PID override(s)",
+            report.vanillaPidOverrides, report.modPidOverrides);
+    }
     if (report.duplicatePidsRejected != 0) {
         spdlog::warn("FISSION party registry rejected {} duplicate companion PID(s)", report.duplicatePidsRejected);
     }

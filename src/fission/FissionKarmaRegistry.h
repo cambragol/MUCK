@@ -37,10 +37,11 @@ struct FissionKarmaRegistryReport {
 /**
  * Read-only view of FISSION's Fallout 2 karmavar.txt and karmavar_<Mod>.txt data.
  *
- * FISSION appends the vanilla rows followed by mod rows in case-sensitive filename
- * order, then sorts the complete table by GVAR. Rows are not deduplicated. Equal
- * GVAR rows have no defined order in FISSION's qsort comparator; this registry
- * preserves their source/load order for deterministic results across platforms.
+ * FISSION loads vanilla rows followed by mod files from lowest to highest mounted
+ * source priority, with case-insensitive filename ordering within each source. GVAR
+ * is the logical row key: a later row replaces an earlier row in the same slot. The
+ * final table is sorted by GVAR. Fallout 1 uses its separate hardcoded karma roster
+ * and does not load these files.
  * Fallout 1 uses its separate hardcoded karma roster and does not load these files.
  */
 class FissionKarmaRegistry final {

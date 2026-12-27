@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -80,7 +81,7 @@ TEST_CASE("FISSION ending registry loads both vanilla tables and preserves FISSI
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION ending registry appends mod files in FISSION filename order", "[fission][ending][registry][mod]")
+TEST_CASE("FISSION ending registry processes files alphabetically within a mount", "[fission][ending][registry][mod]")
 {
     const fs::path root = testRoot("fission_ending_mod");
     std::error_code ec;
@@ -104,16 +105,116 @@ TEST_CASE("FISSION ending registry appends mod files in FISSION filename order",
     CHECK(report.enddeathModEntriesLoaded == 2);
     REQUIRE(registry.endgameEntries().size() == 3);
     CHECK(registry.endgameEntries()[0].vanilla);
-    CHECK(registry.endgameEntries()[1].modName == "Zeta");
-    CHECK(registry.endgameEntries()[2].modName == "alpha");
+    CHECK(registry.endgameEntries()[1].modName == "alpha");
+    CHECK(registry.endgameEntries()[2].modName == "Zeta");
     CHECK(registry.endgameEntries()[0].gvar == registry.endgameEntries()[1].gvar);
     CHECK(registry.endgameEntries()[1].gvar == registry.endgameEntries()[2].gvar);
     REQUIRE(registry.enddeathEntries().size() == 3);
     CHECK(registry.enddeathEntries()[0].vanilla);
-    CHECK(registry.enddeathEntries()[1].modName == "Zeta");
-    CHECK(registry.enddeathEntries()[2].modName == "alpha");
+    CHECK(registry.enddeathEntries()[1].modName == "alpha");
+    CHECK(registry.enddeathEntries()[2].modName == "Zeta");
     CHECK(registry.enddeathEntries()[0].gvar == registry.enddeathEntries()[1].gvar);
     CHECK(registry.enddeathEntries()[1].gvar == registry.enddeathEntries()[2].gvar);
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION ending registry replaces matching vanilla and mod keys in mount order", "[fission][ending][registry][load-order]")
+{
+    const fs::path root = testRoot("fission_ending_mount_order");
+    const fs::path base = root / "base";
+    const fs::path lower = root / "lower";
+    const fs::path higher = root / "higher";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(base / "data/endgame.txt", "1, 1, 10, base_slide\n");
+    writeFile(lower / "data/endgame_Zeta.txt",
+        "1, 1, 20, zeta_slide\n"
+        "1, 2, 21, zeta_distinct\n");
+    writeFile(higher / "data/endgame_alpha.txt", "1, 1, 30, alpha_slide\n");
+
+    writeFile(base / "data/enddeath.txt", "10, 1, 2, 3, 4, 50, base_death\n");
+    writeFile(lower / "data/enddeath_Zeta.txt", "10, 1, 2, 3, 4, 60, zeta_death\n");
+    writeFile(higher / "data/enddeath_alpha.txt",
+        "10, 1, 2, 3, 4, 70, alpha_death\n"
+        "10, 1, 2, 3, 5, 80, alpha_distinct\n");
+
+    DataFileSystem files;
+    files.addDataPath(base);
+    files.addDataPath(lower);
+    files.addDataPath(higher);
+    FissionEndingRegistry registry;
+    const auto report = registry.rebuild(files);
+
+    CHECK(report.endgameModFilesScanned == 2);
+    CHECK(report.enddeathModFilesScanned == 2);
+    // Count valid rows processed, including definitions that replace an
+    // existing vanilla or lower-priority entry. Each table has three mod rows.
+    CHECK(report.endgameModEntriesLoaded == 3);
+    CHECK(report.enddeathModEntriesLoaded == 3);
+    REQUIRE(registry.endgameEntries().size() == 2);
+    const auto endgameOverride = std::find_if(
+        registry.endgameEntries().begin(), registry.endgameEntries().end(), [](const auto& entry) {
+            return entry.gvar == 1 && entry.value == 1;
+        });
+    REQUIRE(endgameOverride != registry.endgameEntries().end());
+    CHECK(endgameOverride->artNum == 30);
+    CHECK(endgameOverride->voiceOverBaseName == "alpha_slide");
+    CHECK(endgameOverride->vanilla);
+    CHECK(endgameOverride->modName == "alpha");
+
+    const auto endgameDistinct = std::find_if(
+        registry.endgameEntries().begin(), registry.endgameEntries().end(), [](const auto& entry) {
+            return entry.gvar == 1 && entry.value == 2;
+        });
+    REQUIRE(endgameDistinct != registry.endgameEntries().end());
+    CHECK(endgameDistinct->artNum == 21);
+    CHECK(endgameDistinct->modName == "Zeta");
+
+    REQUIRE(registry.enddeathEntries().size() == 2);
+    const auto enddeathOverride = std::find_if(
+        registry.enddeathEntries().begin(), registry.enddeathEntries().end(), [](const auto& entry) {
+            return entry.gvar == 10 && entry.value == 1 && entry.minLevel == 4;
+        });
+    REQUIRE(enddeathOverride != registry.enddeathEntries().end());
+    CHECK(enddeathOverride->percentage == 70);
+    CHECK(enddeathOverride->voiceOverBaseName == "alpha_death");
+    CHECK(enddeathOverride->vanilla);
+    CHECK(enddeathOverride->modName == "alpha");
+
+    const auto enddeathDistinct = std::find_if(
+        registry.enddeathEntries().begin(), registry.enddeathEntries().end(), [](const auto& entry) {
+            return entry.gvar == 10 && entry.value == 1 && entry.minLevel == 5;
+        });
+    REQUIRE(enddeathDistinct != registry.enddeathEntries().end());
+    CHECK(enddeathDistinct->percentage == 80);
+    CHECK(enddeathDistinct->modName == "alpha");
+
+    DataFileSystem reversedFiles;
+    reversedFiles.addDataPath(base);
+    reversedFiles.addDataPath(higher);
+    reversedFiles.addDataPath(lower);
+    FissionEndingRegistry reversedRegistry;
+    const auto reversedReport = reversedRegistry.rebuild(reversedFiles);
+    CHECK(reversedReport.endgameModEntriesLoaded == 3);
+    CHECK(reversedReport.enddeathModEntriesLoaded == 3);
+
+    const auto reversedEndgameOverride = std::find_if(
+        reversedRegistry.endgameEntries().begin(), reversedRegistry.endgameEntries().end(), [](const auto& entry) {
+            return entry.gvar == 1 && entry.value == 1;
+        });
+    REQUIRE(reversedEndgameOverride != reversedRegistry.endgameEntries().end());
+    CHECK(reversedEndgameOverride->artNum == 20);
+    CHECK(reversedEndgameOverride->modName == "Zeta");
+
+    const auto reversedEnddeathOverride = std::find_if(
+        reversedRegistry.enddeathEntries().begin(), reversedRegistry.enddeathEntries().end(), [](const auto& entry) {
+            return entry.gvar == 10 && entry.value == 1 && entry.minLevel == 4;
+        });
+    REQUIRE(reversedEnddeathOverride != reversedRegistry.enddeathEntries().end());
+    CHECK(reversedEnddeathOverride->percentage == 60);
+    CHECK(reversedEnddeathOverride->modName == "Zeta");
 
     fs::remove_all(root, ec);
 }

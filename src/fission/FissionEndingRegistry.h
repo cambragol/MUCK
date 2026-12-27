@@ -62,11 +62,13 @@ struct FissionEndingRegistryReport {
  * Read-only view of FISSION's endgame.txt/endgame_<Mod>.txt and
  * enddeath.txt/enddeath_<Mod>.txt tables.
  *
- * Both tables load the vanilla file first, then append mod files in the order
- * produced by fileNameListInit followed by FISSION's case-sensitive filename
- * sort. Rows are not deduplicated. Fallout 1 uses its hardcoded slideshow and
- * death narrators only when the corresponding data-driven table is empty; a
- * mod file with at least one valid row switches that path to data-driven mode.
+ * Both tables load the vanilla file first, then process mod files from lowest to
+ * highest mounted-source priority, with case-insensitive filename ordering inside
+ * each source. Slideshow endings are keyed by (GVAR, value); death endings are keyed
+ * by their complete selection condition. Later definitions replace matching rows
+ * in place. Fallout 1 uses its hardcoded slideshow and death narrators only when the
+ * corresponding data-driven table is empty; a mod file with at least one valid row
+ * switches that path to data-driven mode.
  */
 class FissionEndingRegistry final {
 public:

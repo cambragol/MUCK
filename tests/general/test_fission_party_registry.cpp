@@ -142,7 +142,7 @@ TEST_CASE("FISSION party registry assigns stable IDs and parses mod companion de
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION party registry keeps section zero out of vanilla PID collision checks", "[fission][party][registry][pid]")
+TEST_CASE("FISSION party registry overrides vanilla and mod PIDs while preserving slot identity", "[fission][party][registry][pid]")
 {
     const fs::path root = testRoot("fission_party_pid_checks");
     std::error_code ec;
@@ -150,12 +150,12 @@ TEST_CASE("FISSION party registry keeps section zero out of vanilla PID collisio
 
     writeFile(root / "data/party.txt",
         "[Party Member 0]\nparty_member_pid=77\n"
-        "[Party Member 1]\nparty_member_pid=100\n");
+        "[Party Member 1]\nparty_member_pid=100\narea_attack_mode=vanilla\n");
     writeFile(root / "data/party_alpha.txt",
-        "[Party Member 0]\nparty_member_pid=100\n"
-        "[Party Member 1]\nparty_member_pid=77\n");
+        "[Party Member 0]\nparty_member_pid=100\narea_attack_mode=alpha_vanilla_override\n"
+        "[Party Member 1]\nparty_member_pid=77\narea_attack_mode=alpha_mod_entry\n");
     writeFile(root / "data/party_beta.txt",
-        "[Party Member 0]\nparty_member_pid=77\n");
+        "[Party Member 0]\nparty_member_pid=77\narea_attack_mode=beta_mod_override\n");
 
     DataFileSystem files;
     files.addDataPath(root);
@@ -165,24 +165,92 @@ TEST_CASE("FISSION party registry keeps section zero out of vanilla PID collisio
     CHECK(report.modFilesScanned == 2);
     CHECK(report.modSectionsScanned == 3);
     CHECK(report.modEntriesLoaded == 1);
-    CHECK(report.duplicatePidsRejected == 2);
-    REQUIRE(report.collisions.size() == 2);
-    CHECK(report.collisions[0].kind == FissionPartyMemberCollision::Kind::DuplicatePid);
-    CHECK(report.collisions[0].rejectedModName == "alpha");
-    CHECK(report.collisions[0].pid == 100);
-    CHECK(report.collisions[1].rejectedModName == "beta");
-    CHECK(report.collisions[1].pid == 77);
+    CHECK(report.vanillaPidOverrides == 1);
+    CHECK(report.modPidOverrides == 1);
+    CHECK(report.duplicatePidsRejected == 0);
+    CHECK(report.stableIdCollisions == 0);
+    CHECK(report.collisions.empty());
 
-    // The mod's first section may reuse the vanilla dummy PID from section zero.
-    const auto* allowed = registry.findByStableId(makePartyMemberStableId("alpha", "Party Member 1"));
-    REQUIRE(allowed != nullptr);
-    CHECK(allowed->pid == 77);
-    CHECK(registry.findByPid(77) == allowed); // The accepted mod entry shadows only the dummy section-0 PID.
+    // Section zero is a dummy and is not a vanilla PID collision target.
+    const auto* dummyPidMod = registry.findByStableId(makePartyMemberStableId("alpha", "Party Member 1"));
+    REQUIRE(dummyPidMod != nullptr);
+    CHECK(dummyPidMod->pid == 77);
+    CHECK(dummyPidMod->vanilla == false);
+    CHECK(dummyPidMod->sectionName == "Party Member 1");
+    CHECK(dummyPidMod->stableId == makePartyMemberStableId("alpha", "Party Member 1"));
+    CHECK(dummyPidMod->modName == "alpha");
+    CHECK(dummyPidMod->overrideModName == "beta");
+    CHECK(dummyPidMod->overrideSourcePath.filename() == "party_beta.txt");
+    CHECK(dummyPidMod->areaAttackModes == std::vector<std::string>{"beta_mod_override"});
+    CHECK(registry.findByPid(77) == dummyPidMod);
+
+    // A vanilla PID keeps its original vanilla section/slot while its description changes.
+    const auto* vanillaOverride = registry.findByPid(100);
+    REQUIRE(vanillaOverride != nullptr);
+    CHECK(vanillaOverride->vanilla);
+    CHECK(vanillaOverride->sectionIndex == 1);
+    CHECK(vanillaOverride->stableId == 0);
+    CHECK(vanillaOverride->modName.empty());
+    CHECK(vanillaOverride->overrideModName == "alpha");
+    CHECK(vanillaOverride->overrideSourcePath.filename() == "party_alpha.txt");
+    CHECK(vanillaOverride->areaAttackModes == std::vector<std::string>{"alpha_vanilla_override"});
 
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION party registry rejects stable-ID collisions in filename processing order", "[fission][party][registry][collision]")
+TEST_CASE("FISSION party registry applies mounted-source precedence instead of filename order", "[fission][party][registry][load-order]")
+{
+    const fs::path root = testRoot("fission_party_mount_order");
+    const fs::path base = root / "base";
+    const fs::path lower = root / "lower";
+    const fs::path higher = root / "higher";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(base / "data/party.txt", "[Party Member 0]\nparty_member_pid=0\n");
+    writeFile(lower / "data/party_Zeta.txt",
+        "[Party Member 0]\nparty_member_pid=700\narea_attack_mode=from_zeta\n");
+    writeFile(higher / "data/party_alpha.txt",
+        "[Party Member 0]\nparty_member_pid=700\narea_attack_mode=from_alpha\n");
+
+    DataFileSystem files;
+    files.addDataPath(base);
+    files.addDataPath(lower);
+    files.addDataPath(higher);
+    FissionPartyRegistry registry;
+    const auto report = registry.rebuild(files);
+
+    CHECK(report.modFilesScanned == 2);
+    CHECK(report.modEntriesLoaded == 1);
+    CHECK(report.modPidOverrides == 1);
+    const auto* winner = registry.findByPid(700);
+    REQUIRE(winner != nullptr);
+    CHECK(winner->modName == "Zeta");
+    CHECK(winner->overrideModName == "alpha");
+    CHECK(winner->overrideSourcePath.filename() == "party_alpha.txt");
+    CHECK(winner->areaAttackModes == std::vector<std::string>{"from_alpha"});
+    CHECK(winner->stableId == makePartyMemberStableId("Zeta", "Party Member 0"));
+
+    DataFileSystem reversedFiles;
+    reversedFiles.addDataPath(base);
+    reversedFiles.addDataPath(higher);
+    reversedFiles.addDataPath(lower);
+    FissionPartyRegistry reversedRegistry;
+    const auto reversedReport = reversedRegistry.rebuild(reversedFiles);
+    CHECK(reversedReport.modEntriesLoaded == 1);
+    CHECK(reversedReport.modPidOverrides == 1);
+    const auto* reversedWinner = reversedRegistry.findByPid(700);
+    REQUIRE(reversedWinner != nullptr);
+    CHECK(reversedWinner->modName == "alpha");
+    CHECK(reversedWinner->overrideModName == "Zeta");
+    CHECK(reversedWinner->overrideSourcePath.filename() == "party_Zeta.txt");
+    CHECK(reversedWinner->areaAttackModes == std::vector<std::string>{"from_zeta"});
+    CHECK(reversedWinner->stableId == makePartyMemberStableId("alpha", "Party Member 0"));
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION party registry rejects stable-ID collisions in case-insensitive file order within a mount", "[fission][party][registry][collision]")
 {
     const fs::path root = testRoot("fission_party_stable_collision");
     std::error_code ec;
@@ -190,7 +258,7 @@ TEST_CASE("FISSION party registry rejects stable-ID collisions in filename proce
 
     writeFile(root / "data/party.txt", "[Party Member 0]\nparty_member_pid=0\n");
     // These two (modName, section) pairs intentionally collide under FISSION's
-    // normalized case-insensitive DJB2 key. m12... sorts before m145... with strcmp.
+    // normalized case-insensitive DJB2 key. m12... sorts before m145... within the mount.
     writeFile(root / "data/party_m14591p5a.txt", "[Party Member 0]\nparty_member_pid=301\n");
     writeFile(root / "data/party_m12w91p5a.txt", "[Party Member 0]\nparty_member_pid=300\n");
 
