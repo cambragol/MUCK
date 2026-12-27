@@ -27,6 +27,10 @@ public:
     /// created when necessary; target content directories are created in Step 1C.
     [[nodiscard]] bool save(std::string* error = nullptr) const;
 
+    /// Create a new workspace on disk. The destination must not already exist.
+    /// On failure, only the workspace directory created by this call is removed.
+    [[nodiscard]] bool createWorkspace(std::string* error = nullptr) const;
+
     [[nodiscard]] const ProjectDescriptor& descriptor() const noexcept;
     [[nodiscard]] const ProjectWorkspace& workspace() const noexcept;
     [[nodiscard]] const TargetProfile& targetProfile() const;

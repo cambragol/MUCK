@@ -1,6 +1,8 @@
 # General tests (Catch2) - Pure C++ logic tests
 add_executable(general_tests
     general/test_ammo_caliber_names.cpp
+    general/test_project_model.cpp
+    general/test_project_descriptor_store.cpp
     general/test_fallout_engine_enums.cpp
     general/test_fission_ids.cpp
     general/test_fission_art_registry.cpp
@@ -203,6 +205,7 @@ target_link_libraries(general_tests PRIVATE
     Catch2::Catch2WithMain
     test_support
     gecko::editing
+    gecko::project
 )
 
 target_include_directories(general_tests PRIVATE

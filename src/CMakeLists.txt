@@ -105,6 +105,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/ItemSelectorDialog.cpp
     ui/dialogs/SettingsDialog.h
     ui/dialogs/SettingsDialog.cpp
+    ui/dialogs/NewProjectDialog.h
+    ui/dialogs/NewProjectDialog.cpp
     ui/dialogs/ProEditorDialog.h
     ui/dialogs/ProEditorDialog.cpp
     ui/dialogs/InventoryViewerDialog.h

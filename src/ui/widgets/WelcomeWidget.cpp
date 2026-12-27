@@ -24,6 +24,7 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
     , _imageLabel(nullptr)
     , _versionLabel(nullptr)
     , _newMapButton(nullptr)
+    , _newProjectButton(nullptr)
     , _browseButton(nullptr)
     , _preferencesButton(nullptr) {
     setupUI();
@@ -58,18 +59,19 @@ void WelcomeWidget::setupUI() {
 }
 
 void WelcomeWidget::createActionButtons() {
-    // Give the no-map screen a way to act: create a map or open the browser, mirroring the
-    // File menu's New Map / Browse Maps actions. MainWindow connects these signals to those handlers.
+    // The welcome screen exposes project creation and the common map actions without requiring a map to be open.
+    _newProjectButton = new QPushButton(createIcon(":/icons/actions/new.svg"), "New Project...", this);
     _newMapButton = new QPushButton(createIcon(":/icons/actions/new.svg"), "New Map", this);
     _browseButton = new QPushButton(createIcon(":/icons/actions/open.svg"), "Browse Maps…", this);
     // The world map needs mounted game data but no open map, so it belongs on this screen too.
     _worldMapButton = new QPushButton(createIcon(":/icons/actions/world-map.svg"), "World Map", this);
     _preferencesButton = new QPushButton(createIcon(":/icons/actions/settings.svg"), "Preferences…", this);
-    for (QPushButton* button : { _newMapButton, _browseButton, _worldMapButton, _preferencesButton }) {
+    for (QPushButton* button : { _newProjectButton, _newMapButton, _browseButton, _worldMapButton, _preferencesButton }) {
         button->setCursor(Qt::PointingHandCursor);
         button->setMinimumWidth(150);
     }
 
+    connect(_newProjectButton, &QPushButton::clicked, this, &WelcomeWidget::newProjectRequested);
     connect(_newMapButton, &QPushButton::clicked, this, &WelcomeWidget::newMapRequested);
     connect(_browseButton, &QPushButton::clicked, this, &WelcomeWidget::browseMapsRequested);
     connect(_worldMapButton, &QPushButton::clicked, this, &WelcomeWidget::worldMapRequested);
@@ -77,6 +79,8 @@ void WelcomeWidget::createActionButtons() {
 
     auto* buttonRow = new QHBoxLayout();
     buttonRow->addStretch();
+    buttonRow->addWidget(_newProjectButton);
+    buttonRow->addSpacing(ui::theme::spacing::NORMAL);
     buttonRow->addWidget(_newMapButton);
     buttonRow->addSpacing(ui::theme::spacing::NORMAL);
     buttonRow->addWidget(_browseButton);

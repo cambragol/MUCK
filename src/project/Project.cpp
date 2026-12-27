@@ -3,6 +3,8 @@
 #include "project/ProjectDescriptorStore.h"
 
 #include <stdexcept>
+#include <system_error>
+#include <filesystem>
 #include <utility>
 
 namespace geck::project {
@@ -52,6 +54,82 @@ std::optional<Project> Project::open(
 bool Project::save(std::string* error) const
 {
     return ProjectDescriptorStore::save(_descriptor, _workspace.descriptorPath(), error);
+}
+
+bool Project::createWorkspace(std::string* error) const
+{
+    namespace fs = std::filesystem;
+    const fs::path& root = _workspace.rootPath();
+    std::error_code ec;
+    const fs::file_status status = fs::symlink_status(root, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+        if (error != nullptr) {
+            *error = "Unable to inspect project workspace destination: " + ec.message();
+        }
+        return false;
+    }
+    if (status.type() != fs::file_type::not_found) {
+        if (error != nullptr) {
+            *error = "Project workspace destination already exists";
+        }
+        return false;
+    }
+
+    ec.clear();
+    fs::create_directories(root.parent_path(), ec);
+    if (ec) {
+        if (error != nullptr) {
+            *error = "Unable to create project workspace parent directory: " + ec.message();
+        }
+        return false;
+    }
+
+    ec.clear();
+    if (!fs::create_directory(root, ec) || ec) {
+        if (error != nullptr) {
+            *error = ec ? "Unable to create project workspace: " + ec.message()
+                        : "Project workspace destination already exists";
+        }
+        return false;
+    }
+
+    const auto cleanup = [&root]() {
+        std::error_code cleanupError;
+        fs::remove_all(root, cleanupError);
+    };
+
+    for (const std::string_view directory : targetProfile().workspaceDirectories) {
+        ec.clear();
+        fs::create_directories(root / fs::path(directory), ec);
+        if (ec) {
+            if (error != nullptr) {
+                *error = "Unable to create project content directory '" + std::string(directory)
+                    + "': " + ec.message();
+            }
+            cleanup();
+            return false;
+        }
+    }
+
+    ec.clear();
+    fs::create_directory(_workspace.editorDataPath(), ec);
+    if (ec) {
+        if (error != nullptr) {
+            *error = "Unable to create MUCK project metadata directory: " + ec.message();
+        }
+        cleanup();
+        return false;
+    }
+
+    if (!save(error)) {
+        cleanup();
+        return false;
+    }
+
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
 }
 
 const ProjectDescriptor& Project::descriptor() const noexcept

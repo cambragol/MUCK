@@ -5,6 +5,15 @@
 namespace geck::project {
 namespace {
 
+constexpr std::array<std::string_view, 6> kWorkspaceDirectories{{
+    "art",
+    "data",
+    "maps",
+    "scripts",
+    "sound",
+    "text",
+}};
+
 constexpr std::array<TargetProfile, 6> kTargetProfiles{{
     {
         TargetProfileId::FissionFallout1,
@@ -15,6 +24,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
+        kWorkspaceDirectories,
     },
     {
         TargetProfileId::FissionFallout2,
@@ -25,6 +35,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
+        kWorkspaceDirectories,
     },
     // Sonora and Nevada are distinct base-game targets running under FISSION.
     // They use Fallout 2's data family but can receive independent FISSION mods.
@@ -37,6 +48,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
+        kWorkspaceDirectories,
     },
     {
         TargetProfileId::FissionNevada,
@@ -47,6 +59,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
+        kWorkspaceDirectories,
     },
     {
         TargetProfileId::Fallout2,
@@ -57,6 +70,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::TotalConversion,
         false,
         false,
+        kWorkspaceDirectories,
     },
     {
         TargetProfileId::Fallout2CE,
@@ -67,6 +81,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::TotalConversion,
         false,
         false,
+        kWorkspaceDirectories,
     },
 }};
 

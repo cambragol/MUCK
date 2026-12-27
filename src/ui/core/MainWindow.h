@@ -30,6 +30,7 @@ class QJsonObject;
 #include <SFML/Window/Event.hpp>
 
 #include "EditorMode.h"
+#include "project/Project.h"
 #include "editor/helper/MapClipboard.h"
 
 QT_BEGIN_NAMESPACE
@@ -146,6 +147,7 @@ public:
 
 signals:
     void newMapRequested();
+    void newProjectRequested();
     void openMapRequested();
     void saveMapRequested();
     void saveMapAsRequested();
@@ -180,6 +182,7 @@ private slots:
     void updateHexIndexDisplay(int hexIndex);
     void updateModeDisplay(const QString& modeText, const QString& iconPath);
     void showPreferences();
+    void showNewProjectDialog();
     void showAbout();
 
     // Tools menu: new art through the mod's tools/gecko_assets.py (ui/assets/ModToolsRunner.h).
@@ -351,6 +354,7 @@ private:
     QTimer* _gameLoopTimer;
     std::shared_ptr<resource::GameResources> _resourcesShared;
     std::shared_ptr<Settings> _settings;
+    std::optional<project::Project> _activeProject;
     std::unique_ptr<GameLauncher> _gameLauncher;
     std::unique_ptr<ExternalEditorLauncher> _externalEditorLauncher;
     std::unique_ptr<ScriptSourceService> _scriptSourceService;

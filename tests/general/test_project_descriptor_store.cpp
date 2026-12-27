@@ -211,3 +211,63 @@ TEST_CASE("Project open reports missing and oversized descriptors", "[project][d
 
     fs::remove_all(root, ec);
 }
+
+TEST_CASE("Project workspace creation builds target resource folders and editor metadata", "[project][workspace][creation]")
+{
+    for (const TargetProfile& target : targetProfiles()) {
+        const fs::path root = testPath(("workspace_create_" + std::string(target.key)).c_str());
+        std::error_code ec;
+        fs::remove_all(root, ec);
+
+        Project project = Project::create(validDescriptor(target.id), root);
+        std::string error;
+        REQUIRE(project.createWorkspace(&error));
+        CHECK(error.empty());
+        CHECK(fs::is_directory(root));
+        CHECK(fs::is_regular_file(root / "project.muck"));
+        CHECK(fs::is_directory(root / ".muck"));
+
+        for (const std::string_view directory : target.workspaceDirectories) {
+            CHECK(fs::is_directory(root / fs::path(directory)));
+            CHECK(project.workspace().archiveRelativePath(std::string(directory) + "/placeholder").has_value());
+        }
+        CHECK_FALSE(project.workspace().archiveRelativePath("project.muck").has_value());
+        CHECK_FALSE(project.workspace().archiveRelativePath(".muck/session.json").has_value());
+
+        const auto reopened = Project::open(root, &error);
+        REQUIRE(reopened.has_value());
+        CHECK(reopened->descriptor().target == target.id);
+        fs::remove_all(root, ec);
+    }
+}
+
+TEST_CASE("Project workspace creation refuses existing destinations without changing them", "[project][workspace][creation]")
+{
+    const fs::path emptyRoot = testPath("workspace_create_existing_empty");
+    const fs::path populatedRoot = testPath("workspace_create_existing_populated");
+    std::error_code ec;
+    fs::remove_all(emptyRoot, ec);
+    fs::remove_all(populatedRoot, ec);
+    fs::create_directories(emptyRoot, ec);
+    fs::create_directories(populatedRoot, ec);
+    REQUIRE_FALSE(ec);
+    {
+        std::ofstream sentinel(populatedRoot / "keep.txt");
+        REQUIRE(sentinel.is_open());
+        sentinel << "preserve";
+    }
+
+    std::string error;
+    Project emptyProject = Project::create(validDescriptor(), emptyRoot);
+    CHECK_FALSE(emptyProject.createWorkspace(&error));
+    CHECK_FALSE(error.empty());
+    CHECK(fs::is_directory(emptyRoot));
+    CHECK_FALSE(fs::exists(emptyRoot / "project.muck"));
+
+    Project populatedProject = Project::create(validDescriptor(), populatedRoot);
+    CHECK_FALSE(populatedProject.createWorkspace(&error));
+    CHECK(fs::is_regular_file(populatedRoot / "keep.txt"));
+
+    fs::remove_all(emptyRoot, ec);
+    fs::remove_all(populatedRoot, ec);
+}

@@ -33,6 +33,7 @@
 #include "ui/tools/SprayTool.h"
 #include "util/Constants.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "ui/dialogs/NewProjectDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
 #include "ui/dialogs/SpatialScriptDialog.h"
@@ -281,6 +282,7 @@ void MainWindow::setupUI() {
 
     // Welcome widget is shown when no map is loaded; its buttons reuse the File-menu handlers.
     _welcomeWidget = new WelcomeWidget(this);
+    connect(_welcomeWidget, &WelcomeWidget::newProjectRequested, this, &MainWindow::newProjectRequested);
     connect(_welcomeWidget, &WelcomeWidget::newMapRequested, this, &MainWindow::newMapRequested);
     connect(_welcomeWidget, &WelcomeWidget::browseMapsRequested, this, &MainWindow::showMapBrowserDialog);
     // Go through the menu action rather than toggleWorldMap() directly, so its checked state keeps
@@ -304,6 +306,7 @@ void MainWindow::setupUI() {
 
 void MainWindow::connectMenuSignals() {
     // MainWindow menu signals - these work regardless of EditorWidget state
+    connect(this, &MainWindow::newProjectRequested, this, &MainWindow::showNewProjectDialog);
     connect(this, &MainWindow::newMapRequested, [this]() {
         if (!maybeSaveChanges()) {
             return; // user cancelled — keep the current map
@@ -530,7 +533,8 @@ void MainWindow::setupMenuBar() {
     };
 
     _fileMenu = _menuBar->addMenu("&File");
-    addMenuAction(_fileMenu, ":/icons/actions/new.svg", "&New Map", &MainWindow::newMapRequested, QKeySequence::New, "Create a new map");
+    addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Project...", &MainWindow::newProjectRequested, QKeySequence("Ctrl+Shift+N"), "Create a new MUCK project");
+    addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Map", &MainWindow::newMapRequested, QKeySequence::New, "Create a new map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Map", &MainWindow::openMapRequested, QKeySequence::Open, "Open an existing map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Browse Maps...", &MainWindow::showMapBrowserDialog, QKeySequence("Ctrl+B"), "Browse available maps as thumbnails");
     addMenuAction(_fileMenu, ":/icons/actions/save.svg", "&Save Map", &MainWindow::saveMapRequested, QKeySequence::Save, "Save current map");
@@ -2057,7 +2061,10 @@ void MainWindow::updateAndRender() {
 }
 
 void MainWindow::updateWindowTitle() {
-    const QString base = QStringLiteral("%1 - Fallout 2 Map Editor").arg(geck::version::displayName);
+    QString base = QStringLiteral("%1 - Fallout 2 Map Editor").arg(geck::version::displayName);
+    if (_activeProject) {
+        base = QStringLiteral("%1 - %2").arg(QString::fromStdString(_activeProject->descriptor().displayName), base);
+    }
     const Map* map = _currentEditorWidget ? _currentEditorWidget->getMap() : nullptr;
     if (map && !map->filename().empty()) {
         // Use a literal "*" so the modified marker is visible on every platform (Qt's "[*]" +
@@ -3139,6 +3146,25 @@ void MainWindow::closeCurrentMap() {
 
 bool MainWindow::hasActiveMap() const {
     return _currentEditorWidget != nullptr;
+}
+
+void MainWindow::showNewProjectDialog() {
+    NewProjectDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    std::optional<project::Project> created = dialog.takeCreatedProject();
+    if (!created) {
+        return;
+    }
+
+    _activeProject = std::move(created);
+    updateWindowTitle();
+    const std::u8string path = _activeProject->workspace().rootPath().u8string();
+    showStatusMessage(QStringLiteral("Created project '%1' at %2")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName),
+             QString::fromUtf8(reinterpret_cast<const char*>(path.data()), static_cast<qsizetype>(path.size()))));
 }
 
 void MainWindow::showPreferences() {

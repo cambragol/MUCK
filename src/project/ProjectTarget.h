@@ -44,6 +44,7 @@ struct TargetProfile {
     PackageKind packageKind;
     bool supportsFissionRegistries;
     bool supportsIndependentMods;
+    std::span<const std::string_view> workspaceDirectories;
 };
 
 /// All target profiles currently supported by MUCK, in stable UI presentation order.
