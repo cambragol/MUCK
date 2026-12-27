@@ -1,6 +1,7 @@
 #include "FissionCityRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionRegistryUtils.h"
 #include "FissionMapRegistry.h"
 #include "reader/IniParser.h"
 #include "reader/TextParsing.h"
@@ -10,7 +11,6 @@
 #include <map>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <utility>
 
 namespace geck::fission {
@@ -59,16 +59,6 @@ bool endsWithCaseInsensitive(std::string_view value, std::string_view suffix) no
 {
     return value.size() >= suffix.size()
         && equalsCaseInsensitive(value.substr(value.size() - suffix.size()), suffix);
-}
-
-std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
-{
-    std::string value = path.generic_string();
-    std::replace(value.begin(), value.end(), '\\', '/');
-    while (!value.empty() && value.front() == '/') {
-        value.erase(value.begin());
-    }
-    return std::filesystem::path(value).lexically_normal();
 }
 
 CitySections parseCityConfig(const std::string& content)
@@ -125,41 +115,6 @@ const CityFields* findModAreaSection(const CitySections& sections, int index)
     return nullptr;
 }
 
-std::vector<std::filesystem::path> sortedModCityPaths(const resource::DataFileSystem& files)
-{
-    std::vector<std::filesystem::path> candidates;
-    for (const auto& listed : files.list("*")) {
-        const auto path = relativeVfsPath(listed);
-        if (lowerAscii(path.parent_path().generic_string()) != "data") {
-            continue;
-        }
-        const std::string filename = path.filename().string();
-        if (!startsWithCaseInsensitive(filename, "city_")
-            || !endsWithCaseInsensitive(filename, ".txt")) {
-            continue;
-        }
-        candidates.push_back(path);
-    }
-
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-    return unique;
-}
-
 std::string modNameFromPath(const std::filesystem::path& path)
 {
     const std::string filename = path.filename().string();
@@ -196,12 +151,8 @@ bool parseState(const std::string& value, bool& state)
 
 int resolveMapIndex(std::string_view lookupName, const FissionMapRegistry& maps)
 {
-    for (const auto& map : maps.entries()) {
-        if (equalsCaseInsensitive(map.lookupName, lookupName)) {
-            return map.index;
-        }
-    }
-    return -1;
+    const FissionMapEntry* map = maps.findByLookupNameCaseInsensitive(lookupName);
+    return map != nullptr ? map->index : -1;
 }
 
 void loadEntrances(
@@ -365,7 +316,8 @@ FissionCityRegistryReport FissionCityRegistry::rebuild(
         }
     }
 
-    const auto modPaths = sortedModCityPaths(files);
+    const auto modPaths = listDataFilesInMountOrder(files, "city_");
+    std::size_t definitionOrder = 0;
     report.modFilesScanned = modPaths.size();
 
     for (const auto& path : modPaths) {
@@ -395,6 +347,7 @@ FissionCityRegistryReport FissionCityRegistry::rebuild(
                 continue;
             }
             ++report.modEntriesScanned;
+            const std::size_t currentDefinitionOrder = ++definitionOrder;
 
             // FISSION overrides vanilla areas by exact, case-sensitive area_name.
             bool overrodeBase = false;
@@ -405,6 +358,7 @@ FissionCityRegistryReport FissionCityRegistry::rebuild(
                 }
 
                 applyOverrideFields(base->second, *fields, maps, report);
+                base->second.definitionOrder = currentDefinitionOrder;
                 base->second.overridePath = path;
                 base->second.entranceMessageOffset = -1;
                 overrodeBase = true;
@@ -446,6 +400,7 @@ FissionCityRegistryReport FissionCityRegistry::rebuild(
                 entry.vanilla = false;
                 entry.sourcePath = path;
                 entry.sectionIndex = sectionIndex;
+                entry.definitionOrder = currentDefinitionOrder;
                 entry.localIndexInMod = localIndexInMod;
                 applyInitialFields(entry, *fields, maps, report);
                 entry.entranceMessageOffset = currentEntranceOffset;
@@ -459,6 +414,7 @@ FissionCityRegistryReport FissionCityRegistry::rebuild(
                 ++report.modAreasAdded;
             } else {
                 applyOverrideFields(existing->second, *fields, maps, report);
+                existing->second.definitionOrder = currentDefinitionOrder;
                 existing->second.overridePath = path;
                 existing->second.sectionIndex = sectionIndex;
             }
@@ -498,12 +454,14 @@ const FissionCityEntry* FissionCityRegistry::findByIndex(int index) const noexce
 
 const FissionCityEntry* FissionCityRegistry::findByName(std::string_view areaName) const noexcept
 {
+    const FissionCityEntry* best = nullptr;
     for (const auto& entry : _entries) {
-        if (entry.area.name == areaName) {
-            return &entry;
+        if (entry.area.name == areaName
+            && (best == nullptr || entry.definitionOrder > best->definitionOrder)) {
+            best = &entry;
         }
     }
-    return nullptr;
+    return best;
 }
 
 const std::vector<FissionCityEntry>& FissionCityRegistry::entries() const noexcept

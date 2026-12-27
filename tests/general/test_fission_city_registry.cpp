@@ -240,6 +240,105 @@ TEST_CASE("FISSION city registry matches vanilla area names exactly", "[fission]
     fs::remove_all(root, ec);
 }
 
+TEST_CASE("FISSION city definitions and map references follow mounted mod order", "[fission][city][registry][load-order]")
+{
+    const fs::path root = testRoot("fission_city_load_order");
+    const fs::path baseRoot = root / "base";
+    const fs::path alphaRoot = root / "alpha";
+    const fs::path zetaRoot = root / "zeta";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(baseRoot / "data/maps.txt",
+        "[Map 000]\nlookup_name=SharedMap\nmap_name=BASE_MAP\n");
+    writeFile(baseRoot / "data/city.txt",
+        "[Area 00]\n"
+        "area_name=BaseTown\n"
+        "world_pos=1,1\n"
+        "townmap_art_idx=1\n"
+        "entrance_0=On,10,10,SharedMap,-1,-1,0\n");
+    writeFile(alphaRoot / "data/maps_alpha.txt",
+        "[Map 0]\nlookup_name=SharedMap\nmap_name=ALPHA_MAP\n");
+    writeFile(alphaRoot / "data/city_alpha.txt",
+        "[Area 00]\n"
+        "area_name=BaseTown\n"
+        "world_pos=11,11\n"
+        "townmap_art_idx=11\n"
+        "entrance_0=On,11,11,SharedMap,-1,-1,0\n"
+        "[Area 01]\n"
+        "area_name=SharedTown\n"
+        "world_pos=12,12\n"
+        "townmap_art_idx=12\n"
+        "entrance_0=On,12,12,SharedMap,-1,-1,0\n");
+    writeFile(zetaRoot / "data/maps_zeta.txt",
+        "[Map 0]\nlookup_name=SharedMap\nmap_name=ZETA_MAP\n");
+    writeFile(zetaRoot / "data/city_zeta.txt",
+        "[Area 00]\n"
+        "area_name=BaseTown\n"
+        "world_pos=21,21\n"
+        "townmap_art_idx=21\n"
+        "entrance_0=On,21,21,SharedMap,-1,-1,0\n"
+        "[Area 01]\n"
+        "area_name=SharedTown\n"
+        "world_pos=22,22\n"
+        "townmap_art_idx=22\n"
+        "entrance_0=On,22,22,SharedMap,-1,-1,0\n");
+
+    DataFileSystem files;
+    FissionMapRegistry maps;
+    FissionCityRegistry registry;
+    files.addDataPath(baseRoot);
+    files.addDataPath(alphaRoot);
+    files.addDataPath(zetaRoot);
+
+    REQUIRE(maps.rebuild(files).modListFilesScanned == 2);
+    const auto report = registry.rebuild(files, maps);
+    CHECK(report.modFilesScanned == 2);
+
+    const auto* baseTown = registry.findByName("BaseTown");
+    REQUIRE(baseTown != nullptr);
+    CHECK(baseTown->vanilla);
+    CHECK(baseTown->area.index == 0);
+    CHECK(baseTown->area.townMapArtIndex == 21);
+    CHECK(baseTown->overridePath == fs::path("data/city_zeta.txt"));
+
+    const auto* sharedTown = registry.findByName("SharedTown");
+    REQUIRE(sharedTown != nullptr);
+    CHECK(sharedTown->modName == "zeta");
+    CHECK(sharedTown->area.worldX == 22);
+    REQUIRE(sharedTown->entranceMapIndices.size() == 1);
+    const auto* latestMap = maps.findByLookupNameCaseInsensitive("SharedMap");
+    REQUIRE(latestMap != nullptr);
+    CHECK(latestMap->mapFileName == "zeta_map");
+    CHECK(sharedTown->entranceMapIndices[0] == latestMap->index);
+
+    files.clear();
+    files.addDataPath(baseRoot);
+    files.addDataPath(zetaRoot);
+    files.addDataPath(alphaRoot);
+    REQUIRE(maps.rebuild(files).modListFilesScanned == 2);
+    const auto reversedReport = registry.rebuild(files, maps);
+    CHECK(reversedReport.modFilesScanned == 2);
+
+    baseTown = registry.findByName("BaseTown");
+    REQUIRE(baseTown != nullptr);
+    CHECK(baseTown->vanilla);
+    CHECK(baseTown->area.townMapArtIndex == 11);
+    CHECK(baseTown->overridePath == fs::path("data/city_alpha.txt"));
+
+    sharedTown = registry.findByName("SharedTown");
+    REQUIRE(sharedTown != nullptr);
+    CHECK(sharedTown->modName == "alpha");
+    CHECK(sharedTown->area.worldX == 12);
+    latestMap = maps.findByLookupNameCaseInsensitive("SharedMap");
+    REQUIRE(latestMap != nullptr);
+    CHECK(latestMap->mapFileName == "alpha_map");
+    REQUIRE(sharedTown->entranceMapIndices.size() == 1);
+    CHECK(sharedTown->entranceMapIndices[0] == latestMap->index);
+
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE("GameResources lazily rebuilds the FISSION city registry with its map registry", "[fission][city][registry][resources]")
 {
     const fs::path root = testRoot("fission_city_resources");

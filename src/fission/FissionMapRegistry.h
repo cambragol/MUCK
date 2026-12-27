@@ -30,6 +30,7 @@ struct FissionMapEntry {
     int sectionIndex = -1; // Section number in the source file.
     int localIndexInMod = -1; // Sequential entry position used by FISSION's slot/message allocation.
     int nameMessageOffset = -1; // FISSION's per-slot offset; vanilla map slots keep -1.
+    std::size_t definitionOrder = 0; // Later mounted definitions win name-based resolution.
 };
 
 struct FissionMapCollision {
@@ -60,8 +61,8 @@ struct FissionMapRegistryReport {
  * Read-only representation of FISSION's data/maps.txt and data/maps_<mod>.txt.
  *
  * Base maps occupy 0-199 and load sequentially, stopping at the first missing
- * section or lookup_name. Mod files are processed in case-insensitive filename
- * order. Their section numbers are local only: FISSION counts sections that
+ * section or lookup_name. Mod files are processed from lower to higher mounted
+ * source priority. Their section numbers are local only: FISSION counts sections that
  * contain lookup_name (including vanilla overrides) and hashes that local count
  * into slots 200-1999. A local entry also reserves three map-message IDs.
  * Config section/key lookup is case-insensitive, while lookup_name matching is
@@ -79,8 +80,11 @@ public:
     void clear() noexcept;
 
     [[nodiscard]] const FissionMapEntry* findByIndex(int index) const noexcept;
-    /// Exact, case-sensitive lookup_name match, returning the lowest map index.
+    /// Exact, case-sensitive lookup_name match, returning the latest definition.
     [[nodiscard]] const FissionMapEntry* findByLookupName(std::string_view lookupName) const noexcept;
+    /// Case-insensitive lookup_name match, returning the latest definition.
+    [[nodiscard]] const FissionMapEntry* findByLookupNameCaseInsensitive(
+        std::string_view lookupName) const noexcept;
     /// Case-insensitive match against FISSION's lowercased map_name value.
     [[nodiscard]] const FissionMapEntry* findByMapName(std::string_view mapFileName) const;
     [[nodiscard]] const std::vector<FissionMapEntry>& entries() const noexcept;

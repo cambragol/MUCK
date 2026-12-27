@@ -2,6 +2,7 @@
 
 #include "FissionIds.h"
 #include "FissionMapRegistry.h"
+#include "FissionRegistryUtils.h"
 #include "reader/IniParser.h"
 #include "reader/TextParsing.h"
 #include "reader/worldmap/WorldmapTxtReader.h"
@@ -9,10 +10,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
-#include <unordered_set>
 #include <utility>
 
 namespace geck::fission {
@@ -69,16 +70,6 @@ bool endsWithCaseInsensitive(std::string_view value, std::string_view suffix) no
         && equalsCaseInsensitive(value.substr(value.size() - suffix.size()), suffix);
 }
 
-std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
-{
-    std::string value = path.generic_string();
-    std::replace(value.begin(), value.end(), '\\', '/');
-    while (!value.empty() && value.front() == '/') {
-        value.erase(value.begin());
-    }
-    return std::filesystem::path(value).lexically_normal();
-}
-
 ConfigSections parseConfig(const std::string& contents)
 {
     ConfigSections sections;
@@ -115,43 +106,6 @@ std::string indexedSectionName(std::string_view prefix, int index)
     return std::string(prefix) + std::to_string(index);
 }
 
-std::vector<std::filesystem::path> sortedModWorldmapPaths(const resource::DataFileSystem& files)
-{
-    std::vector<std::filesystem::path> candidates;
-    for (const auto& listed : files.list("*")) {
-        const auto path = relativeVfsPath(listed);
-        if (lowerAscii(path.parent_path().generic_string()) != "data") {
-            continue;
-        }
-
-        const std::string filename = path.filename().string();
-        if (!startsWithCaseInsensitive(filename, "worldmap_")
-            || !endsWithCaseInsensitive(filename, ".txt")) {
-            continue;
-        }
-        candidates.push_back(path);
-    }
-
-    // FISSION's filename list is case-insensitively sorted and de-duplicates names.
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-    return unique;
-}
-
 std::string modNameFromPath(const std::filesystem::path& path)
 {
     const std::string filename = path.filename().string();
@@ -174,12 +128,95 @@ const FissionMapEntry* findMapCaseInsensitive(
     const FissionMapRegistry& maps,
     std::string_view lookupName)
 {
-    for (const auto& map : maps.entries()) {
-        if (equalsCaseInsensitive(map.lookupName, lookupName)) {
-            return &map;
+    return maps.findByLookupNameCaseInsensitive(lookupName);
+}
+
+int findEncounterTableSlotByName(
+    const EncounterTableSlots& slots,
+    std::string_view lookupName)
+{
+    for (const auto& [index, table] : slots) {
+        if (equalsCaseInsensitive(table.lookupName, lookupName)) {
+            return index;
         }
     }
-    return nullptr;
+    return -1;
+}
+
+int findNamedEncounterSlotByName(
+    const NamedEncounterSlots& slots,
+    std::string_view name)
+{
+    for (const auto& [index, encounter] : slots) {
+        if (equalsCaseInsensitive(encounter.name, name)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+std::string encounterNameFromSection(const ConfigSection& section)
+{
+    constexpr std::string_view prefix = "Encounter: ";
+    if (section.name.size() < prefix.size()
+        || section.name.compare(0, prefix.size(), prefix) != 0) {
+        return {};
+    }
+
+    std::string name = section.name.substr(prefix.size());
+    while (!name.empty() && name.front() == ' ') {
+        name.erase(name.begin());
+    }
+    while (!name.empty() && name.back() == ' ') {
+        name.pop_back();
+    }
+    if (name.size() > 63) {
+        name.resize(63);
+    }
+    return name;
+}
+
+const geck::Encounter* findParsedEncounter(
+    const geck::WorldmapTxt& parsedWorldmap,
+    std::string_view name)
+{
+    const auto found = std::find_if(
+        parsedWorldmap.encounters.begin(), parsedWorldmap.encounters.end(),
+        [&](const geck::Encounter& encounter) {
+            return encounter.name.size() >= name.size()
+                && equalsCaseInsensitive(
+                    std::string_view(encounter.name).substr(0, name.size()), name);
+        });
+    return found != parsedWorldmap.encounters.end() ? &*found : nullptr;
+}
+
+FissionWorldmapNamedEncounter makeNamedEncounter(
+    int index,
+    int lazyLookupIndex,
+    const std::string& encounterName,
+    const ConfigSection& section,
+    const geck::Encounter& parsed,
+    bool vanilla,
+    const std::string& modName,
+    const std::filesystem::path& sourcePath,
+    int sectionIndex,
+    int localIndexInMod,
+    std::size_t definitionOrder)
+{
+    FissionWorldmapNamedEncounter named;
+    named.index = index;
+    named.lazyLookupIndex = lazyLookupIndex;
+    named.name = encounterName.substr(0, 39); // FISSION stores the runtime name in char[40].
+    named.encounter = parsed;
+    named.encounter.name = named.name;
+    named.fields = section.fields;
+    named.vanilla = vanilla;
+    named.modName = modName;
+    named.sourcePath = sourcePath;
+    named.sectionIndex = sectionIndex;
+    named.localIndexInMod = localIndexInMod;
+    named.definitionOrder = definitionOrder;
+    return named;
 }
 
 void applyMapList(
@@ -370,7 +407,7 @@ int FissionWorldmapEncounterTable::messageIdForEntry(int entryIndex) const noexc
     if (entryIndex < 0) {
         return -1;
     }
-    if (vanilla) {
+    if (messageBlockBaseId == 3000) {
         return 3000 + ENCOUNTER_TABLE_MESSAGE_BLOCK_SIZE * localIndexInMod + entryIndex;
     }
     return static_cast<int>(messageBlockBaseId)
@@ -397,6 +434,7 @@ FissionWorldmapRegistryReport FissionWorldmapRegistry::rebuild(
     report.vanillaFileFound = true;
     const std::string vanillaContents(vanillaBytes->begin(), vanillaBytes->end());
     const ConfigSections vanillaSections = parseConfig(vanillaContents);
+    const geck::WorldmapTxt parsedVanillaWorldmap = parseWorldmapTxt(vanillaContents);
 
     for (int index = 0; index < TOTAL_ENCOUNTER_TABLE_MAX; ++index) {
         const ConfigSection* section = findSection(vanillaSections, indexedSectionName("Encounter Table ", index));
@@ -423,6 +461,55 @@ FissionWorldmapRegistryReport FissionWorldmapRegistry::rebuild(
         ++report.vanillaEncounterTablesLoaded;
     }
 
+    // FISSION does not eagerly load every [Encounter: ...] section from the
+    // base file. It loads a vanilla named encounter the first time a vanilla
+    // encounter-table entry references it, assigning the next sequential slot.
+    // Preserve that first-reference order so vanilla slot IDs remain accurate.
+    int vanillaNamedIndex = 0;
+    for (const auto& [tableIndex, table] : tableSlots) {
+        (void)tableIndex;
+        for (const auto& tableEntry : table.entries) {
+            for (const std::string& encounterName : tableEntry.namedEncounterNames) {
+                if (equalsCaseInsensitive(encounterName, "player")) {
+                    continue; // FISSION resolves the special "player" token as slot -1.
+                }
+                if (findNamedEncounterSlotByName(namedSlots, encounterName) != -1) {
+                    continue;
+                }
+                if (vanillaNamedIndex >= MOD_NAMED_ENCOUNTER_START) {
+                    break;
+                }
+
+                const std::string sectionName = "Encounter: " + encounterName;
+                const ConfigSection* section = findSection(vanillaSections, sectionName);
+                if (section == nullptr || fieldValue(*section, "type_00") == nullptr) {
+                    continue;
+                }
+                const geck::Encounter* parsed = findParsedEncounter(parsedVanillaWorldmap, encounterName);
+                if (parsed == nullptr) {
+                    continue;
+                }
+
+                auto named = makeNamedEncounter(
+                    vanillaNamedIndex,
+                    -1,
+                    encounterName,
+                    *section,
+                    *parsed,
+                    true,
+                    {},
+                    report.vanillaFilePath,
+                    static_cast<int>(std::distance(vanillaSections.begin(),
+                        vanillaSections.find(lowerAscii(sectionName)))),
+                    -1,
+                    0);
+                namedSlots.emplace(vanillaNamedIndex, std::move(named));
+                ++vanillaNamedIndex;
+                ++report.vanillaNamedEncountersLoaded;
+            }
+        }
+    }
+
     if (const ConfigSection* tileData = findSection(vanillaSections, "Tile Data")) {
         if (const std::string* value = fieldValue(*tileData, "num_horizontal_tiles")) {
             _numHorizontalTiles = geck::text::intOr(*value, 0);
@@ -437,8 +524,9 @@ FissionWorldmapRegistryReport FissionWorldmapRegistry::rebuild(
         ++_vanillaTileCount;
     }
 
-    const auto modPaths = sortedModWorldmapPaths(files);
+    const auto modPaths = listDataFilesInMountOrder(files, "worldmap_");
     report.modFilesScanned = modPaths.size();
+    std::size_t definitionOrder = 0;
 
     for (const auto& path : modPaths) {
         const auto bytes = files.readRawBytes(path);
@@ -456,7 +544,13 @@ FissionWorldmapRegistryReport FissionWorldmapRegistry::rebuild(
             ? 0
             : makeMessageBlockBaseId(MessageBlockType::WORLD_MAP, modName, "worldmap");
 
-        // FISSION increments this only after it has occupied a new table slot.
+        std::vector<const ConfigSection*> orderedSections;
+        orderedSections.reserve(sections.size());
+        for (const auto& [key, section] : sections) {
+            (void)key;
+            orderedSections.push_back(&section);
+        }
+
         int tableIndexInMod = 0;
         for (int tableNumber = 0; tableNumber < 1000; ++tableNumber) {
             const ConfigSection* section = findSection(
@@ -469,20 +563,26 @@ FissionWorldmapRegistryReport FissionWorldmapRegistry::rebuild(
                 break;
             }
 
-            const uint16_t targetSlot = makeEncounterTableSlot(*lookupName, modNamespace, tableIndexInMod);
-            const auto existing = tableSlots.find(targetSlot);
-            if (existing != tableSlots.end()) {
-                if (existing->second.lookupName != *lookupName) {
-                    report.collisions.push_back({
-                        FissionWorldmapCollisionKind::EncounterTable,
-                        targetSlot,
-                        existing->second.lookupName,
-                        *lookupName,
-                        modName,
-                        path,
-                    });
-                }
-                // FISSION skips an occupied slot without advancing tableIndexInMod.
+            const int localIndex = tableIndexInMod++;
+            const int existingByNameIndex = findEncounterTableSlotByName(tableSlots, *lookupName);
+            const auto existingByName = tableSlots.find(existingByNameIndex);
+            const bool replacingExisting = existingByName != tableSlots.end();
+            const bool vanillaSlot = replacingExisting && existingByName->second.vanilla;
+            const int targetSlot = replacingExisting
+                ? existingByNameIndex
+                : makeEncounterTableSlot(*lookupName, modNamespace, localIndex);
+
+            const auto existingSlot = tableSlots.find(targetSlot);
+            if (!replacingExisting && existingSlot != tableSlots.end()
+                && !equalsCaseInsensitive(existingSlot->second.lookupName, *lookupName)) {
+                report.collisions.push_back({
+                    FissionWorldmapCollisionKind::EncounterTable,
+                    targetSlot,
+                    existingSlot->second.lookupName,
+                    *lookupName,
+                    modName,
+                    path,
+                });
                 continue;
             }
 
@@ -491,100 +591,90 @@ FissionWorldmapRegistryReport FissionWorldmapRegistry::rebuild(
                 *lookupName,
                 *section,
                 path,
-                false,
+                vanillaSlot,
                 modName,
                 messageBlockBaseId,
-                tableIndexInMod,
+                localIndex,
                 maps,
                 report);
-            tableSlots.emplace(targetSlot, std::move(table));
-            ++report.modEncounterTablesAdded;
-            ++tableIndexInMod;
-        }
-
-        // configGetSectionKey enumerates FISSION's case-insensitively sorted dictionary.
-        // Preserve that order, and its exact-case "Encounter: " prefix test.
-        std::vector<const ConfigSection*> orderedSections;
-        orderedSections.reserve(sections.size());
-        for (const auto& [key, section] : sections) {
-            (void)key;
-            orderedSections.push_back(&section);
+            table.definitionOrder = ++definitionOrder;
+            if (replacingExisting) {
+                existingByName->second = std::move(table);
+                ++report.modEncounterTablesOverridden;
+            } else {
+                tableSlots.emplace(targetSlot, std::move(table));
+                ++report.modEncounterTablesAdded;
+            }
         }
 
         int namedIndexInMod = 0;
         for (std::size_t sectionIndex = 0; sectionIndex < orderedSections.size(); ++sectionIndex) {
             const ConfigSection& section = *orderedSections[sectionIndex];
-            constexpr std::string_view prefix = "Encounter: ";
-            if (section.name.size() < prefix.size()
-                || section.name.compare(0, prefix.size(), prefix) != 0) {
-                continue;
-            }
-
-            std::string encounterName = section.name.substr(prefix.size());
-            while (!encounterName.empty() && encounterName.front() == ' ') {
-                encounterName.erase(encounterName.begin());
-            }
-            while (!encounterName.empty() && encounterName.back() == ' ') {
-                encounterName.pop_back();
-            }
+            std::string encounterName = encounterNameFromSection(section);
             if (encounterName.empty()) {
                 continue;
             }
-            if (encounterName.size() > 63) {
-                encounterName.resize(63);
-            }
 
-            const uint16_t targetSlot = makeNamedEncounterSlot(encounterName, modNamespace, namedIndexInMod);
-            const auto existing = namedSlots.find(targetSlot);
-            if (existing != namedSlots.end()) {
-                if (existing->second.name != encounterName) {
-                    report.collisions.push_back({
-                        FissionWorldmapCollisionKind::NamedEncounter,
-                        targetSlot,
-                        existing->second.name,
-                        encounterName,
-                        modName,
-                        path,
-                    });
-                    // FISSION does not advance namedIndexInMod for a different-name collision.
-                    continue;
-                }
-                ++namedIndexInMod;
-                continue;
-            }
-
+            const int localIndex = namedIndexInMod++;
             if (fieldValue(section, "type_00") == nullptr) {
                 continue;
             }
 
-            const auto parsed = std::find_if(
-                parsedWorldmap.encounters.begin(), parsedWorldmap.encounters.end(),
-                [&](const geck::Encounter& encounter) {
-                    return encounter.name.size() >= encounterName.size()
-                        && encounter.name.compare(0, encounterName.size(), encounterName) == 0;
-                });
-            if (parsed == parsedWorldmap.encounters.end()) {
+            const geck::Encounter* parsed = findParsedEncounter(parsedWorldmap, encounterName);
+            if (parsed == nullptr) {
                 continue;
             }
 
-            FissionWorldmapNamedEncounter named;
-            named.index = targetSlot;
-            named.lazyLookupIndex = makeNamedEncounterLookupSlot(encounterName, modNamespace);
-            named.name = encounterName.substr(0, 39); // FISSION stores the runtime name in char[40].
-            named.encounter = *parsed;
-            named.encounter.name = named.name;
-            named.fields = section.fields;
-            named.modName = modName;
-            named.sourcePath = path;
-            named.sectionIndex = static_cast<int>(sectionIndex);
-            named.localIndexInMod = namedIndexInMod;
-            namedSlots.emplace(targetSlot, std::move(named));
-            ++report.modNamedEncountersAdded;
-            ++namedIndexInMod;
+            const std::string runtimeName = encounterName.substr(0, 39);
+            const int existingByNameIndex = findNamedEncounterSlotByName(namedSlots, runtimeName);
+            const auto existingByName = namedSlots.find(existingByNameIndex);
+            const bool replacingExisting = existingByName != namedSlots.end();
+            const bool vanillaSlot = replacingExisting && existingByName->second.vanilla;
+            const int targetSlot = replacingExisting
+                ? existingByNameIndex
+                : makeNamedEncounterSlot(encounterName, modNamespace, localIndex);
+
+            const auto existingSlot = namedSlots.find(targetSlot);
+            if (!replacingExisting && existingSlot != namedSlots.end()
+                && !equalsCaseInsensitive(existingSlot->second.name, runtimeName)) {
+                report.collisions.push_back({
+                    FissionWorldmapCollisionKind::NamedEncounter,
+                    targetSlot,
+                    existingSlot->second.name,
+                    runtimeName,
+                    modName,
+                    path,
+                });
+                continue;
+            }
+
+            const int lazyLookupIndex = replacingExisting
+                ? existingByName->second.lazyLookupIndex
+                : makeNamedEncounterLookupSlot(encounterName, modNamespace);
+            auto named = makeNamedEncounter(
+                targetSlot,
+                vanillaSlot ? -1 : lazyLookupIndex,
+                encounterName,
+                section,
+                *parsed,
+                vanillaSlot,
+                modName,
+                path,
+                static_cast<int>(sectionIndex),
+                localIndex,
+                ++definitionOrder);
+
+            if (replacingExisting) {
+                existingByName->second = std::move(named);
+                ++report.modNamedEncountersOverridden;
+            } else {
+                namedSlots.emplace(targetSlot, std::move(named));
+                ++report.modNamedEncountersAdded;
+            }
         }
 
-        // Tile overrides have no hashed IDs. FISSION applies files in sorted filename
-        // order, updating only the keys present in each [Tile N] section.
+        // Tile overrides have no hashed IDs. Later mounted files replace only
+        // the fields they provide, leaving earlier fields intact.
         for (const ConfigSection* section : orderedSections) {
             constexpr std::string_view prefix = "Tile ";
             if (section->name.size() < prefix.size()
@@ -654,12 +744,14 @@ const FissionWorldmapEncounterTable* FissionWorldmapRegistry::findEncounterTable
 const FissionWorldmapEncounterTable* FissionWorldmapRegistry::findEncounterTableByName(
     std::string_view lookupName) const noexcept
 {
+    const FissionWorldmapEncounterTable* best = nullptr;
     for (const auto& entry : _encounterTables) {
-        if (equalsCaseInsensitive(entry.lookupName, lookupName)) {
-            return &entry;
+        if (equalsCaseInsensitive(entry.lookupName, lookupName)
+            && (best == nullptr || entry.definitionOrder > best->definitionOrder)) {
+            best = &entry;
         }
     }
-    return nullptr;
+    return best;
 }
 
 const std::vector<FissionWorldmapEncounterTable>& FissionWorldmapRegistry::encounterTables() const noexcept
@@ -685,12 +777,14 @@ const FissionWorldmapNamedEncounter* FissionWorldmapRegistry::findNamedEncounter
 const FissionWorldmapNamedEncounter* FissionWorldmapRegistry::findNamedEncounterByName(
     std::string_view name) const noexcept
 {
+    const FissionWorldmapNamedEncounter* best = nullptr;
     for (const auto& entry : _namedEncounters) {
-        if (equalsCaseInsensitive(entry.name, name)) {
-            return &entry;
+        if (equalsCaseInsensitive(entry.name, name)
+            && (best == nullptr || entry.definitionOrder > best->definitionOrder)) {
+            best = &entry;
         }
     }
-    return nullptr;
+    return best;
 }
 
 const std::vector<FissionWorldmapNamedEncounter>& FissionWorldmapRegistry::namedEncounters() const noexcept

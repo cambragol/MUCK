@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <cstdint>
 #include <string>
@@ -34,6 +35,7 @@ struct FissionCityEntry {
     int sectionIndex = -1;
     int localIndexInMod = -1;
     int entranceMessageOffset = -1;
+    std::size_t definitionOrder = 0; // Later mounted definitions win name-based resolution.
 };
 
 struct FissionCityCollision {
@@ -63,8 +65,8 @@ struct FissionCityRegistryReport {
  * Read-only representation of FISSION's data/city.txt and data/city_<mod>.txt.
  *
  * Vanilla areas occupy slots 0-199 and load sequentially until the first section
- * without townmap_art_idx. Mod files are processed in case-insensitive filename
- * order. Their section numbers are local only: sections containing area_name are
+ * without townmap_art_idx. Mod files are processed from lower to higher
+ * mounted-source priority. Their section numbers are local only: sections containing area_name are
  * counted in ascending section-index order, and the local count is included in the
  * hashed slot calculation. A vanilla override consumes a local entry position but
  * retains its original slot and script-facing area ID.
@@ -81,7 +83,7 @@ public:
     void clear() noexcept;
 
     [[nodiscard]] const FissionCityEntry* findByIndex(int index) const noexcept;
-    /// Exact, case-sensitive area_name match; returns the lowest matching slot.
+    /// Exact, case-sensitive area_name match; returns the latest definition.
     [[nodiscard]] const FissionCityEntry* findByName(std::string_view areaName) const noexcept;
     [[nodiscard]] const std::vector<FissionCityEntry>& entries() const noexcept;
     [[nodiscard]] int vanillaAreaCount() const noexcept;

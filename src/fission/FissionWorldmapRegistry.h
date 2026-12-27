@@ -46,6 +46,7 @@ struct FissionWorldmapEncounterTable {
     bool vanilla = false;
     std::string modName;
     std::filesystem::path sourcePath;
+    std::size_t definitionOrder = 0; // Later mounted definitions replace earlier logical tables.
 
     /// Message used for this table entry in worldmap.msg / worldmap_<mod>.msg.
     [[nodiscard]] int messageIdForEntry(int entryIndex) const noexcept;
@@ -61,6 +62,8 @@ struct FissionWorldmapNamedEncounter {
     std::filesystem::path sourcePath;
     int sectionIndex = -1; // Position in FISSION's case-insensitively sorted config section list.
     int localIndexInMod = -1;
+    bool vanilla = false; // True when this logical encounter occupies a vanilla slot.
+    std::size_t definitionOrder = 0; // Later mounted definitions replace earlier logical encounters.
 };
 
 struct FissionWorldmapTileField {
@@ -93,9 +96,12 @@ struct FissionWorldmapRegistryReport {
     bool vanillaFileFound = false;
     std::filesystem::path vanillaFilePath = "data/worldmap.txt";
     std::size_t vanillaEncounterTablesLoaded = 0;
+    std::size_t vanillaNamedEncountersLoaded = 0;
     std::size_t modFilesScanned = 0;
     std::size_t modEncounterTablesAdded = 0;
+    std::size_t modEncounterTablesOverridden = 0;
     std::size_t modNamedEncountersAdded = 0;
+    std::size_t modNamedEncountersOverridden = 0;
     std::size_t modTileSectionsScanned = 0;
     std::size_t modTileFieldsRecorded = 0;
     std::size_t invalidTileSections = 0;
@@ -108,10 +114,11 @@ struct FissionWorldmapRegistryReport {
 /**
  * Read-only representation of FISSION's worldmap.txt and worldmap_<mod>.txt data.
  *
- * Vanilla encounter tables occupy sequential indices. Mod encounter tables and
- * named encounters use filename-namespaced DJB2 slots. Tile sections are not
- * hashed: FISSION applies their specified fields over the vanilla tile grid in
- * case-insensitive filename order, with later files replacing only supplied
+ * Vanilla encounter tables and named encounters occupy sequential indices. Mod
+ * definitions use filename-namespaced DJB2 slots unless they override an existing
+ * logical definition, in which case the existing slot is retained. Mod files are
+ * processed from lower to higher mounted-source priority. Tile sections are not
+ * hashed: later files replace only the fields they supply, preserving other fields
  * fields. The associated worldmap_<mod>.msg files are loaded by the existing
  * FissionMessageRegistry; encounter-table message IDs are exposed here using
  * FISSION's 3000 / base+100 allocation formulas.
@@ -124,7 +131,7 @@ public:
     void clear() noexcept;
 
     [[nodiscard]] const FissionWorldmapEncounterTable* findEncounterTable(int index) const noexcept;
-    /// Case-insensitive lookup_name match, returning the lowest matching table index.
+    /// Case-insensitive lookup_name match, returning the latest definition.
     [[nodiscard]] const FissionWorldmapEncounterTable* findEncounterTableByName(
         std::string_view lookupName) const noexcept;
     [[nodiscard]] const std::vector<FissionWorldmapEncounterTable>& encounterTables() const noexcept;
@@ -132,7 +139,7 @@ public:
     [[nodiscard]] const FissionWorldmapNamedEncounter* findNamedEncounter(int index) const noexcept;
     /// Lookup through FISSION's alternate name-only lazy-load slot.
     [[nodiscard]] const FissionWorldmapNamedEncounter* findNamedEncounterByLazyLookupIndex(int index) const noexcept;
-    /// Case-insensitive name match, returning the lowest matching eager-load slot.
+    /// Case-insensitive name match, returning the latest definition.
     [[nodiscard]] const FissionWorldmapNamedEncounter* findNamedEncounterByName(
         std::string_view name) const noexcept;
     [[nodiscard]] const std::vector<FissionWorldmapNamedEncounter>& namedEncounters() const noexcept;

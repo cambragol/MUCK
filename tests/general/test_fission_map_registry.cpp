@@ -200,9 +200,12 @@ TEST_CASE("FISSION mod maps hash slots and reserve message offsets after vanilla
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION map slot collisions keep the first case-insensitively sorted mod file", "[fission][map][registry][collision]")
+TEST_CASE("FISSION map slot collisions keep the first mounted mod file", "[fission][map][registry][collision]")
 {
     const fs::path root = testRoot("fission_maps_collision");
+    const fs::path baseRoot = root / "base";
+    const fs::path alphaRoot = root / "alpha";
+    const fs::path zetaRoot = root / "zeta";
     std::error_code ec;
     fs::remove_all(root, ec);
 
@@ -231,15 +234,17 @@ TEST_CASE("FISSION map slot collisions keep the first case-insensitively sorted 
     }
     REQUIRE_FALSE(zetaFirstMapName.empty());
 
-    writeFile(root / "data/maps.txt", "[Map 000]\nlookup_name=Vanilla\nmap_name=VANILLA\n");
-    writeFile(root / "data/maps_zeta.txt",
+    writeFile(baseRoot / "data/maps.txt", "[Map 000]\nlookup_name=Vanilla\nmap_name=VANILLA\n");
+    writeFile(zetaRoot / "data/maps_zeta.txt",
         "[Map 0]\nlookup_name=" + zetaFirstMapName + "\nmap_name=ZETAFIRST\n"
         "[Map 1]\nlookup_name=" + collidingLookupName + "\nmap_name=ZETA\n");
-    writeFile(root / "data/maps_alpha.txt",
+    writeFile(alphaRoot / "data/maps_alpha.txt",
         "[Map 0]\nlookup_name=" + firstLookupName + "\nmap_name=ALPHA\n");
 
     DataFileSystem files;
-    files.addDataPath(root);
+    files.addDataPath(baseRoot);
+    files.addDataPath(alphaRoot);
+    files.addDataPath(zetaRoot);
 
     FissionMapRegistry registry;
     const auto report = registry.rebuild(files);
@@ -255,8 +260,65 @@ TEST_CASE("FISSION map slot collisions keep the first case-insensitively sorted 
     REQUIRE(winner != nullptr);
     CHECK(winner->lookupName == firstLookupName);
     CHECK(winner->mapFileName == "alpha");
-    CHECK(winner->nameMessageOffset == 3); // FISSION sets this before detecting the later collision.
+    CHECK(winner->nameMessageOffset == 3); // The later collision still writes its message offset.
     CHECK(registry.findByLookupName(collidingLookupName) == nullptr);
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION map name resolution and vanilla overrides follow mounted mod order", "[fission][map][registry][load-order]")
+{
+    const fs::path root = testRoot("fission_maps_load_order");
+    const fs::path baseRoot = root / "base";
+    const fs::path alphaRoot = root / "alpha";
+    const fs::path zetaRoot = root / "zeta";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(baseRoot / "data/maps.txt",
+        "[Map 000]\nlookup_name=VanillaMap\nmap_name=VANILLA\n");
+    writeFile(alphaRoot / "data/maps_alpha.txt",
+        "[Map 0]\nlookup_name=SharedMap\nmap_name=ALPHA_SHARED\n"
+        "[Map 1]\nlookup_name=VanillaMap\nmap_name=ALPHA_VANILLA\n");
+    writeFile(zetaRoot / "data/maps_zeta.txt",
+        "[Map 0]\nlookup_name=SharedMap\nmap_name=ZETA_SHARED\n"
+        "[Map 1]\nlookup_name=VanillaMap\nmap_name=ZETA_VANILLA\n");
+
+    DataFileSystem files;
+    FissionMapRegistry registry;
+    files.addDataPath(baseRoot);
+    files.addDataPath(alphaRoot);
+    files.addDataPath(zetaRoot);
+
+    auto report = registry.rebuild(files);
+    CHECK(report.modListFilesScanned == 2);
+    const auto* shared = registry.findByLookupName("SharedMap");
+    REQUIRE(shared != nullptr);
+    CHECK(shared->mapFileName == "zeta_shared");
+    CHECK(shared->sourcePath == fs::path("data/maps_zeta.txt"));
+    const auto* vanilla = registry.findByLookupName("VanillaMap");
+    REQUIRE(vanilla != nullptr);
+    CHECK(vanilla->vanilla);
+    CHECK(vanilla->index == 0);
+    CHECK(vanilla->mapFileName == "zeta_vanilla");
+    CHECK(vanilla->overrideModName == "zeta");
+
+    files.clear();
+    files.addDataPath(baseRoot);
+    files.addDataPath(zetaRoot);
+    files.addDataPath(alphaRoot);
+    report = registry.rebuild(files);
+    CHECK(report.modListFilesScanned == 2);
+    shared = registry.findByLookupName("SharedMap");
+    REQUIRE(shared != nullptr);
+    CHECK(shared->mapFileName == "alpha_shared");
+    CHECK(shared->sourcePath == fs::path("data/maps_alpha.txt"));
+    vanilla = registry.findByLookupName("VanillaMap");
+    REQUIRE(vanilla != nullptr);
+    CHECK(vanilla->vanilla);
+    CHECK(vanilla->index == 0);
+    CHECK(vanilla->mapFileName == "alpha_vanilla");
+    CHECK(vanilla->overrideModName == "alpha");
 
     fs::remove_all(root, ec);
 }

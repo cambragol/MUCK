@@ -1,6 +1,7 @@
 #include "FissionMapRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionRegistryUtils.h"
 #include "reader/TextParsing.h"
 #include "resource/DataFileSystem.h"
 
@@ -40,6 +41,19 @@ bool startsWith(std::string_view value, std::string_view prefix) noexcept
     return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
 }
 
+bool equalsCaseInsensitive(std::string_view left, std::string_view right) noexcept
+{
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (asciiLower(left[i]) != asciiLower(right[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool startsWithCaseInsensitive(std::string_view value, std::string_view prefix) noexcept
 {
     if (value.size() < prefix.size()) {
@@ -59,16 +73,6 @@ bool endsWithCaseInsensitive(std::string_view value, std::string_view suffix) no
         return false;
     }
     return startsWithCaseInsensitive(value.substr(value.size() - suffix.size()), suffix);
-}
-
-std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
-{
-    std::string value = path.generic_string();
-    std::replace(value.begin(), value.end(), '\\', '/');
-    while (!value.empty() && value.front() == '/') {
-        value.erase(value.begin());
-    }
-    return std::filesystem::path(value).lexically_normal();
 }
 
 std::map<std::string, MapFields> parseMapConfig(const std::string& content)
@@ -157,44 +161,6 @@ const MapFields* findModMapSection(
     }
 
     return nullptr;
-}
-
-std::vector<std::filesystem::path> sortedModMapPaths(const resource::DataFileSystem& files)
-{
-    std::vector<std::filesystem::path> candidates;
-    for (const auto& listed : files.list("*")) {
-        const auto path = relativeVfsPath(listed);
-        if (lowerAscii(path.parent_path().generic_string()) != "data") {
-            continue;
-        }
-
-        const std::string filename = path.filename().string();
-        if (!startsWithCaseInsensitive(filename, "maps_")
-            || !endsWithCaseInsensitive(filename, ".txt")) {
-            continue;
-        }
-        candidates.push_back(path);
-    }
-
-    // fileNameListInit sorts with compat_stricmp and removes case-insensitive
-    // duplicate filenames. The VFS read below resolves the winning mounted copy.
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-    return unique;
 }
 
 std::string modNameFromPath(const std::filesystem::path& path)
@@ -374,7 +340,8 @@ FissionMapRegistryReport FissionMapRegistry::rebuild(const resource::DataFileSys
         }
     }
 
-    const auto modPaths = sortedModMapPaths(files);
+    const auto modPaths = listDataFilesInMountOrder(files, "maps_");
+    std::size_t definitionOrder = 0;
     report.modListFilesScanned = modPaths.size();
 
     for (const auto& path : modPaths) {
@@ -405,6 +372,7 @@ FissionMapRegistryReport FissionMapRegistry::rebuild(const resource::DataFileSys
             }
             const std::string& lookupName = *lookupNameValue;
             ++report.modEntriesScanned;
+            const std::size_t currentDefinitionOrder = ++definitionOrder;
 
             // Mod files override base maps by exact lookup_name, before hashing
             // a new slot. These overrides consume a local entry position too.
@@ -416,6 +384,7 @@ FissionMapRegistryReport FissionMapRegistry::rebuild(const resource::DataFileSys
                 }
 
                 applyOverride(base->second, *fields);
+                base->second.definitionOrder = currentDefinitionOrder;
                 base->second.overridePath = path;
                 base->second.overrideModName = modName;
                 overrodeBase = true;
@@ -445,6 +414,7 @@ FissionMapRegistryReport FissionMapRegistry::rebuild(const resource::DataFileSys
                     FissionMapEntry entry = makeMapEntry(
                         slotIndex, lookupName, *fields, false, path, sectionIndex);
                     entry.modName = modName;
+                    entry.definitionOrder = currentDefinitionOrder;
                     entry.localIndexInMod = localIndex;
                     entry.nameMessageOffset = localIndex * 3;
                     slots.emplace(slotIndex, std::move(entry));
@@ -455,6 +425,7 @@ FissionMapRegistryReport FissionMapRegistry::rebuild(const resource::DataFileSys
                     // apply the newly supplied fields, as the engine does when it
                     // initializes that MapInfo again.
                     applyModMapInitialization(existing->second, *fields);
+                    existing->second.definitionOrder = currentDefinitionOrder;
                     existing->second.localIndexInMod = localIndex;
                     existing->second.nameMessageOffset = localIndex * 3;
                 }
@@ -491,12 +462,27 @@ const FissionMapEntry* FissionMapRegistry::findByIndex(int index) const noexcept
 
 const FissionMapEntry* FissionMapRegistry::findByLookupName(std::string_view lookupName) const noexcept
 {
+    const FissionMapEntry* best = nullptr;
     for (const auto& entry : _entries) {
-        if (entry.lookupName == lookupName) {
-            return &entry;
+        if (entry.lookupName == lookupName
+            && (best == nullptr || entry.definitionOrder > best->definitionOrder)) {
+            best = &entry;
         }
     }
-    return nullptr;
+    return best;
+}
+
+const FissionMapEntry* FissionMapRegistry::findByLookupNameCaseInsensitive(
+    std::string_view lookupName) const noexcept
+{
+    const FissionMapEntry* best = nullptr;
+    for (const auto& entry : _entries) {
+        if (equalsCaseInsensitive(entry.lookupName, lookupName)
+            && (best == nullptr || entry.definitionOrder > best->definitionOrder)) {
+            best = &entry;
+        }
+    }
+    return best;
 }
 
 const FissionMapEntry* FissionMapRegistry::findByMapName(std::string_view mapFileName) const
@@ -506,12 +492,14 @@ const FissionMapEntry* FissionMapRegistry::findByMapName(std::string_view mapFil
     if (extension != std::string::npos) {
         target.resize(extension);
     }
+    const FissionMapEntry* best = nullptr;
     for (const auto& entry : _entries) {
-        if (entry.mapFileName == target) {
-            return &entry;
+        if (entry.mapFileName == target
+            && (best == nullptr || entry.definitionOrder > best->definitionOrder)) {
+            best = &entry;
         }
     }
-    return nullptr;
+    return best;
 }
 
 const std::vector<FissionMapEntry>& FissionMapRegistry::entries() const noexcept
