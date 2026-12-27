@@ -376,3 +376,39 @@ TEST_CASE("FISSION mod maps are loaded even when the base maps.txt is absent", "
 
     fs::remove_all(root, ec);
 }
+
+TEST_CASE("FISSION map registry finds mod lists in an installed loose data root", "[fission][map][registry][data-root]")
+{
+    const fs::path root = testRoot("fission_maps_loose_data_root");
+    const fs::path base = root / "base";
+    const fs::path mod = root / "mod";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(base / "data/maps.txt",
+        "[Map 000]\n"
+        "lookup_name=Vanilla\n"
+        "map_name=VANILLA\n");
+    writeFile(mod / "master.dat", ""); // The installed game's loose data directory is mounted as the VFS root.
+    writeFile(mod / "data/maps_LooseMod.txt",
+        "[Map 0]\n"
+        "lookup_name=LooseModMap\n"
+        "map_name=LOOSEMOD\n");
+
+    DataFileSystem files;
+    files.addDataPath(base);
+    files.addDataPath(mod);
+
+    FissionMapRegistry registry;
+    const auto report = registry.rebuild(files);
+
+    CHECK(report.vanillaMapsLoaded == 1);
+    CHECK(report.modListFilesScanned == 1);
+    CHECK(report.modMapsAdded == 1);
+    const auto* entry = registry.findByLookupName("LooseModMap");
+    REQUIRE(entry != nullptr);
+    CHECK(entry->modName == "LooseMod");
+    CHECK(entry->sourcePath == fs::path("maps_LooseMod.txt"));
+
+    fs::remove_all(root, ec);
+}

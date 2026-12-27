@@ -1,6 +1,7 @@
 #include "FissionGvarRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionRegistryUtils.h"
 #include "resource/DataFileSystem.h"
 
 #include <algorithm>
@@ -9,7 +10,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 namespace geck::fission {
@@ -30,16 +30,6 @@ char asciiLower(char value) noexcept
     return value;
 }
 
-std::string lowerAscii(std::string_view value)
-{
-    std::string result;
-    result.reserve(value.size());
-    for (char c : value) {
-        result.push_back(asciiLower(c));
-    }
-    return result;
-}
-
 bool equalsAsciiCaseInsensitive(std::string_view left, std::string_view right) noexcept
 {
     if (left.size() != right.size()) {
@@ -51,16 +41,6 @@ bool equalsAsciiCaseInsensitive(std::string_view left, std::string_view right) n
         }
     }
     return true;
-}
-
-std::string relativeVfsPath(const std::filesystem::path& path)
-{
-    std::string value = path.generic_string();
-    std::replace(value.begin(), value.end(), '\\', '/');
-    while (!value.empty() && value.front() == '/') {
-        value.erase(value.begin());
-    }
-    return std::filesystem::path(value).lexically_normal().generic_string();
 }
 
 std::string normalizeLineEndings(std::string_view text)
@@ -195,46 +175,7 @@ std::string modNameFromFilename(std::string_view filename)
 
 std::vector<std::filesystem::path> modGvarFiles(const resource::DataFileSystem& files)
 {
-    std::vector<std::filesystem::path> candidates;
-    for (const auto& listed : files.list("*")) {
-        const std::string relative = relativeVfsPath(listed);
-        const std::filesystem::path path(relative);
-        if (path.has_parent_path()) {
-            continue;
-        }
-
-        const std::string filename = path.filename().string();
-        if (filename.size() <= 9
-            || filename.compare(0, 5, "gvar_") != 0
-            || filename.compare(filename.size() - 4, 4, ".txt") != 0) {
-            continue;
-        }
-        candidates.push_back(path);
-    }
-
-    // fileNameListInit sorts case-insensitively and removes duplicate names;
-    // game.cc then sorts the surviving basenames with strcmp before loading.
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.filename().string() < right.filename().string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-
-    std::sort(unique.begin(), unique.end(), [](const auto& left, const auto& right) {
-        return left.filename().string() < right.filename().string();
-    });
-    return unique;
+    return listDataFilesInMountOrder(files, "gvar_", {}, ".txt", false, false);
 }
 
 } // namespace

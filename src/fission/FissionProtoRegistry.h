@@ -64,7 +64,8 @@ class FissionProtoRegistry final {
 public:
     /// Rebuild the registry from the currently mounted data paths.
     /// The scan order mirrors FISSION: item, critter, scenery, wall, tile, misc;
-    /// list filenames are processed case-insensitively within each type.
+    /// list files are processed in mounted-source order, with case-insensitive
+    /// filename order within each source.
     [[nodiscard]] FissionProtoRegistryReport rebuild(const resource::DataFileSystem& files);
 
     [[nodiscard]] const FissionProtoEntry* findByPid(uint32_t pid) const noexcept;

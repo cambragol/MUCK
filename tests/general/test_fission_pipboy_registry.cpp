@@ -156,7 +156,7 @@ TEST_CASE("FISSION mod quests use hashed slots and block-relative message IDs", 
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION mod quest slot collisions keep the first sorted file entry", "[fission][pipboy][registry][collision]")
+TEST_CASE("FISSION mod quest slot collisions keep the first filename-ordered entry within one mount", "[fission][pipboy][registry][collision]")
 {
     const fs::path root = testRoot("fission_pipboy_quest_collision");
     std::error_code ec;
@@ -190,7 +190,6 @@ TEST_CASE("FISSION mod quest slot collisions keep the first sorted file entry", 
     fs::remove_all(root, ec);
 }
 
-
 TEST_CASE("FISSION mod quest entries with location zero may be replaced", "[fission][pipboy][registry][collision]")
 {
     const fs::path root = testRoot("fission_pipboy_quest_zero_location");
@@ -222,7 +221,7 @@ TEST_CASE("FISSION mod quest entries with location zero may be replaced", "[fiss
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION mod holodisks follow sorted file order and require a loaded message file", "[fission][pipboy][registry][holodisks]")
+TEST_CASE("FISSION mod holodisks follow filename order within one mount and require a loaded message file", "[fission][pipboy][registry][holodisks]")
 {
     const fs::path root = testRoot("fission_pipboy_mod_holodisks");
     std::error_code ec;
@@ -347,6 +346,65 @@ TEST_CASE("FISSION Pip-Boy registry reports a missing mandatory vanilla quest fi
     CHECK_FALSE(report.error.empty());
     CHECK(registry.quests().empty());
     CHECK(registry.holodisks().empty());
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION quest collisions and holodisks follow mounted-source order", "[fission][pipboy][registry][mount-order]")
+{
+    const fs::path root = testRoot("fission_pipboy_mount_order");
+    const fs::path base = root / "base";
+    const fs::path lowerPriority = root / "lower";
+    const fs::path higherPriority = root / "higher";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    addBaseQuestFile(base);
+    // Mod6 and Mod150 intentionally collide in the quest-slot hash. Mod150's
+    // filename sorts first, so these fixtures distinguish filename order from mount order.
+    writeFile(lowerPriority / "master.dat", ""); // Mount lower/data as the VFS root.
+    writeFile(lowerPriority / "data/quests_Mod6.txt", "1606, 1, 6, 1, 1\n");
+    writeFile(higherPriority / "data/quests_Mod150.txt", "1150, 1, 150, 1, 1\n");
+    writeFile(lowerPriority / "data/holodisk_Zeta.txt", "30, FieldNotes\n");
+    writeFile(higherPriority / "data/holodisk_Alpha.txt", "10, Intro\n");
+    writeFile(lowerPriority / "data/text/english/game/holodisk_Zeta_FieldNotes.msg",
+        "{0}{}{Field notes}\n{1}{}{Notes text}\n");
+    writeFile(higherPriority / "data/text/english/game/holodisk_Alpha_Intro.msg",
+        "{0}{}{Alpha title}\n{1}{}{Alpha text}\n");
+
+    const int slot = makeQuestSlot("Mod6", 1);
+    REQUIRE(slot == makeQuestSlot("Mod150", 1));
+
+    const auto run = [&](bool reverseMountOrder, const std::string& expectedQuestMod,
+                         const std::string& firstHolodisk, const std::string& secondHolodisk) {
+        DataFileSystem files;
+        files.addDataPath(base);
+        if (reverseMountOrder) {
+            files.addDataPath(higherPriority);
+            files.addDataPath(lowerPriority);
+        } else {
+            files.addDataPath(lowerPriority);
+            files.addDataPath(higherPriority);
+        }
+
+        FissionMessageRegistry messages;
+        const auto messageReport = messages.rebuild(files);
+        CHECK(messageReport.messagesLoaded == 4);
+
+        FissionPipboyRegistry registry;
+        const auto report = registry.rebuild(files, messages);
+        REQUIRE(report.collisions.size() == 1);
+        const auto quest = registry.findQuest(slot);
+        REQUIRE(quest.has_value());
+        CHECK(quest->modName == expectedQuestMod);
+        const auto holodisks = registry.holodisks();
+        REQUIRE(holodisks.size() == 2);
+        CHECK(holodisks[0].modName == firstHolodisk);
+        CHECK(holodisks[1].modName == secondHolodisk);
+    };
+
+    run(false, "Mod6", "Zeta", "Alpha");
+    run(true, "Mod150", "Alpha", "Zeta");
 
     fs::remove_all(root, ec);
 }

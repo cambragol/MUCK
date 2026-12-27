@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -17,10 +18,24 @@ namespace geck::fission {
     const resource::DataFileSystem& files,
     const std::vector<std::filesystem::path>& paths);
 
-/// Return data/<prefix>*.txt files in mounted-source order, with case-insensitive
-/// path ordering inside each source. Duplicate virtual paths are emitted once.
+/// Return files below the logical FISSION data tree in mounted-source order.
+/// A loose data-directory mount exposes paths at the VFS root; mod directories
+/// and DAT archives commonly expose the same paths below data/. Both layouts
+/// are normalized, and higher-priority copies of the same logical path shadow
+/// lower-priority copies. Files within one source are ordered case-insensitively.
 [[nodiscard]] std::vector<std::filesystem::path> listDataFilesInMountOrder(
     const resource::DataFileSystem& files,
-    std::string_view filenamePrefix);
+    std::string_view filenamePrefix,
+    std::string_view relativeDirectory = {},
+    std::string_view extension = ".txt",
+    bool caseInsensitivePrefix = true,
+    bool caseInsensitiveExtension = true);
+
+/// Find one exact logical path below the FISSION data tree, regardless of
+/// whether its mounted source exposes that path at the VFS root or under data/.
+/// When multiple sources provide it, return the highest-priority source.
+[[nodiscard]] std::optional<std::filesystem::path> findDataFileInMountOrder(
+    const resource::DataFileSystem& files,
+    const std::filesystem::path& dataRelativePath);
 
 } // namespace geck::fission

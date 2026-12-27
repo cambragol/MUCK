@@ -2,6 +2,7 @@
 
 #include "FissionIds.h"
 #include "FissionMessageRegistry.h"
+#include "FissionRegistryUtils.h"
 #include "resource/DataFileSystem.h"
 
 #include <algorithm>
@@ -14,7 +15,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 
 namespace geck::fission {
@@ -24,25 +24,6 @@ constexpr int kBaseQuestCount = MOD_QUEST_START;
 constexpr int kModQuestStart = MOD_QUEST_START;
 constexpr int kModQuestMax = MOD_QUEST_MAX;
 constexpr std::size_t kMetadataLineSize = 255;
-
-char asciiLower(char c)
-{
-    const unsigned char value = static_cast<unsigned char>(c);
-    if (value >= 'A' && value <= 'Z') {
-        return static_cast<char>(value + ('a' - 'A'));
-    }
-    return c;
-}
-
-std::string lowerAscii(std::string_view value)
-{
-    std::string result;
-    result.reserve(value.size());
-    for (char c : value) {
-        result.push_back(asciiLower(c));
-    }
-    return result;
-}
 
 bool startsWith(std::string_view value, std::string_view prefix)
 {
@@ -54,52 +35,11 @@ bool endsWith(std::string_view value, std::string_view suffix)
     return value.size() >= suffix.size() && value.substr(value.size() - suffix.size()) == suffix;
 }
 
-std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
-{
-    std::string value = path.generic_string();
-    std::replace(value.begin(), value.end(), '\\', '/');
-    while (!value.empty() && value.front() == '/') {
-        value.erase(value.begin());
-    }
-    return std::filesystem::path(value).lexically_normal();
-}
-
-std::vector<std::filesystem::path> sortedMetadataFiles(
+std::vector<std::filesystem::path> metadataFilesInMountOrder(
     const resource::DataFileSystem& files,
     std::string_view prefix)
 {
-    std::vector<std::filesystem::path> candidates;
-    for (const auto& listed : files.list("*")) {
-        const auto path = relativeVfsPath(listed);
-        if (path.parent_path().generic_string() != "data") {
-            continue;
-        }
-        const std::string filename = path.filename().string();
-        if (!startsWith(filename, prefix) || !endsWith(filename, ".txt")) {
-            continue;
-        }
-        candidates.push_back(path);
-    }
-
-    // FISSION's fileNameListInit sorts filenames case-insensitively and removes
-    // case-insensitive duplicates before each loader processes the files.
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-
-    std::vector<std::filesystem::path> result;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            result.push_back(path);
-        }
-    }
-    return result;
+    return listDataFilesInMountOrder(files, prefix, {}, ".txt", false, false);
 }
 
 std::string modNameFromPath(
@@ -234,15 +174,13 @@ std::optional<std::filesystem::path> findModMessagePath(
     std::string_view filename)
 {
     const std::string languageName = language.empty() ? "english" : std::string(language);
-    const auto localized = std::filesystem::path("text") / languageName / "game" / filename;
-    if (files.exists(localized)) {
+    const auto localized = findDataFileInMountOrder(
+        files, std::filesystem::path("text") / languageName / "game" / filename);
+    if (localized) {
         return localized;
     }
     if (languageName != "english") {
-        const auto english = std::filesystem::path("text/english/game") / filename;
-        if (files.exists(english)) {
-            return english;
-        }
+        return findDataFileInMountOrder(files, std::filesystem::path("text/english/game") / filename);
     }
     return std::nullopt;
 }
@@ -303,7 +241,7 @@ void loadModQuests(
     std::map<int, FissionQuestEntry>& quests,
     FissionPipboyRegistryReport& report)
 {
-    for (const auto& path : sortedMetadataFiles(files, "quests_")) {
+    for (const auto& path : metadataFilesInMountOrder(files, "quests_")) {
         const std::string modName = modNameFromPath(path, "quests_");
         if (modName.empty()) {
             continue;
@@ -429,7 +367,7 @@ void loadModHolodisks(
     std::vector<FissionHolodiskEntry>& holodisks,
     FissionPipboyRegistryReport& report)
 {
-    for (const auto& path : sortedMetadataFiles(files, "holodisk_")) {
+    for (const auto& path : metadataFilesInMountOrder(files, "holodisk_")) {
         const std::string modName = modNameFromPath(path, "holodisk_");
         if (modName.empty()) {
             continue;

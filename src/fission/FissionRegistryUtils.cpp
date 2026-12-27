@@ -3,7 +3,9 @@
 #include "resource/DataFileSystem.h"
 
 #include <algorithm>
+#include <map>
 #include <string>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 
@@ -34,6 +36,20 @@ std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
         value.erase(value.begin());
     }
     return std::filesystem::path(value).lexically_normal();
+}
+
+std::filesystem::path logicalDataPath(const std::filesystem::path& path)
+{
+    auto component = path.begin();
+    if (component == path.end() || lowerAscii(component->string()) != "data") {
+        return path;
+    }
+
+    std::filesystem::path result;
+    for (++component; component != path.end(); ++component) {
+        result /= *component;
+    }
+    return result;
 }
 
 } // namespace
@@ -101,24 +117,92 @@ std::vector<std::filesystem::path> orderPathsByMountPriority(
 
 std::vector<std::filesystem::path> listDataFilesInMountOrder(
     const resource::DataFileSystem& files,
-    std::string_view filenamePrefix)
+    std::string_view filenamePrefix,
+    std::string_view relativeDirectory,
+    std::string_view extension,
+    bool caseInsensitivePrefix,
+    bool caseInsensitiveExtension)
 {
     const std::string prefix = lowerAscii(filenamePrefix);
+    const std::string directory = lowerAscii(relativeDirectory);
+    const std::string suffix = lowerAscii(extension);
     std::vector<std::filesystem::path> candidates;
 
     for (const auto& listed : files.list("*")) {
         const auto path = relativeVfsPath(listed);
-        if (lowerAscii(path.parent_path().generic_string()) != "data") {
+        const auto source = files.sourceInfo(path);
+        if (!source) {
             continue;
         }
 
-        const std::string filename = lowerAscii(path.filename().string());
-        if (filename.starts_with(prefix) && filename.ends_with(".txt")) {
+        // Sources may expose a mixture of root-relative files (for example,
+        // text/...) and files under a data/ prefix (for example, quests_...).
+        // Normalize each path independently; the presence of a sibling data/
+        // directory does not mean every file in that mount is data-prefixed.
+        const std::filesystem::path logicalPath = logicalDataPath(path);
+        const std::string dataParent = lowerAscii(logicalPath.parent_path().generic_string());
+        if (dataParent != directory) {
+            continue;
+        }
+
+        const std::string filename = logicalPath.filename().string();
+        const bool prefixMatches = caseInsensitivePrefix
+            ? lowerAscii(filename).starts_with(prefix)
+            : filename.starts_with(filenamePrefix);
+        const bool extensionMatches = caseInsensitiveExtension
+            ? lowerAscii(filename).ends_with(suffix)
+            : filename.ends_with(extension);
+        if (!prefixMatches || !extensionMatches) {
+            continue;
+        }
+        candidates.push_back(path);
+    }
+
+    // Normalize both root-relative and data/-prefixed paths independently so
+    // duplicate logical files shadow lower-priority copies across mount layouts.
+    const auto ordered = orderPathsByMountPriority(files, candidates);
+    std::map<std::string, std::filesystem::path> preferredByPath;
+    for (const auto& path : ordered) {
+        const auto logicalPath = logicalDataPath(path);
+        preferredByPath[lowerAscii(logicalPath.generic_string())] = path;
+    }
+
+    std::vector<std::filesystem::path> preferred;
+    preferred.reserve(preferredByPath.size());
+    for (auto& [logicalPath, path] : preferredByPath) {
+        (void)logicalPath;
+        preferred.push_back(std::move(path));
+    }
+
+    return orderPathsByMountPriority(files, preferred);
+}
+
+std::optional<std::filesystem::path> findDataFileInMountOrder(
+    const resource::DataFileSystem& files,
+    const std::filesystem::path& dataRelativePath)
+{
+    const std::string requested = lowerAscii(relativeVfsPath(dataRelativePath).generic_string());
+    std::vector<std::filesystem::path> candidates;
+
+    for (const auto& listed : files.list("*")) {
+        const auto path = relativeVfsPath(listed);
+        const auto source = files.sourceInfo(path);
+        if (!source) {
+            continue;
+        }
+
+        // A mount can contain both data/foo and text/foo. Only strip a leading
+        // data/ component when it is actually present on this particular path.
+        const auto logicalPath = logicalDataPath(path);
+        if (lowerAscii(logicalPath.generic_string()) == requested) {
             candidates.push_back(path);
         }
     }
 
-    return orderPathsByMountPriority(files, candidates);
+    const auto ordered = orderPathsByMountPriority(files, candidates);
+    if (ordered.empty()) {
+        return std::nullopt;
+    }
+    return ordered.back();
 }
-
 } // namespace geck::fission

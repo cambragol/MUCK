@@ -210,3 +210,58 @@ TEST_CASE("FISSION GVAR registry reports a missing vanilla file", "[fission][gva
 
     fs::remove_all(root, ec);
 }
+
+TEST_CASE("FISSION GVAR hash collisions follow mounted-source order", "[fission][gvar][mount-order]")
+{
+    const fs::path root = testRoot("fission_gvars_mount_order");
+    const fs::path base = root / "base";
+    const fs::path lowerPriority = root / "lower";
+    const fs::path higherPriority = root / "higher";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    writeFile(base / "master.dat", ""); // Marks base as an installed game with a loose data directory.
+    writeFile(base / "data/vault13.gam", "GAME_GLOBAL_VARS:\nBASE=1;\n");
+    // These different identities intentionally hash to the same GVAR index.
+    // Alphabetically, Mod100 sorts before Mod89; mount priority must win instead.
+    writeFile(lowerPriority / "gvar_Mod89.txt", "SHARED_NAME=89;\n");
+    writeFile(higherPriority / "data/gvar_Mod100.txt", "SHARED_NAME=100;\n");
+    const int sharedIndex = static_cast<int>(makeGvarIndex("Mod89", "SHARED_NAME"));
+    REQUIRE(sharedIndex == static_cast<int>(makeGvarIndex("Mod100", "SHARED_NAME")));
+
+    {
+        DataFileSystem files;
+        files.addDataPath(base);
+        files.addDataPath(lowerPriority);
+        files.addDataPath(higherPriority);
+
+        FissionGvarRegistry registry;
+        const auto report = registry.rebuild(files);
+        REQUIRE(report.collisions.size() == 1);
+        CHECK(report.collisions.front().existingModName == "Mod89");
+        CHECK(report.collisions.front().rejectedModName == "Mod100");
+        const auto* winner = registry.findByIndex(sharedIndex);
+        REQUIRE(winner != nullptr);
+        CHECK(winner->modName == "Mod89");
+        CHECK(winner->defaultValue == 89);
+    }
+
+    {
+        DataFileSystem files;
+        files.addDataPath(base);
+        files.addDataPath(higherPriority);
+        files.addDataPath(lowerPriority);
+
+        FissionGvarRegistry registry;
+        const auto report = registry.rebuild(files);
+        REQUIRE(report.collisions.size() == 1);
+        CHECK(report.collisions.front().existingModName == "Mod100");
+        CHECK(report.collisions.front().rejectedModName == "Mod89");
+        const auto* winner = registry.findByIndex(sharedIndex);
+        REQUIRE(winner != nullptr);
+        CHECK(winner->modName == "Mod100");
+        CHECK(winner->defaultValue == 100);
+    }
+
+    fs::remove_all(root, ec);
+}

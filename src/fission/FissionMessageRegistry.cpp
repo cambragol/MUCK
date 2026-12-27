@@ -198,19 +198,7 @@ std::vector<std::filesystem::path> sortedMessageFiles(
     std::string_view directory,
     std::string_view prefix)
 {
-    std::vector<std::filesystem::path> candidates;
-    for (const auto& listed : files.list("*")) {
-        const std::filesystem::path path(normalizePath(listed.generic_string()));
-        if (path.parent_path().generic_string() != directory) {
-            continue;
-        }
-        const std::string filename = path.filename().string();
-        if (!startsWith(filename, prefix) || !endsWith(filename, ".msg")) {
-            continue;
-        }
-        candidates.push_back(path);
-    }
-    return orderPathsByMountPriority(files, candidates);
+    return listDataFilesInMountOrder(files, prefix, directory, ".msg", false, false);
 }
 
 std::string modNameFromFilename(
@@ -249,19 +237,7 @@ std::vector<std::filesystem::path> sortedTextFiles(
     const resource::DataFileSystem& files,
     std::string_view prefix)
 {
-    std::vector<std::filesystem::path> candidates;
-    for (const auto& listed : files.list("*")) {
-        const std::filesystem::path path(normalizePath(listed.generic_string()));
-        if (path.parent_path().generic_string() != "data") {
-            continue;
-        }
-        const std::string filename = path.filename().string();
-        if (!startsWith(filename, prefix) || !endsWith(filename, ".txt")) {
-            continue;
-        }
-        candidates.push_back(path);
-    }
-    return orderPathsByMountPriority(files, candidates);
+    return listDataFilesInMountOrder(files, prefix, {}, ".txt", false, false);
 }
 
 std::string languageDirectory(std::string_view language)
@@ -439,13 +415,14 @@ FissionMessageRegistryReport FissionMessageRegistry::rebuild(
         if (modName.empty()) {
             continue;
         }
-        std::filesystem::path path = std::filesystem::path(messageDirectory)
-            / ("quests_" + modName + ".msg");
-        if (!files.exists(path) && language != "english") {
-            path = std::filesystem::path("text/english/game") / ("quests_" + modName + ".msg");
+        auto path = findDataFileInMountOrder(
+            files, std::filesystem::path(messageDirectory) / ("quests_" + modName + ".msg"));
+        if (!path && language != "english") {
+            path = findDataFileInMountOrder(
+                files, std::filesystem::path("text/english/game") / ("quests_" + modName + ".msg"));
         }
-        if (files.exists(path)) {
-            loadFile(path, FissionMessageList::QUESTS, MessageBlockType::QUESTS, modName, "quests");
+        if (path) {
+            loadFile(*path, FissionMessageList::QUESTS, MessageBlockType::QUESTS, modName, "quests");
         } else {
             ++report.missingMessageFiles;
         }
@@ -486,14 +463,15 @@ FissionMessageRegistryReport FissionMessageRegistry::rebuild(
             if (blockKey.empty() || blockKey.size() >= 64) {
                 continue;
             }
-            std::filesystem::path path = std::filesystem::path(messageDirectory)
-                / ("holodisk_" + modName + "_" + blockKey + ".msg");
-            if (!files.exists(path) && language != "english") {
-                path = std::filesystem::path("text/english/game")
-                    / ("holodisk_" + modName + "_" + blockKey + ".msg");
+            const std::string messageFilename = "holodisk_" + modName + "_" + blockKey + ".msg";
+            auto path = findDataFileInMountOrder(
+                files, std::filesystem::path(messageDirectory) / messageFilename);
+            if (!path && language != "english") {
+                path = findDataFileInMountOrder(
+                    files, std::filesystem::path("text/english/game") / messageFilename);
             }
-            if (files.exists(path)) {
-                loadFile(path, FissionMessageList::PIPBOY, MessageBlockType::PIPBOY, modName, blockKey);
+            if (path) {
+                loadFile(*path, FissionMessageList::PIPBOY, MessageBlockType::PIPBOY, modName, blockKey);
             } else {
                 ++report.missingMessageFiles;
             }

@@ -252,10 +252,13 @@ TEST_CASE("FISSION message ID collisions follow mounted-source order across dist
     REQUIRE(makeMessageBlockBaseId(MessageBlockType::MAP, "mod000150", "maps")
         == makeMessageBlockBaseId(MessageBlockType::MAP, "mod000181", "maps"));
 
-    // The higher-priority filename sorts first alphabetically. Mounted-source
-    // order must still make it the final definition for the colliding message ID.
-    writeFile(lower / "text/english/game/map_mod000181.msg", "{0}{}{Lower-priority message}\n");
-    writeFile(higher / "text/english/game/map_mod000150.msg", "{0}{}{Higher-priority message}\n");
+    // The lower mount is an installed game's loose data root, so its files are
+    // exposed without a data/ prefix. The higher mount keeps data/ in its VFS
+    // paths. The higher-priority filename also sorts first alphabetically.
+    // Mounted-source order must still make it the final definition.
+    writeFile(lower / "master.dat", "");
+    writeFile(lower / "data/text/english/game/map_mod000181.msg", "{0}{}{Lower-priority message}\n");
+    writeFile(higher / "data/text/english/game/map_mod000150.msg", "{0}{}{Higher-priority message}\n");
 
     DataFileSystem files;
     files.addDataPath(lower);
@@ -286,7 +289,7 @@ TEST_CASE("FISSION message ID collisions follow mounted-source order across dist
     REQUIRE(reversedMessage.has_value());
     CHECK(reversedMessage->modName == "mod000181");
     CHECK(reversedMessage->text == "Lower-priority message");
-    CHECK(reversedMessage->sourceMount == lower);
+    CHECK(reversedMessage->sourceMount == lower / "data");
 
     fs::remove_all(lower, ec);
     fs::remove_all(higher, ec);
@@ -303,11 +306,14 @@ TEST_CASE("FISSION quest message metadata follows mounted-source order", "[fissi
     REQUIRE(makeMessageBlockBaseId(MessageBlockType::QUESTS, "mod000005", "quests")
         == makeMessageBlockBaseId(MessageBlockType::QUESTS, "mod000634", "quests"));
 
-    // These metadata filenames sort in the opposite order to their mounts.
+    // The lower mount exposes its loose data root without a data/ prefix;
+    // the higher mount retains data/ in its VFS paths. Filenames sort in the
+    // opposite order to their mounts.
+    writeFile(lower / "master.dat", "");
     writeFile(lower / "data/quests_mod000634.txt", "100, 0, 900, 1, 2\n");
-    writeFile(lower / "text/english/game/quests_mod000634.msg", "{0}{}{Lower-priority quest}\n");
+    writeFile(lower / "data/text/english/game/quests_mod000634.msg", "{0}{}{Lower-priority quest}\n");
     writeFile(higher / "data/quests_mod000005.txt", "101, 0, 901, 1, 2\n");
-    writeFile(higher / "text/english/game/quests_mod000005.msg", "{0}{}{Higher-priority quest}\n");
+    writeFile(higher / "data/text/english/game/quests_mod000005.msg", "{0}{}{Higher-priority quest}\n");
 
     DataFileSystem files;
     files.addDataPath(lower);

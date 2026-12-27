@@ -78,8 +78,9 @@ struct FissionPipboyRegistryReport {
  *
  * Quests use fixed vanilla slots (0-199) and hashed mod slots (200-999).
  * Holodisks are an ordered list: vanilla entries first, followed by mod-file
- * entries in case-insensitive filename order. Their message blocks are loaded
- * by FissionMessageRegistry and are not parsed or allocated here.
+ * entries in mounted-source order, with case-insensitive filename order within
+ * each source. Their message blocks are loaded by FissionMessageRegistry and
+ * are not parsed or allocated here.
  */
 class FissionPipboyRegistry final {
 public:

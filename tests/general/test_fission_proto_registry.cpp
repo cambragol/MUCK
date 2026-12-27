@@ -192,7 +192,7 @@ TEST_CASE("FISSION proto registry reports PID collisions and preserves FISSION m
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION proto registry processes mod lists in case-insensitive filename order", "[fission][proto][registry]")
+TEST_CASE("FISSION proto registry orders list filenames case-insensitively within one mount", "[fission][proto][registry]")
 {
     const fs::path root = testRoot("fission_proto_registry_order");
     std::error_code ec;
@@ -245,6 +245,65 @@ TEST_CASE("FISSION proto registry rebuild replaces its previous index", "[fissio
     CHECK(registry.entries().empty());
     CHECK(registry.findByPid(makeProtoPid(
         "testmod", "old_item", Pro::OBJECT_TYPE::ITEM)) == nullptr);
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION prototype PID collisions follow mounted-source order", "[fission][proto][registry][mount-order]")
+{
+    const fs::path root = testRoot("fission_proto_registry_mount_order");
+    const fs::path lowerPriority = root / "lower";
+    const fs::path higherPriority = root / "higher";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    constexpr const char* lowerMod = "M7346x6ha";
+    constexpr const char* lowerProto = "Pq6mxmztw";
+    constexpr const char* higherMod = "M1ab037ib";
+    constexpr const char* higherProto = "Pe25v7zno";
+    const uint32_t sharedPid = makeProtoPid(lowerMod, lowerProto, Pro::OBJECT_TYPE::ITEM);
+    REQUIRE(sharedPid == makeProtoPid(higherMod, higherProto, Pro::OBJECT_TYPE::ITEM));
+
+    // The higher-priority mod filename sorts first alphabetically. It must not
+    // displace the first mounted definition when the two distinct identities collide.
+    writeFile(lowerPriority / "data/proto/items/items_M7346x6ha.lst", "Pq6mxmztw.pro\n");
+    writeFile(lowerPriority / "data/proto/items/Pq6mxmztw.pro", "fixture");
+    writeFile(higherPriority / "proto/items/items_M1ab037ib.lst", "Pe25v7zno.pro\n");
+    writeFile(higherPriority / "proto/items/Pe25v7zno.pro", "fixture");
+
+    {
+        DataFileSystem files;
+        files.addDataPath(lowerPriority);
+        files.addDataPath(higherPriority);
+
+        FissionProtoRegistry registry;
+        const auto report = registry.rebuild(files);
+        CHECK(report.entriesLoaded == 1);
+        REQUIRE(report.collisions.size() == 1);
+        CHECK(report.collisions.front().existingModName == lowerMod);
+        CHECK(report.collisions.front().rejectedModName == higherMod);
+        const auto* winner = registry.findByPid(sharedPid);
+        REQUIRE(winner != nullptr);
+        CHECK(winner->modName == lowerMod);
+        CHECK(winner->protoName == lowerProto);
+    }
+
+    {
+        DataFileSystem files;
+        files.addDataPath(higherPriority);
+        files.addDataPath(lowerPriority);
+
+        FissionProtoRegistry registry;
+        const auto report = registry.rebuild(files);
+        CHECK(report.entriesLoaded == 1);
+        REQUIRE(report.collisions.size() == 1);
+        CHECK(report.collisions.front().existingModName == higherMod);
+        CHECK(report.collisions.front().rejectedModName == lowerMod);
+        const auto* winner = registry.findByPid(sharedPid);
+        REQUIRE(winner != nullptr);
+        CHECK(winner->modName == higherMod);
+        CHECK(winner->protoName == higherProto);
+    }
 
     fs::remove_all(root, ec);
 }

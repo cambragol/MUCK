@@ -49,7 +49,7 @@ struct FissionGvarRegistryReport {
  *
  * Vanilla entries retain their positional indices from vault13.gam's
  * GAME_GLOBAL_VARS section. Mod entries use makeGvarIndex(modName, symbol),
- * with filename-sorted processing and first-definition-wins collision handling.
+ * with mounted-source processing and first-definition-wins collision handling.
  * The registry records defaults and identities only; it does not emulate the
  * game's mutable global-variable array or save-game state.
  */

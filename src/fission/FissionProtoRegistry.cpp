@@ -1,9 +1,9 @@
 #include "FissionProtoRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionRegistryUtils.h"
 #include "resource/DataFileSystem.h"
 
-#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <string>
@@ -28,23 +28,10 @@ constexpr ProtoTypeInfo kProtoTypes[] = {
     { Pro::OBJECT_TYPE::MISC, "misc", "misc_" },
 };
 
-char asciiLower(char c)
+char asciiLower(char c) noexcept
 {
     const unsigned char value = static_cast<unsigned char>(c);
-    if (value >= 'A' && value <= 'Z') {
-        return static_cast<char>(value + ('a' - 'A'));
-    }
-    return static_cast<char>(value);
-}
-
-std::string lowerAscii(std::string_view value)
-{
-    std::string result;
-    result.reserve(value.size());
-    for (char c : value) {
-        result.push_back(asciiLower(c));
-    }
-    return result;
+    return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : c;
 }
 
 bool equalsAsciiCaseInsensitive(std::string_view left, std::string_view right)
@@ -58,34 +45,6 @@ bool equalsAsciiCaseInsensitive(std::string_view left, std::string_view right)
         }
     }
     return true;
-}
-
-std::filesystem::path relativeVfsPath(const std::filesystem::path& path)
-{
-    std::string value = path.generic_string();
-    std::replace(value.begin(), value.end(), '\\', '/');
-    while (!value.empty() && value.front() == '/') {
-        value.erase(value.begin());
-    }
-    return std::filesystem::path(value).lexically_normal();
-}
-
-bool isModListForType(const std::filesystem::path& path, const ProtoTypeInfo& type)
-{
-    const std::string expectedParent = std::string("proto/") + type.directory;
-    if (path.parent_path().generic_string() != expectedParent) {
-        return false;
-    }
-
-    const std::string filename = path.filename().string();
-    const std::string prefix = type.listPrefix;
-    if (filename.compare(0, prefix.size(), prefix) != 0) {
-        return false;
-    }
-
-    const std::size_t dot = filename.find_last_of('.');
-    return dot != std::string::npos && equalsAsciiCaseInsensitive(
-        std::string_view(filename).substr(dot), ".lst");
 }
 
 std::string modNameFromListFilename(const std::filesystem::path& listPath, const ProtoTypeInfo& type)
@@ -190,40 +149,12 @@ FissionProtoRegistryReport FissionProtoRegistry::rebuild(const resource::DataFil
     clear();
     FissionProtoRegistryReport report;
 
-    const std::vector<std::filesystem::path> allFiles = files.list("*");
-
     for (const ProtoTypeInfo& type : kProtoTypes) {
-        std::vector<std::filesystem::path> listPaths;
-        for (const std::filesystem::path& path : allFiles) {
-            const std::filesystem::path relativePath = relativeVfsPath(path);
-            if (isModListForType(relativePath, type)) {
-                listPaths.push_back(relativePath);
-            }
-        }
+        const std::string relativeDirectory = std::string("proto/") + type.directory;
+        const auto orderedListPaths = listDataFilesInMountOrder(
+            files, type.listPrefix, relativeDirectory, ".lst", false, true);
 
-        std::sort(listPaths.begin(), listPaths.end(), [](const auto& left, const auto& right) {
-            const std::string leftName = lowerAscii(left.filename().string());
-            const std::string rightName = lowerAscii(right.filename().string());
-            if (leftName != rightName) {
-                return leftName < rightName;
-            }
-            return left.generic_string() < right.generic_string();
-        });
-
-        // FISSION's fileNameListInit sorts case-insensitively and removes
-        // duplicate list filenames exposed by multiple mounted data sources.
-        std::vector<std::filesystem::path> uniqueListPaths;
-        std::string previousFilename;
-        for (const auto& path : listPaths) {
-            const std::string filename = lowerAscii(path.filename().string());
-            if (filename == previousFilename) {
-                continue;
-            }
-            previousFilename = filename;
-            uniqueListPaths.push_back(path);
-        }
-
-        for (const std::filesystem::path& listPath : uniqueListPaths) {
+        for (const std::filesystem::path& listPath : orderedListPaths) {
             ++report.listFilesScanned;
             const std::string modName = modNameFromListFilename(listPath, type);
             if (modName.empty()) {
