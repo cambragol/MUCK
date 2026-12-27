@@ -1,6 +1,7 @@
 #include "FissionMessageRegistry.h"
 
 #include "resource/DataFileSystem.h"
+#include "FissionRegistryUtils.h"
 
 #include <algorithm>
 #include <charconv>
@@ -10,7 +11,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
 #include <utility>
 
 namespace geck::fission {
@@ -44,19 +44,6 @@ std::string normalizePath(std::string value)
         value.erase(value.begin());
     }
     return std::filesystem::path(value).lexically_normal().generic_string();
-}
-
-std::string lowerAscii(std::string_view value)
-{
-    std::string result;
-    result.reserve(value.size());
-    for (unsigned char c : value) {
-        if (c >= 'A' && c <= 'Z') {
-            c += 'a' - 'A';
-        }
-        result.push_back(static_cast<char>(c));
-    }
-    return result;
 }
 
 bool startsWith(std::string_view value, std::string_view prefix)
@@ -211,8 +198,7 @@ std::vector<std::filesystem::path> sortedMessageFiles(
     std::string_view directory,
     std::string_view prefix)
 {
-    std::vector<std::filesystem::path> result;
-    std::unordered_map<std::string, bool> seen;
+    std::vector<std::filesystem::path> candidates;
     for (const auto& listed : files.list("*")) {
         const std::filesystem::path path(normalizePath(listed.generic_string()));
         if (path.parent_path().generic_string() != directory) {
@@ -222,21 +208,9 @@ std::vector<std::filesystem::path> sortedMessageFiles(
         if (!startsWith(filename, prefix) || !endsWith(filename, ".msg")) {
             continue;
         }
-        const std::string key = lowerAscii(path.generic_string());
-        if (seen.emplace(key, true).second) {
-            result.push_back(path);
-        }
+        candidates.push_back(path);
     }
-
-    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
-        const std::string leftName = lowerAscii(left.filename().string());
-        const std::string rightName = lowerAscii(right.filename().string());
-        if (leftName != rightName) {
-            return leftName < rightName;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-    return result;
+    return orderPathsByMountPriority(files, candidates);
 }
 
 std::string modNameFromFilename(
@@ -275,8 +249,7 @@ std::vector<std::filesystem::path> sortedTextFiles(
     const resource::DataFileSystem& files,
     std::string_view prefix)
 {
-    std::vector<std::filesystem::path> result;
-    std::unordered_map<std::string, bool> seen;
+    std::vector<std::filesystem::path> candidates;
     for (const auto& listed : files.list("*")) {
         const std::filesystem::path path(normalizePath(listed.generic_string()));
         if (path.parent_path().generic_string() != "data") {
@@ -286,20 +259,9 @@ std::vector<std::filesystem::path> sortedTextFiles(
         if (!startsWith(filename, prefix) || !endsWith(filename, ".txt")) {
             continue;
         }
-        const std::string key = lowerAscii(path.generic_string());
-        if (seen.emplace(key, true).second) {
-            result.push_back(path);
-        }
+        candidates.push_back(path);
     }
-    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
-        const std::string leftName = lowerAscii(left.filename().string());
-        const std::string rightName = lowerAscii(right.filename().string());
-        if (leftName != rightName) {
-            return leftName < rightName;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-    return result;
+    return orderPathsByMountPriority(files, candidates);
 }
 
 std::string languageDirectory(std::string_view language)
@@ -431,8 +393,8 @@ FissionMessageRegistryReport FissionMessageRegistry::rebuild(
         ++report.messageFilesLoaded;
     };
 
-    // FISSION loads prototype message files in type order, with each type's
-    // filenames sorted case-insensitively.
+    // FISSION loads prototype message files in type order. Within each type,
+    // mod files are processed from lower to higher mounted-source priority.
     for (const ProtoMessageFileType& type : kProtoMessageTypes) {
         for (const auto& path : sortedMessageFiles(files, messageDirectory, type.filenamePrefix)) {
             const std::string modName = modNameFromFilename(path, type.filenamePrefix);

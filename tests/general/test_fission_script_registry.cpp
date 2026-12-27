@@ -149,7 +149,7 @@ TEST_CASE("FISSION mod script lists use stable filename-derived indices", "[fiss
     fs::remove_all(root, ec);
 }
 
-TEST_CASE("FISSION script slot collisions keep the first sorted list entry", "[fission][script][registry][collision]")
+TEST_CASE("FISSION script slot collisions keep the first mounted different-name entry", "[fission][script][registry][collision]")
 {
     const fs::path root = testRoot("fission_scripts_collision");
     std::error_code ec;
@@ -157,8 +157,12 @@ TEST_CASE("FISSION script slot collisions keep the first sorted list entry", "[f
 
     writeFile(root / "scripts/scripts.lst", "base_one.int\nbase_two.int\n");
     writeFile(root / "scripts/scripts_alpha.lst", "shared_script.int # alpha # local_vars=1\n");
-    writeFile(root / "scripts/scripts_zeta.lst", "shared_script.int # zeta # local_vars=9\n");
+    // The underscore is ignored by FISSION's script hash, so these two
+    // different names deliberately collide at the same stable index.
+    writeFile(root / "scripts/scripts_zeta.lst", "sharedscript.int # zeta # local_vars=9\n");
     writeFile(root / "scripts/shared_script.int", "compiled");
+    writeFile(root / "scripts/sharedscript.int", "compiled");
+    REQUIRE(makeScriptIndex("shared_script", 2) == makeScriptIndex("sharedscript", 2));
 
     DataFileSystem files;
     files.addDataPath(root);
@@ -168,15 +172,71 @@ TEST_CASE("FISSION script slot collisions keep the first sorted list entry", "[f
 
     REQUIRE(report.collisions.size() == 1);
     CHECK(report.collisions.front().index == makeScriptIndex("shared_script", 2));
+    CHECK(report.collisions.front().existingName == "shared_script");
+    CHECK(report.collisions.front().rejectedName == "sharedscript");
     CHECK(report.collisions.front().existingModName == "alpha");
     CHECK(report.collisions.front().rejectedModName == "zeta");
 
     const auto* winner = registry.findByIndex(report.collisions.front().index);
     REQUIRE(winner != nullptr);
+    CHECK(winner->name == "shared_script");
     CHECK(winner->modName == "alpha");
     CHECK(winner->localVarsCount == 1);
 
     fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION later-mounted same-name script replaces metadata at its stable index", "[fission][script][registry][load-order]")
+{
+    const fs::path base = testRoot("fission_scripts_override_base");
+    const fs::path lower = testRoot("fission_scripts_override_lower");
+    const fs::path higher = testRoot("fission_scripts_override_higher");
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
+
+    writeFile(base / "scripts/scripts.lst", "base_one.int\nbase_two.int\n");
+    writeFile(lower / "scripts/scripts_zeta.lst", "shared_script.int # lower # local_vars=1\n");
+    writeFile(higher / "scripts/scripts_alpha.lst", "shared_script.int # higher # local_vars=9\n");
+    writeFile(base / "scripts/shared_script.int", "compiled");
+
+    DataFileSystem files;
+    files.addDataPath(base);
+    files.addDataPath(lower);
+    files.addDataPath(higher);
+
+    FissionScriptRegistry registry;
+    const auto report = registry.rebuild(files);
+    const int index = makeScriptIndex("shared_script", 2);
+
+    CHECK(report.modListFilesScanned == 2);
+    CHECK(report.modEntriesScanned == 2);
+    CHECK(report.collisions.empty());
+    const auto* winner = registry.findByIndex(index);
+    REQUIRE(winner != nullptr);
+    CHECK(winner->name == "shared_script");
+    CHECK(winner->modName == "alpha");
+    CHECK(winner->localVarsCount == 9);
+    CHECK(winner->listPath == fs::path("scripts/scripts_alpha.lst"));
+    CHECK(winner->index == index);
+
+    DataFileSystem reversedFiles;
+    reversedFiles.addDataPath(base);
+    reversedFiles.addDataPath(higher);
+    reversedFiles.addDataPath(lower);
+    FissionScriptRegistry reversedRegistry;
+    const auto reversedReport = reversedRegistry.rebuild(reversedFiles);
+    CHECK(reversedReport.collisions.empty());
+    const auto* reversedWinner = reversedRegistry.findByIndex(index);
+    REQUIRE(reversedWinner != nullptr);
+    CHECK(reversedWinner->modName == "zeta");
+    CHECK(reversedWinner->localVarsCount == 1);
+    CHECK(reversedWinner->index == index);
+
+    fs::remove_all(base, ec);
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
 }
 
 TEST_CASE("FISSION script registry resolves through GameResources and rebuilds after cache clear", "[fission][script][registry][resolution]")

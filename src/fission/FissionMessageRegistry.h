@@ -75,7 +75,8 @@ struct FissionMessageRegistryReport {
  * Message IDs are calculated with makeMessageBlockBaseId(); they are never
  * reassigned. Files which produce the same final ID replace the previous
  * entry, matching FISSION's MessageList behaviour. Discovery and processing
- * order follows FISSION's filename-sorted mod-message loaders.
+ * order follows FISSION's mounted-source enumeration; filenames are ordered
+ * only within each mounted source.
  *
  * The source currently loads prototype, map/area, Pip-Boy, quest, combat-AI
  * and world-map mod message files. MOD_BLOCK_COMBAT is defined in FISSION's

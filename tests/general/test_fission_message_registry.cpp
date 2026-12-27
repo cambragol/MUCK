@@ -241,6 +241,96 @@ TEST_CASE("FISSION message registry honors mounted file overrides for the same p
     fs::remove_all(overlay, ec);
 }
 
+TEST_CASE("FISSION message ID collisions follow mounted-source order across distinct filenames", "[fission][message][load-order]")
+{
+    const fs::path lower = testRoot("fission_messages_order_lower");
+    const fs::path higher = testRoot("fission_messages_order_higher");
+    std::error_code ec;
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
+
+    REQUIRE(makeMessageBlockBaseId(MessageBlockType::MAP, "mod000150", "maps")
+        == makeMessageBlockBaseId(MessageBlockType::MAP, "mod000181", "maps"));
+
+    // The higher-priority filename sorts first alphabetically. Mounted-source
+    // order must still make it the final definition for the colliding message ID.
+    writeFile(lower / "text/english/game/map_mod000181.msg", "{0}{}{Lower-priority message}\n");
+    writeFile(higher / "text/english/game/map_mod000150.msg", "{0}{}{Higher-priority message}\n");
+
+    DataFileSystem files;
+    files.addDataPath(lower);
+    files.addDataPath(higher);
+
+    FissionMessageRegistry registry;
+    const auto report = registry.rebuild(files);
+    REQUIRE(report.collisions.size() == 1);
+    CHECK(report.collisions.front().previousModName == "mod000181");
+    CHECK(report.collisions.front().replacementModName == "mod000150");
+
+    const int baseId = static_cast<int>(makeMessageBlockBaseId(MessageBlockType::MAP, "mod000150", "maps"));
+    const auto message = registry.find(FissionMessageList::MAP, baseId);
+    REQUIRE(message.has_value());
+    CHECK(message->modName == "mod000150");
+    CHECK(message->text == "Higher-priority message");
+    CHECK(message->sourceMount == higher);
+
+    DataFileSystem reversedFiles;
+    reversedFiles.addDataPath(higher);
+    reversedFiles.addDataPath(lower);
+    FissionMessageRegistry reversedRegistry;
+    const auto reversedReport = reversedRegistry.rebuild(reversedFiles);
+    REQUIRE(reversedReport.collisions.size() == 1);
+    CHECK(reversedReport.collisions.front().previousModName == "mod000150");
+    CHECK(reversedReport.collisions.front().replacementModName == "mod000181");
+    const auto reversedMessage = reversedRegistry.find(FissionMessageList::MAP, baseId);
+    REQUIRE(reversedMessage.has_value());
+    CHECK(reversedMessage->modName == "mod000181");
+    CHECK(reversedMessage->text == "Lower-priority message");
+    CHECK(reversedMessage->sourceMount == lower);
+
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
+}
+
+TEST_CASE("FISSION quest message metadata follows mounted-source order", "[fission][message][load-order][quests]")
+{
+    const fs::path lower = testRoot("fission_quest_messages_order_lower");
+    const fs::path higher = testRoot("fission_quest_messages_order_higher");
+    std::error_code ec;
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
+
+    REQUIRE(makeMessageBlockBaseId(MessageBlockType::QUESTS, "mod000005", "quests")
+        == makeMessageBlockBaseId(MessageBlockType::QUESTS, "mod000634", "quests"));
+
+    // These metadata filenames sort in the opposite order to their mounts.
+    writeFile(lower / "data/quests_mod000634.txt", "100, 0, 900, 1, 2\n");
+    writeFile(lower / "text/english/game/quests_mod000634.msg", "{0}{}{Lower-priority quest}\n");
+    writeFile(higher / "data/quests_mod000005.txt", "101, 0, 901, 1, 2\n");
+    writeFile(higher / "text/english/game/quests_mod000005.msg", "{0}{}{Higher-priority quest}\n");
+
+    DataFileSystem files;
+    files.addDataPath(lower);
+    files.addDataPath(higher);
+
+    FissionMessageRegistry registry;
+    const auto report = registry.rebuild(files);
+    REQUIRE(report.collisions.size() == 1);
+    CHECK(report.collisions.front().previousModName == "mod000634");
+    CHECK(report.collisions.front().replacementModName == "mod000005");
+
+    const int baseId = static_cast<int>(makeMessageBlockBaseId(
+        MessageBlockType::QUESTS, "mod000005", "quests"));
+    const auto message = registry.find(FissionMessageList::QUESTS, baseId);
+    REQUIRE(message.has_value());
+    CHECK(message->modName == "mod000005");
+    CHECK(message->text == "Higher-priority quest");
+    CHECK(message->sourceMount == higher);
+
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
+}
+
 TEST_CASE("FISSION message parser follows brace-delimited stream fields", "[fission][message][format]")
 {
     const fs::path root = testRoot("fission_messages_stream_format");

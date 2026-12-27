@@ -244,10 +244,19 @@ std::vector<ModAiFile> findModAiFiles(const resource::DataFileSystem& files)
         result.push_back(std::move(file));
     }
 
-    // fileNameListInit deduplicates case-insensitively; aiInit then sorts the
-    // resulting basenames case-sensitively before processing them.
+    // FISSION enumerates AI files from lower to higher mounted-source
+    // priority. Within one source, xlistInitInLoadOrder sorts paths
+    // case-insensitively; it never sorts across sources.
     std::sort(result.begin(), result.end(), [](const ModAiFile& left, const ModAiFile& right) {
-        return left.filename < right.filename;
+        if (left.mountOrder != right.mountOrder) {
+            return left.mountOrder < right.mountOrder;
+        }
+        const std::string leftPath = lowerAscii(left.path.generic_string());
+        const std::string rightPath = lowerAscii(right.path.generic_string());
+        if (leftPath != rightPath) {
+            return leftPath < rightPath;
+        }
+        return left.path.generic_string() < right.path.generic_string();
     });
     return result;
 }

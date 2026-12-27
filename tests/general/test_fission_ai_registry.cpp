@@ -264,34 +264,53 @@ TEST_CASE("GameResources exposes mod AI packets through loadAiTxt and rebuilds a
 }
 
 
-TEST_CASE("FISSION AI mod files are processed in case-sensitive filename order", "[fission][ai][ordering]")
+TEST_CASE("FISSION AI mod files are processed in mounted-source order", "[fission][ai][ordering]")
 {
-    const fs::path root = testRoot("fission_ai_file_order");
+    const fs::path lower = testRoot("fission_ai_file_order_lower");
+    const fs::path higher = testRoot("fission_ai_file_order_higher");
     std::error_code ec;
-    fs::remove_all(root, ec);
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
 
-    const int firstPacketNum = makeCombatAiPacketNumber("Mod100", "Shared Packet");
-    const int laterPacketNum = makeCombatAiPacketNumber("Mod89", "Shared Packet");
-    REQUIRE(firstPacketNum == laterPacketNum);
+    const int lowerPacketNum = makeCombatAiPacketNumber("Mod89", "Shared Packet");
+    const int higherPacketNum = makeCombatAiPacketNumber("Mod100", "Shared Packet");
+    REQUIRE(lowerPacketNum == higherPacketNum);
 
-    writeFile(root / "ai.txt", packetSection("Vanilla", 4));
-    writeFile(root / "ai_Mod89.txt", packetSection("Shared Packet", 1));
-    writeFile(root / "ai_Mod100.txt", packetSection("Shared Packet", 2));
+    writeFile(lower / "ai.txt", packetSection("Vanilla", 4));
+    // Alphabetically, Mod100 sorts before Mod89. Mount priority must win:
+    // the lower-priority source is processed first, then the higher-priority one.
+    writeFile(lower / "ai_Mod89.txt", packetSection("Shared Packet", 1));
+    writeFile(higher / "ai_Mod100.txt", packetSection("Shared Packet", 2));
 
     DataFileSystem files;
-    files.addDataPath(root);
+    files.addDataPath(lower);
+    files.addDataPath(higher);
 
     FissionAiRegistry registry;
     const auto report = registry.rebuild(files);
 
     REQUIRE(report.collisions.size() == 1);
-    CHECK(report.collisions.front().existingModName == "Mod100");
-    CHECK(report.collisions.front().rejectedModName == "Mod89");
-    const auto* winner = registry.findByPacketNum(firstPacketNum);
+    CHECK(report.collisions.front().existingModName == "Mod89");
+    CHECK(report.collisions.front().rejectedModName == "Mod100");
+    const auto* winner = registry.findByPacketNum(lowerPacketNum);
     REQUIRE(winner != nullptr);
-    CHECK(winner->modName == "Mod100");
+    CHECK(winner->modName == "Mod89");
+    CHECK(winner->sourcePath == fs::path("ai_Mod89.txt"));
 
-    fs::remove_all(root, ec);
+    DataFileSystem reversedFiles;
+    reversedFiles.addDataPath(higher);
+    reversedFiles.addDataPath(lower);
+    FissionAiRegistry reversedRegistry;
+    const auto reversedReport = reversedRegistry.rebuild(reversedFiles);
+    REQUIRE(reversedReport.collisions.size() == 1);
+    CHECK(reversedReport.collisions.front().existingModName == "Mod100");
+    CHECK(reversedReport.collisions.front().rejectedModName == "Mod89");
+    const auto* reversedWinner = reversedRegistry.findByPacketNum(lowerPacketNum);
+    REQUIRE(reversedWinner != nullptr);
+    CHECK(reversedWinner->modName == "Mod100");
+
+    fs::remove_all(lower, ec);
+    fs::remove_all(higher, ec);
 }
 
 TEST_CASE("FISSION AI registry does not load mod packets without vanilla ai.txt", "[fission][ai][missing]")

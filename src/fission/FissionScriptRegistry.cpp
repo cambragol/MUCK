@@ -1,13 +1,13 @@
 #include "FissionScriptRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionRegistryUtils.h"
 #include "resource/DataFileSystem.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 
 namespace geck::fission {
@@ -30,16 +30,6 @@ char asciiLower(char c)
         return static_cast<char>(value + ('a' - 'A'));
     }
     return c;
-}
-
-std::string lowerAscii(std::string_view value)
-{
-    std::string result;
-    result.reserve(value.size());
-    for (char c : value) {
-        result.push_back(asciiLower(c));
-    }
-    return result;
 }
 
 bool startsWithCaseInsensitive(std::string_view value, std::string_view prefix)
@@ -144,32 +134,10 @@ std::vector<std::filesystem::path> sortedModListPaths(const resource::DataFileSy
         candidates.push_back(path);
     }
 
-    // fileNameListInit removes case-insensitive duplicate filenames from the
-    // mounted data sources. Reading the remaining virtual path then obtains the
-    // file supplied by the highest-priority mounted layer.
-    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
-        const std::string a = lowerAscii(left.filename().string());
-        const std::string b = lowerAscii(right.filename().string());
-        if (a != b) {
-            return a < b;
-        }
-        return left.generic_string() < right.generic_string();
-    });
-
-    std::vector<std::filesystem::path> unique;
-    std::unordered_set<std::string> seen;
-    for (const auto& path : candidates) {
-        if (seen.emplace(lowerAscii(path.filename().string())).second) {
-            unique.push_back(path);
-        }
-    }
-
-    // scriptsLoadScriptsList() sorts the basenames again using strcmp after
-    // fileNameListInit's case-insensitive ordering. Match that final order.
-    std::sort(unique.begin(), unique.end(), [](const auto& left, const auto& right) {
-        return left.filename().string() < right.filename().string();
-    });
-    return unique;
+    // FISSION processes supplementary script lists from lower to higher
+    // mounted-source priority. Repeated virtual paths are represented by
+    // their highest-priority copy; distinct filenames retain mount order.
+    return orderPathsByMountPriority(files, candidates);
 }
 
 std::string modNameFromListPath(const std::filesystem::path& path)
@@ -319,28 +287,39 @@ FissionScriptRegistryReport FissionScriptRegistry::rebuild(
                     ++report.modEntriesScanned;
                     const int index = makeScriptIndex(parsed.name, report.vanillaScriptCount);
                     const std::size_t slot = static_cast<std::size_t>(index);
+                    FissionScriptEntry entry;
+                    entry.index = index;
+                    entry.name = parsed.name;
+                    entry.localVarsCount = parsed.localVarsCount;
+                    entry.vanilla = false;
+                    entry.modName = modName;
+                    entry.listPath = listPath;
+                    entry.programPath = chooseProgramPath(files, entry.name, lang);
+                    entry.programAvailable = files.exists(entry.programPath);
+
                     if (occupied[slot]) {
                         const FissionScriptEntry& existing = slots[slot];
-                        report.collisions.push_back({
-                            index,
-                            existing.name,
-                            existing.modName,
-                            parsed.name,
-                            modName,
-                            existing.listPath,
-                            listPath,
-                        });
-                        // FISSION reports the collision and refuses the later script.
+                        if (equalsAsciiCaseInsensitive(existing.name, entry.name)) {
+                            // The same logical script keeps its stable hashed
+                            // index, while the later mod replaces its metadata.
+                            if (!entry.programAvailable) {
+                                ++report.missingProgramFiles;
+                            }
+                            slots[slot] = std::move(entry);
+                        } else {
+                            report.collisions.push_back({
+                                index,
+                                existing.name,
+                                existing.modName,
+                                parsed.name,
+                                modName,
+                                existing.listPath,
+                                listPath,
+                            });
+                            // A different name at the same hash is a real
+                            // collision; retain the earlier definition.
+                        }
                     } else {
-                        FissionScriptEntry entry;
-                        entry.index = index;
-                        entry.name = parsed.name;
-                        entry.localVarsCount = parsed.localVarsCount;
-                        entry.vanilla = false;
-                        entry.modName = modName;
-                        entry.listPath = listPath;
-                        entry.programPath = chooseProgramPath(files, entry.name, lang);
-                        entry.programAvailable = files.exists(entry.programPath);
                         if (!entry.programAvailable) {
                             ++report.missingProgramFiles;
                         }

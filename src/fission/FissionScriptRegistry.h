@@ -53,8 +53,9 @@ struct FissionScriptRegistryReport {
  *
  * Vanilla script indices are their zero-based line positions in scripts.lst. Mod
  * script indices use makeScriptIndex(name, vanillaCount). FISSION processes
- * scripts_<mod>.lst filenames in case-sensitive lexical order and keeps the first
- * entry occupying a hashed slot; later collisions are rejected, not reassigned.
+ * scripts_<mod>.lst files in mounted-source order. A repeated script name replaces
+ * its metadata at the same stable index; a different name colliding at that index
+ * is rejected rather than reassigned.
  * Compiled .int programs remain opaque resources and are resolved by their shared
  * scripts/<name>.int path (localized path first, then the default path).
  */
