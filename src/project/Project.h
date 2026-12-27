@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "project/ProjectDescriptor.h"
@@ -15,6 +16,16 @@ public:
     [[nodiscard]] static Project create(
         ProjectDescriptor descriptor,
         const std::filesystem::path& workspaceRoot);
+
+    /// Open an existing project by its workspace root (the directory containing
+    /// project.muck). Returns nullopt and sets error when loading or validation fails.
+    [[nodiscard]] static std::optional<Project> open(
+        const std::filesystem::path& workspaceRoot,
+        std::string* error = nullptr);
+
+    /// Persist the current descriptor to project.muck. The workspace root is
+    /// created when necessary; target content directories are created in Step 1C.
+    [[nodiscard]] bool save(std::string* error = nullptr) const;
 
     [[nodiscard]] const ProjectDescriptor& descriptor() const noexcept;
     [[nodiscard]] const ProjectWorkspace& workspace() const noexcept;

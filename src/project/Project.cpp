@@ -1,5 +1,7 @@
 #include "project/Project.h"
 
+#include "project/ProjectDescriptorStore.h"
+
 #include <stdexcept>
 #include <utility>
 
@@ -23,6 +25,33 @@ Project Project::create(ProjectDescriptor descriptor, const std::filesystem::pat
     }
 
     return Project(std::move(descriptor), ProjectWorkspace(workspaceRoot));
+}
+
+std::optional<Project> Project::open(
+    const std::filesystem::path& workspaceRoot,
+    std::string* error)
+{
+    try {
+        ProjectWorkspace workspace(workspaceRoot);
+        auto descriptor = ProjectDescriptorStore::load(workspace.descriptorPath(), error);
+        if (!descriptor) {
+            return std::nullopt;
+        }
+        if (error != nullptr) {
+            error->clear();
+        }
+        return Project(std::move(*descriptor), std::move(workspace));
+    } catch (const std::exception& exception) {
+        if (error != nullptr) {
+            *error = exception.what();
+        }
+        return std::nullopt;
+    }
+}
+
+bool Project::save(std::string* error) const
+{
+    return ProjectDescriptorStore::save(_descriptor, _workspace.descriptorPath(), error);
 }
 
 const ProjectDescriptor& Project::descriptor() const noexcept

@@ -169,6 +169,8 @@ TEST_CASE("Project workspace rejects traversal, absolute paths and editor metada
     CHECK_FALSE(workspace.archiveRelativePath("project.muck").has_value());
     CHECK_FALSE(workspace.archiveRelativePath(".muck/cache/index.json").has_value());
     CHECK_FALSE(workspace.archiveRelativePath(".MUCK/settings.json").has_value());
+    CHECK_FALSE(workspace.archiveRelativePath("project.muck.tmp.123").has_value());
+    CHECK_FALSE(workspace.archiveRelativePath("project.muck.bak.123").has_value());
     CHECK(workspace.archiveRelativePath("data/worldmap_MyMod.txt").has_value());
 
     CHECK(ProjectWorkspace::isEditorOnlyPath("project.muck"));

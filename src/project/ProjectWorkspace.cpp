@@ -111,7 +111,10 @@ bool ProjectWorkspace::isEditorOnlyPath(std::string_view relativePath)
     }
 
     const std::string path = lowerAscii(normalized->generic_string());
-    if (path == std::filesystem::path(kDescriptorFileName)) {
+    const std::string descriptorName(kDescriptorFileName);
+    if (path == descriptorName
+        || path.rfind(descriptorName + ".tmp.", 0) == 0
+        || path.rfind(descriptorName + ".bak.", 0) == 0) {
         return true;
     }
 

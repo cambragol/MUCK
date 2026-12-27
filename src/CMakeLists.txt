@@ -590,6 +590,8 @@ add_library(gecko_project STATIC
     project/Project.cpp
     project/ProjectDescriptor.h
     project/ProjectDescriptor.cpp
+    project/ProjectDescriptorStore.h
+    project/ProjectDescriptorStore.cpp
     project/ProjectTarget.h
     project/ProjectTarget.cpp
     project/ProjectWorkspace.h
@@ -599,6 +601,7 @@ add_library(gecko::project ALIAS gecko_project)
 target_include_directories(gecko_project PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
+target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(gecko::resource ALIAS gecko_resource)
 
