@@ -133,15 +133,15 @@ TEST_CASE("FISSION map and entrance message offsets follow definition order", "[
         "{1}{}{My Town - Lower Gate}\n");
 }
 
-TEST_CASE("FISSION map resource paths use the runtime MAPS directory", "[project][fission][map][paths]")
+TEST_CASE("FISSION map resources use the project-root MAPS directory", "[project][fission][map][paths]")
 {
     CHECK(fissionModConfigRelativePath("mytown") == "data/mod_mytown.cfg");
     CHECK(fissionMapsRelativePath("mytown") == "data/maps_mytown.txt");
     CHECK(fissionCityRelativePath("mytown") == "data/city_mytown.txt");
     CHECK(fissionMapMessagesRelativePath("mytown") == "text/english/game/map_mytown.msg");
     CHECK(fissionWorldmapMessagesRelativePath("mytown") == "text/english/game/worldmap_mytown.msg");
-    CHECK(fissionMapRelativePath("mytown1") == "data/MAPS/mytown1.map");
-    CHECK(fissionGamRelativePath("mytown1") == "data/MAPS/mytown1.gam");
+    CHECK(fissionMapRelativePath("mytown1") == "MAPS/mytown1.map");
+    CHECK(fissionGamRelativePath("mytown1") == "MAPS/mytown1.gam");
     CHECK_FALSE(fissionMapsRelativePath("bad-name").has_value());
     CHECK(fissionMapRelativePath("TOO_LONG_1") == std::nullopt);
     CHECK(fissionMapRelativePath("bad-name") == std::nullopt);

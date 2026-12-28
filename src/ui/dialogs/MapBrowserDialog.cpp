@@ -250,7 +250,8 @@ void MapBrowserDialog::populate() {
         const QString displayPath = QString::fromStdString(vfsPath.generic_string());
         const std::string key = displayPath.toCaseFolded().toStdString();
         const auto first = vfsPath.begin();
-        const bool canonicalMapsDirectory = first != vfsPath.end() && first->string() == "maps";
+        const bool canonicalMapsDirectory = first != vfsPath.end()
+            && QString::fromStdString(first->string()).compare(QStringLiteral("MAPS"), Qt::CaseInsensitive) == 0;
         const auto source = _resources.files().sourceInfo(vfsPath);
         MapPathCandidate candidate;
         candidate.path = displayPath;

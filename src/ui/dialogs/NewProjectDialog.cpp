@@ -1,4 +1,5 @@
 #include "NewProjectDialog.h"
+#include "util/Utf8Path.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -19,6 +20,7 @@
 #include <exception>
 #include <utility>
 #include <string>
+#include <string_view>
 
 namespace geck {
 namespace {
@@ -53,7 +55,8 @@ QString internalNameFromDisplayName(const QString& displayName)
 std::filesystem::path pathFromQString(const QString& value)
 {
     const QByteArray utf8 = value.toUtf8();
-    return std::filesystem::u8path(utf8.constData(), utf8.constData() + utf8.size());
+    return util::pathFromUtf8(
+        std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())));
 }
 
 } // namespace

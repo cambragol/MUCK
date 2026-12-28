@@ -14,6 +14,15 @@ constexpr std::array<std::string_view, 6> kWorkspaceDirectories{{
     "text",
 }};
 
+constexpr std::array<std::string_view, 6> kFissionWorkspaceDirectories{{
+    "art",
+    "data",
+    "MAPS",
+    "scripts",
+    "sound",
+    "text",
+}};
+
 constexpr std::array<TargetProfile, 6> kTargetProfiles{{
     {
         TargetProfileId::FissionFallout1,
@@ -24,7 +33,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
-        kWorkspaceDirectories,
+        kFissionWorkspaceDirectories,
     },
     {
         TargetProfileId::FissionFallout2,
@@ -35,7 +44,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
-        kWorkspaceDirectories,
+        kFissionWorkspaceDirectories,
     },
     // Sonora and Nevada are distinct base-game targets running under FISSION.
     // They use Fallout 2's data family but can receive independent FISSION mods.
@@ -48,7 +57,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
-        kWorkspaceDirectories,
+        kFissionWorkspaceDirectories,
     },
     {
         TargetProfileId::FissionNevada,
@@ -59,7 +68,7 @@ constexpr std::array<TargetProfile, 6> kTargetProfiles{{
         PackageKind::FissionMod,
         true,
         true,
-        kWorkspaceDirectories,
+        kFissionWorkspaceDirectories,
     },
     {
         TargetProfileId::Fallout2,

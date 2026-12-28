@@ -610,6 +610,11 @@ void FileBrowserPanel::loadFiles() {
 
     stopAndDestroyLoader();
 
+    // NativeFileSystem snapshots its directory listing when mounted. Re-scan mounted
+    // folders before every browser refresh so newly created or imported project files
+    // appear without requiring the project to be reopened.
+    _resourcesShared->files().refresh();
+
     _loaderThread = new QThread(this);
     _loaderWorker = new FileLoaderWorker(_resourcesShared);
     _loaderWorker->setNativeDirectories(getNativeDirectoryPaths());
@@ -1749,7 +1754,6 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
                 return entry.path == filePath && entry.sourcePath == sourcePath;
             }), _externalEntries.end());
     }
-    _resourcesShared->files().refresh();
     if (refreshBrowser) {
         refreshFileList();
     }

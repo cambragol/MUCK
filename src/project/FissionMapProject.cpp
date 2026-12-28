@@ -314,7 +314,7 @@ std::optional<std::string> fissionMapRelativePath(std::string_view mapName)
         || !std::all_of(mapName.begin(), mapName.end(), isAsciiNameCharacter)) {
         return std::nullopt;
     }
-    return "data/MAPS/" + lowerAscii(std::string(mapName)) + ".map";
+    return "MAPS/" + lowerAscii(std::string(mapName)) + ".map";
 }
 
 std::optional<std::string> fissionModConfigRelativePath(std::string_view modName)
@@ -363,7 +363,7 @@ std::optional<std::string> fissionGamRelativePath(std::string_view mapName)
         || !std::all_of(mapName.begin(), mapName.end(), isAsciiNameCharacter)) {
         return std::nullopt;
     }
-    return "data/MAPS/" + lowerAscii(std::string(mapName)) + ".gam";
+    return "MAPS/" + lowerAscii(std::string(mapName)) + ".gam";
 }
 
 } // namespace geck::project

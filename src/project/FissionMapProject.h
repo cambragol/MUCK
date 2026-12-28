@@ -108,8 +108,8 @@ struct FissionMapProjectFiles {
 [[nodiscard]] std::optional<std::string> fissionMapMessagesRelativePath(std::string_view modName);
 [[nodiscard]] std::optional<std::string> fissionWorldmapMessagesRelativePath(std::string_view modName);
 
-/// FISSION loads map resources from data/MAPS. The uppercase directory is
-/// intentional and matches the modding guide and runtime lookup convention.
+/// FISSION loads map resources from the project-root MAPS directory. The
+/// uppercase directory is intentional and matches the runtime lookup path.
 [[nodiscard]] std::optional<std::string> fissionMapRelativePath(std::string_view mapName);
 [[nodiscard]] std::optional<std::string> fissionGamRelativePath(std::string_view mapName);
 

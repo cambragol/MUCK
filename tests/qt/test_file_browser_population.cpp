@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QFileInfo>
+#include <QFile>
 #include <QDir>
 
 #include "resource/GameResources.h"
@@ -199,3 +200,61 @@ TEST_CASE("FileBrowserPanel imports mounted reference resources into the project
         QSettings().remove("fileBrowser/projectOnly");
     }
 }
+
+TEST_CASE("FileBrowserPanel refresh rescans mounted project folders", "[qt][filebrowser]") {
+    const QVariant rememberedProjectOnly = QSettings().value("fileBrowser/projectOnly");
+    QSettings().setValue("fileBrowser/projectOnly", false);
+
+    QTemporaryDir projectDirectory;
+    REQUIRE(projectDirectory.isValid());
+    REQUIRE(QDir(projectDirectory.path()).mkpath(QStringLiteral("MAPS")));
+
+    // Start with one mounted file so the initial browser population has a valid
+    // non-empty resource list. The test then adds a second file after mounting.
+    QFile existingMap(QDir(projectDirectory.path()).filePath(QStringLiteral("MAPS/existing-map.map")));
+    REQUIRE(existingMap.open(QIODevice::WriteOnly));
+    REQUIRE(existingMap.write("existing map fixture") > 0);
+    existingMap.close();
+
+    auto resources = std::make_shared<resource::GameResources>();
+    resources->files().addDataPath(projectDirectory.path().toStdString());
+    auto settings = std::make_shared<Settings>();
+
+    FileBrowserPanel panel(resources, settings);
+    panel.setProjectContext(std::filesystem::path(projectDirectory.path().toStdString()), {});
+    panel.loadFiles();
+    REQUIRE(waitForPopulation(panel, 15000));
+
+    auto* tree = panel.findChild<QTreeView*>();
+    REQUIRE(tree != nullptr);
+    CHECK(modelContains(tree->model(), 0, QStringLiteral("existing-map.map")));
+    CHECK_FALSE(modelContains(tree->model(), 0, QStringLiteral("fresh-map.map")));
+
+    QFile newMap(QDir(projectDirectory.path()).filePath(QStringLiteral("MAPS/fresh-map.map")));
+    REQUIRE(newMap.open(QIODevice::WriteOnly));
+    REQUIRE(newMap.write("map fixture") > 0);
+    newMap.close();
+
+    // The mounted NativeFileSystem has not rescanned yet, so the new file remains
+    // invisible until the same refresh operation used by the VFB Refresh button.
+    CHECK_FALSE(modelContains(tree->model(), 0, QStringLiteral("fresh-map.map")));
+
+    QPushButton* refreshButton = nullptr;
+    for (auto* button : panel.findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("Refresh")) {
+            refreshButton = button;
+            break;
+        }
+    }
+    REQUIRE(refreshButton != nullptr);
+    refreshButton->click();
+    REQUIRE(waitForPopulation(panel, 15000));
+    CHECK(modelContains(tree->model(), 0, QStringLiteral("fresh-map.map")));
+
+    if (rememberedProjectOnly.isValid()) {
+        QSettings().setValue("fileBrowser/projectOnly", rememberedProjectOnly);
+    } else {
+        QSettings().remove("fileBrowser/projectOnly");
+    }
+}
+

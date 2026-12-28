@@ -5,6 +5,7 @@
 #include "EditorWidget.h"
 #include "format/map/MapScript.h"
 #include "util/GameDataPathResolver.h"
+#include "util/Utf8Path.h"
 #include "ui/widgets/LoadingWidget.h"
 #include "ui/widgets/WelcomeWidget.h"
 #include "ui/worldmap/WorldMapWidget.h"
@@ -87,6 +88,7 @@
 #include <filesystem>
 #include <functional>
 #include <stdexcept>
+#include <string_view>
 
 #include <QApplication>
 #include <QVBoxLayout>
@@ -2187,7 +2189,7 @@ std::vector<std::filesystem::path> MainWindow::activeProjectResourcePaths() cons
     if (!_activeProject) {
         return paths;
     }
-    // Mount the workspace root once. Mounting art/, data/, maps/, etc. separately strips
+    // Mount the workspace root once. Mounting art/, data/, MAPS/, etc. separately strips
     // those directory names from VFS paths (maps/foo.map becomes foo.map), creating
     // duplicate identities and breaking project-relative load/save resolution.
     paths.push_back(_activeProject->workspace().rootPath());
@@ -2223,7 +2225,8 @@ std::filesystem::path MainWindow::writableMapsDir() const {
     }
     std::filesystem::path mapsDir;
     if (_activeProject) {
-        mapsDir = _activeProject->workspace().rootPath() / "maps";
+        const char* mapsDirectory = _activeProject->isFissionMod() ? "MAPS" : "maps";
+        mapsDir = _activeProject->workspace().rootPath() / mapsDirectory;
     } else {
         const auto root = _settings->resolveWritableDataPath();
         if (!root) {
@@ -3518,6 +3521,7 @@ void MainWindow::createFissionProjectMap() {
         _statusLabel->setText(tr("Created project map %1 and updated FISSION registrations")
             .arg(QString::fromStdString(request->map.mapName)));
         *_activeProject = std::move(updatedProject);
+        refreshFileBrowser();
     } catch (const std::exception& exception) {
         if (registrationFilesWritten) {
             std::string registrationRollbackError;
@@ -3588,8 +3592,8 @@ void MainWindow::showOpenProjectDialog() {
     }
 
     const QByteArray utf8Path = descriptorFile.toUtf8();
-    const std::filesystem::path descriptorPath = std::filesystem::u8path(
-        utf8Path.constData(), utf8Path.constData() + utf8Path.size());
+    const std::filesystem::path descriptorPath = util::pathFromUtf8(
+        std::string_view(utf8Path.constData(), static_cast<std::size_t>(utf8Path.size())));
     if (descriptorPath.filename() != "project.muck") {
         QMessageBox::warning(this, tr("Invalid Project File"),
             tr("Select the project's project.muck file."));
