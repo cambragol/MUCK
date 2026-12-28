@@ -169,6 +169,16 @@ TEST_CASE("FISSION map project validation catches runtime format violations", "[
     CHECK_FALSE(validateFissionMapProject(makeDescriptor(TargetProfileId::Fallout2), mapProject).empty());
 }
 
+TEST_CASE("FISSION world-map entrances must reference a map in the same project", "[project][fission][map][validation]")
+{
+    auto mapProject = makeMapProject();
+    mapProject.areas.front().entrances.front().lookupName = "UNKNOWN";
+    const auto issues = validateFissionMapProject(makeDescriptor(), mapProject);
+    REQUIRE_FALSE(issues.empty());
+    CHECK(issues.front().field == "areas[0].entrances[0].lookupName");
+    CHECK(issues.front().message == "Entrance must refer to a map defined in this project");
+}
+
 TEST_CASE("FISSION serializers reject values that would break config or message syntax", "[project][fission][map][validation]")
 {
     auto descriptor = makeDescriptor();

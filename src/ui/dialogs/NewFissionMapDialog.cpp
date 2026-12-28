@@ -129,7 +129,8 @@ NewFissionMapDialog::NewFissionMapDialog(
     _lookupNameEdit = makeNameEdit(QString::fromStdString(lookupName), 39,
         QStringLiteral("[A-Za-z0-9_]{0,39}"), mapTab);
     _lookupNameEdit->setObjectName(QStringLiteral("mapLookupName"));
-    mapForm->addRow(tr("FISSION lookup name:"), _lookupNameEdit);
+    _lookupNameEdit->setToolTip(tr("This is the name FISSION uses in its map files and world-map links. It is separate from the .map filename."));
+    mapForm->addRow(tr("Map name used by FISSION:"), _lookupNameEdit);
     _musicEdit = new QLineEdit(mapTab);
     _musicEdit->setObjectName(QStringLiteral("mapMusic"));
     mapForm->addRow(tr("Music (optional):"), _musicEdit);
@@ -166,7 +167,7 @@ NewFissionMapDialog::NewFissionMapDialog(
     if (!existing.areas.empty()) {
         _areaModeCombo->addItem(tr("Add an entrance to an existing area"), 2);
     }
-    worldForm->addRow(tr("World-map registration:"), _areaModeCombo);
+    worldForm->addRow(tr("World-map placement:"), _areaModeCombo);
     worldLayout->addLayout(worldForm);
 
     auto* newAreaGroup = new QGroupBox(tr("New world-map area"), worldTab);
@@ -251,7 +252,7 @@ NewFissionMapDialog::NewFissionMapDialog(
     tabs->addTab(worldTab, tr("World Map"));
 
     layout->addWidget(new QLabel(
-        tr("The map and its FISSION registrations will be created inside this project. "
+        tr("The map and its FISSION settings will be created inside this project. "
            "The base-game installation will not be modified."), this));
     layout->addWidget(tabs, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);

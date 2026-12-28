@@ -151,6 +151,8 @@ std::vector<FissionMapProjectIssue> validateFissionMapProject(
             const std::string entranceField = field + ".entrances[" + std::to_string(entranceIndex) + "]";
             if (entrance.lookupName.empty() || entrance.lookupName.size() > 39 || !validConfigValue(entrance.lookupName)) {
                 addIssue(issues, entranceField + ".lookupName", "Entrance map lookup name must contain 1-39 characters and cannot contain line breaks or semicolons");
+            } else if (mapLookups.find(lowerAscii(entrance.lookupName)) == mapLookups.end()) {
+                addIssue(issues, entranceField + ".lookupName", "Entrance must refer to a map defined in this project");
             }
             if (entrance.elevation < -1 || entrance.elevation > 2) {
                 addIssue(issues, entranceField + ".elevation", "Entrance elevation must be -1, 0, 1 or 2");

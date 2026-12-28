@@ -818,19 +818,25 @@ TEST_CASE("File menu offers Close Map, and closing with no map open is a safe no
     CHECK(window.findChildren<geck::EditorWidget*>().isEmpty());
 }
 
-TEST_CASE("File menu offers Open Project and disables Close Project without an active project", "[qt][mainwindow]") {
+TEST_CASE("File menu offers project folder and descriptor opening without an active project", "[qt][mainwindow]") {
     removeTestSettings();
 
     auto resources = std::make_shared<geck::resource::GameResources>();
     geck::MainWindow window(resources, std::make_shared<geck::Settings>());
 
-    QAction* openProject = findAction(window, "Open Project...");
+    QAction* openProjectFolder = findAction(window, "Open Project Folder...");
+    QAction* openProjectFile = findAction(window, "Open project.muck File...");
+    QAction* openLastProject = findAction(window, "Open Last Project");
     QAction* closeProject = findAction(window, "Close Project");
     QAction* projectProperties = findAction(window, "Properties...");
-    REQUIRE(openProject != nullptr);
+    REQUIRE(openProjectFolder != nullptr);
+    REQUIRE(openProjectFile != nullptr);
+    REQUIRE(openLastProject != nullptr);
     REQUIRE(closeProject != nullptr);
     REQUIRE(projectProperties != nullptr);
-    CHECK(openProject->shortcut() == QKeySequence("Ctrl+Shift+O"));
+    CHECK(openProjectFolder->shortcut() == QKeySequence("Ctrl+Shift+O"));
+    CHECK(openProjectFile->shortcut().isEmpty());
+    CHECK_FALSE(openLastProject->isEnabled());
     CHECK_FALSE(closeProject->isEnabled());
     CHECK_FALSE(projectProperties->isEnabled());
 }

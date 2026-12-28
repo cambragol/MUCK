@@ -23,7 +23,7 @@ struct NewFissionMapRequest {
     std::optional<project::FissionMapEntrance> entrance;
 };
 
-/// Collects the FISSION registry information needed to create a project-owned map.
+/// Collects the FISSION map settings needed to create a project-owned map.
 class NewFissionMapDialog final : public QDialog {
     Q_OBJECT
 

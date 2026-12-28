@@ -184,10 +184,16 @@ private slots:
     void showPreferences();
     void showNewProjectDialog();
     void createFissionProjectMap();
+    void showFissionMapProjectDialog();
     void showOpenProjectDialog();
+    void showOpenProjectFileDialog();
+    void openLastProject();
     void showProjectPropertiesDialog();
     void closeActiveProject();
     void updateProjectActions();
+    void refreshRecentProjects();
+    void recordRecentProject(const project::Project& project);
+    void openProjectAtPath(const QString& selectedPath);
     void showAbout();
 
     // Tools menu: new art through the mod's tools/gecko_assets.py (ui/assets/ModToolsRunner.h).
@@ -378,9 +384,13 @@ private:
     // Menu items
     QMenuBar* _menuBar;
     QMenu* _fileMenu;
+    QMenu* _recentProjectsMenu = nullptr;
+    QAction* _openLastProjectAction = nullptr;
+    QList<QPair<QString, QString>> _recentProjectEntries;
     QMenu* _projectMenu = nullptr;
     QAction* _closeProjectAction = nullptr;
     QAction* _projectPropertiesAction = nullptr;
+    QAction* _fissionMapProjectAction = nullptr;
     QAction* _saveMapAction = nullptr;
     QAction* _saveMapAsAction = nullptr;
     QAction* _closeMapAction = nullptr;

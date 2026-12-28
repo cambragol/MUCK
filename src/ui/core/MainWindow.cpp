@@ -36,6 +36,7 @@
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/dialogs/NewProjectDialog.h"
 #include "ui/dialogs/NewFissionMapDialog.h"
+#include "ui/dialogs/FissionMapProjectDialog.h"
 #include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
@@ -359,6 +360,7 @@ void MainWindow::setupUI() {
     _welcomeWidget = new WelcomeWidget(this);
     connect(_welcomeWidget, &WelcomeWidget::newProjectRequested, this, &MainWindow::newProjectRequested);
     connect(_welcomeWidget, &WelcomeWidget::openProjectRequested, this, &MainWindow::showOpenProjectDialog);
+    connect(_welcomeWidget, &WelcomeWidget::recentProjectRequested, this, [this](const QString& root) { openProjectAtPath(root); });
     connect(_welcomeWidget, &WelcomeWidget::newMapRequested, this, &MainWindow::newMapRequested);
     connect(_welcomeWidget, &WelcomeWidget::browseMapsRequested, this, &MainWindow::showMapBrowserDialog);
     // Go through the menu action rather than toggleWorldMap() directly, so its checked state keeps
@@ -378,6 +380,7 @@ void MainWindow::setupUI() {
     setupPanelsMenu();
     setupStatusBar();
     connectMenuSignals();
+    refreshRecentProjects();
 }
 
 void MainWindow::connectMenuSignals() {
@@ -615,7 +618,10 @@ void MainWindow::setupMenuBar() {
 
     _fileMenu = _menuBar->addMenu("&File");
     addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Project...", &MainWindow::newProjectRequested, QKeySequence("Ctrl+Shift+N"), "Create a new MUCK project");
-    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Project...", &MainWindow::showOpenProjectDialog, QKeySequence("Ctrl+Shift+O"), "Open an existing MUCK project");
+    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "Open Project &Folder...", &MainWindow::showOpenProjectDialog, QKeySequence("Ctrl+Shift+O"), "Choose a project folder containing project.muck");
+    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "Open project.muck &File...", &MainWindow::showOpenProjectFileDialog, QKeySequence(), "Choose the project's project.muck descriptor file");
+    _openLastProjectAction = addMenuAction(_fileMenu, ":/icons/actions/open.svg", "Open Last Project", &MainWindow::openLastProject, QKeySequence(), "Reopen the most recently used project");
+    _recentProjectsMenu = _fileMenu->addMenu(tr("Recent Projects"));
     _closeProjectAction = addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Project", &MainWindow::closeActiveProject, QKeySequence(), "Close the active MUCK project");
     _closeProjectAction->setEnabled(false);
     _fileMenu->addSeparator();
@@ -639,6 +645,11 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showProjectPropertiesDialog, QKeySequence(),
         "Edit the active project's metadata and FISSION dependencies");
     _projectPropertiesAction->setEnabled(false);
+    _fissionMapProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/world-map.svg", "&Maps and World Map...",
+        &MainWindow::showFissionMapProjectDialog, QKeySequence(),
+        "View and edit the active FISSION project's maps, world-map areas and entrances");
+    _fissionMapProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -3023,6 +3034,7 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
                     rebuildGameResourcesFromSettings();
                     updateProjectActions();
                     updateWindowTitle();
+                    recordRecentProject(*_activeProject);
                     showStatusMessage(tr("Opened project '%1'.").arg(projectName));
                 }
 
@@ -3508,7 +3520,7 @@ void MainWindow::createFissionProjectMap() {
         map->setPath(*destination);
 
         if (!project::FissionMapProjectStore::save(updatedProject, updatedMapProject, &error)) {
-            throw std::runtime_error(error.empty() ? "Could not write FISSION map registration files" : error);
+            throw std::runtime_error(error.empty() ? "Could not write FISSION map files" : error);
         }
         registrationFilesWritten = true;
 
@@ -3518,7 +3530,7 @@ void MainWindow::createFissionProjectMap() {
         updateWindowTitle();
         updateMapActions();
         refreshCompleteness();
-        _statusLabel->setText(tr("Created project map %1 and updated FISSION registrations")
+        _statusLabel->setText(tr("Created project map %1 and updated its FISSION settings")
             .arg(QString::fromStdString(request->map.mapName)));
         *_activeProject = std::move(updatedProject);
         refreshFileBrowser();
@@ -3526,7 +3538,7 @@ void MainWindow::createFissionProjectMap() {
         if (registrationFilesWritten) {
             std::string registrationRollbackError;
             if (!project::FissionMapProjectStore::save(*_activeProject, *existing, &registrationRollbackError)) {
-                error = std::string(exception.what()) + "; additionally, the previous FISSION registrations could not be restored: " + registrationRollbackError;
+                error = std::string(exception.what()) + "; additionally, the previous FISSION map settings could not be restored: " + registrationRollbackError;
             }
         }
         {
@@ -3570,6 +3582,7 @@ void MainWindow::showNewProjectDialog() {
     rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
+    recordRecentProject(*_activeProject);
     const std::u8string path = _activeProject->workspace().rootPath().u8string();
     showStatusMessage(QStringLiteral("Created project '%1' at %2")
         .arg(QString::fromStdString(_activeProject->descriptor().displayName),
@@ -3581,37 +3594,91 @@ void MainWindow::showOpenProjectDialog() {
     if (startDirectory.isEmpty()) {
         startDirectory = QDir::homePath();
     }
+    if (!_recentProjectEntries.isEmpty()) {
+        const QFileInfo recentInfo(_recentProjectEntries.front().second);
+        if (recentInfo.exists() && recentInfo.isDir()) {
+            startDirectory = recentInfo.absolutePath();
+        }
+    }
 
+    const QString workspaceRoot = QFileDialog::getExistingDirectory(
+        this,
+        tr("Open MUCK Project Folder"),
+        startDirectory,
+        QFileDialog::ShowDirsOnly);
+    if (!workspaceRoot.isEmpty()) {
+        openProjectAtPath(workspaceRoot);
+    }
+}
+
+void MainWindow::showOpenProjectFileDialog() {
+    QString startDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (startDirectory.isEmpty()) {
+        startDirectory = QDir::homePath();
+    }
+    if (!_recentProjectEntries.isEmpty()) {
+        const QFileInfo recentInfo(_recentProjectEntries.front().second);
+        if (recentInfo.exists() && recentInfo.isDir()) {
+            startDirectory = recentInfo.absolutePath();
+        }
+    }
     const QString descriptorFile = QFileDialog::getOpenFileName(
         this,
-        tr("Open MUCK Project"),
+        tr("Open MUCK Project Descriptor"),
         startDirectory,
-        tr("MUCK project descriptor (project.muck)"));
-    if (descriptorFile.isEmpty()) {
+        tr("MUCK project descriptor (project.muck)") + QStringLiteral(";;All files (*)"));
+    if (!descriptorFile.isEmpty()) {
+        openProjectAtPath(descriptorFile);
+    }
+}
+
+void MainWindow::openLastProject() {
+    if (_recentProjectEntries.isEmpty()) {
+        showOpenProjectDialog();
+        return;
+    }
+    openProjectAtPath(_recentProjectEntries.front().second);
+}
+
+void MainWindow::openProjectAtPath(const QString& selectedPath) {
+    if (selectedPath.isEmpty()) {
         return;
     }
 
-    const QByteArray utf8Path = descriptorFile.toUtf8();
-    const std::filesystem::path descriptorPath = util::pathFromUtf8(
+    const QByteArray utf8Path = selectedPath.toUtf8();
+    std::filesystem::path path = util::pathFromUtf8(
         std::string_view(utf8Path.constData(), static_cast<std::size_t>(utf8Path.size())));
-    if (descriptorPath.filename() != "project.muck") {
-        QMessageBox::warning(this, tr("Invalid Project File"),
-            tr("Select the project's project.muck file."));
+    std::error_code ec;
+    std::filesystem::path workspaceRoot;
+    if (std::filesystem::is_directory(path, ec) && !ec) {
+        workspaceRoot = path;
+    } else if (path.filename() == "project.muck") {
+        workspaceRoot = path.parent_path();
+    } else {
+        QMessageBox::warning(this, tr("Invalid Project Selection"),
+            tr("Choose the project folder or its project.muck file."));
         return;
     }
 
     std::string error;
-    std::optional<project::Project> opened = project::Project::open(descriptorPath.parent_path(), &error);
+    std::optional<project::Project> opened = project::Project::open(workspaceRoot, &error);
     if (!opened) {
         QMessageBox::warning(this, tr("Could Not Open Project"),
             QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        refreshRecentProjects();
         return;
     }
 
-    if (_activeProject
-        && _activeProject->workspace().rootPath() == opened->workspace().rootPath()) {
+    std::error_code activeError;
+    const auto activeRoot = _activeProject
+        ? std::filesystem::weakly_canonical(_activeProject->workspace().rootPath(), activeError)
+        : std::filesystem::path{};
+    activeError.clear();
+    const auto openedRoot = std::filesystem::weakly_canonical(opened->workspace().rootPath(), activeError);
+    if (_activeProject && !activeError && !activeRoot.empty() && activeRoot == openedRoot) {
         showStatusMessage(tr("Project '%1' is already open.")
             .arg(QString::fromStdString(opened->descriptor().displayName)));
+        recordRecentProject(*_activeProject);
         return;
     }
 
@@ -3619,14 +3686,136 @@ void MainWindow::showOpenProjectDialog() {
         return;
     }
     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
-    const std::u8string path = opened->workspace().rootPath().u8string();
+    const std::u8string pathUtf8 = opened->workspace().rootPath().u8string();
     _activeProject = std::move(opened);
     rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
+    recordRecentProject(*_activeProject);
     showStatusMessage(tr("Opened project '%1' at %2")
         .arg(projectName,
-             QString::fromUtf8(reinterpret_cast<const char*>(path.data()), static_cast<qsizetype>(path.size()))));
+             QString::fromUtf8(reinterpret_cast<const char*>(pathUtf8.data()), static_cast<qsizetype>(pathUtf8.size()))));
+}
+
+void MainWindow::recordRecentProject(const project::Project& project) {
+    std::filesystem::path root = project.workspace().rootPath();
+    std::error_code ec;
+    const auto canonical = std::filesystem::weakly_canonical(root, ec);
+    if (!ec && !canonical.empty()) {
+        root = canonical;
+    } else {
+        root = std::filesystem::absolute(root, ec).lexically_normal();
+    }
+    const std::u8string rootUtf8 = root.u8string();
+    const QString rootString = QString::fromUtf8(
+        reinterpret_cast<const char*>(rootUtf8.data()), static_cast<qsizetype>(rootUtf8.size()));
+
+    QStringList paths = QSettings().value(QStringLiteral("projects/recent")).toStringList();
+    paths.removeAll(rootString);
+    paths.prepend(rootString);
+    while (paths.size() > 10) {
+        paths.removeLast();
+    }
+    QSettings().setValue(QStringLiteral("projects/recent"), paths);
+    refreshRecentProjects();
+}
+
+void MainWindow::refreshRecentProjects() {
+    QList<QPair<QString, QString>> entries;
+    QStringList validPaths;
+    const QStringList storedPaths = QSettings().value(QStringLiteral("projects/recent")).toStringList();
+
+    for (const QString& storedPath : storedPaths) {
+        const QByteArray utf8Path = storedPath.toUtf8();
+        const auto root = util::pathFromUtf8(
+            std::string_view(utf8Path.constData(), static_cast<std::size_t>(utf8Path.size())));
+        std::string error;
+        const auto opened = project::Project::open(root, &error);
+        if (!opened) {
+            continue;
+        }
+
+        std::error_code ec;
+        auto normalizedRoot = std::filesystem::weakly_canonical(opened->workspace().rootPath(), ec);
+        if (ec || normalizedRoot.empty()) {
+            normalizedRoot = opened->workspace().rootPath().lexically_normal();
+        }
+        const std::u8string normalizedUtf8 = normalizedRoot.u8string();
+        const QString normalizedPath = QString::fromUtf8(
+            reinterpret_cast<const char*>(normalizedUtf8.data()), static_cast<qsizetype>(normalizedUtf8.size()));
+        if (validPaths.contains(normalizedPath)) {
+            continue;
+        }
+
+        entries.append(qMakePair(QString::fromStdString(opened->descriptor().displayName), normalizedPath));
+        validPaths.append(normalizedPath);
+        if (entries.size() >= 10) {
+            break;
+        }
+    }
+
+    if (validPaths != storedPaths) {
+        QSettings().setValue(QStringLiteral("projects/recent"), validPaths);
+    }
+    _recentProjectEntries = entries;
+
+    if (_recentProjectsMenu != nullptr) {
+        _recentProjectsMenu->clear();
+        for (const auto& entry : entries) {
+            QAction* action = _recentProjectsMenu->addAction(entry.first);
+            action->setToolTip(entry.second);
+            connect(action, &QAction::triggered, this, [this, root = entry.second] {
+                openProjectAtPath(root);
+            });
+        }
+        _recentProjectsMenu->setEnabled(!entries.isEmpty());
+        if (entries.isEmpty()) {
+            QAction* emptyAction = _recentProjectsMenu->addAction(tr("No recent projects"));
+            emptyAction->setEnabled(false);
+        }
+    }
+
+    if (_openLastProjectAction != nullptr) {
+        _openLastProjectAction->setEnabled(!entries.isEmpty());
+        _openLastProjectAction->setText(entries.isEmpty()
+            ? tr("Open Last Project")
+            : tr("Open Last Project: %1").arg(entries.front().first));
+    }
+    if (_welcomeWidget != nullptr) {
+        _welcomeWidget->setRecentProjects(entries);
+    }
+}
+
+void MainWindow::showFissionMapProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod()) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionMapProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, "Project Maps", QString::fromStdString(error));
+        return;
+    }
+
+    FissionMapProjectDialog dialog(_activeProject->descriptor(), *existing, _activeProject->workspace().rootPath(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const auto updated = dialog.takeUpdatedProject();
+    if (!updated) {
+        return;
+    }
+
+    if (!project::FissionMapProjectStore::save(*_activeProject, *updated, &error)) {
+        QtDialogs::showError(this, "Could Not Save Project Maps", QString::fromStdString(error));
+        return;
+    }
+
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION map and world-map settings for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
 }
 
 void MainWindow::showProjectPropertiesDialog() {
@@ -3657,6 +3846,7 @@ void MainWindow::showProjectPropertiesDialog() {
         _activeProject = std::move(updated);
         updateProjectActions();
         updateWindowTitle();
+        recordRecentProject(*_activeProject);
         showStatusMessage(tr("Saved properties for project '%1'.")
             .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
     } catch (const std::exception& exception) {
@@ -3687,6 +3877,9 @@ void MainWindow::updateProjectActions() {
     }
     if (_projectPropertiesAction != nullptr) {
         _projectPropertiesAction->setEnabled(hasProject);
+    }
+    if (_fissionMapProjectAction != nullptr) {
+        _fissionMapProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
 }
 

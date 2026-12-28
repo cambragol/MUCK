@@ -109,6 +109,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/NewProjectDialog.cpp
     ui/dialogs/NewFissionMapDialog.h
     ui/dialogs/NewFissionMapDialog.cpp
+    ui/dialogs/FissionMapProjectDialog.h
+    ui/dialogs/FissionMapProjectDialog.cpp
     ui/dialogs/ProjectPropertiesDialog.h
     ui/dialogs/ProjectPropertiesDialog.cpp
     ui/widgets/ProjectDependenciesEditor.h
