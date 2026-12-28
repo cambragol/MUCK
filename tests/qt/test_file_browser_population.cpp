@@ -58,18 +58,18 @@ TEST_CASE("FileBrowserPanel populates the tree with worker-computed metadata", "
     auto settings = std::make_shared<Settings>();
 
     FileBrowserPanel panel(resources, settings);
-    // The browser starts on "Only the mod's own files", which hides what the .dat archives
-    // provide; the checks below are about a DAT's entries, so show them. The switch is
-    // remembered (under the test app's own name), so the test leaves it as it found it.
-    QCheckBox* looseOnly = nullptr;
+    // Treat the loose fixture directory as the active project so the project-only
+    // filter can be verified independently of DAT archive filtering.
+    panel.setProjectContext(geck::test::dataDir(), {});
+    QCheckBox* projectOnly = nullptr;
     for (auto* box : panel.findChildren<QCheckBox*>()) {
-        if (box->text().startsWith(QStringLiteral("Only the mod's own files"))) {
-            looseOnly = box;
+        if (box->text().startsWith(QStringLiteral("Only show files owned"))) {
+            projectOnly = box;
         }
     }
-    REQUIRE(looseOnly != nullptr);
-    const QVariant rememberedLooseOnly = QSettings().value("fileBrowser/looseOnly");
-    looseOnly->setChecked(false);
+    REQUIRE(projectOnly != nullptr);
+    const QVariant rememberedProjectOnly = QSettings().value("fileBrowser/projectOnly");
+    projectOnly->setChecked(false);
 
     panel.loadFiles();
     REQUIRE(waitForPopulation(panel, 15000));
@@ -99,15 +99,18 @@ TEST_CASE("FileBrowserPanel populates the tree with worker-computed metadata", "
     CHECK(proNameArrived);
     CHECK(modelContains(model, 0, QStringLiteral("test_item_drug_radx.pro")));
 
-    // With the switch on, the DAT's files go and the loose folder's stay.
-    looseOnly->setChecked(true);
-    const QAbstractItemModel* looseModel = tree->model();
-    CHECK_FALSE(modelContains(looseModel, 0, QStringLiteral("hr_alltlk.frm")));
-    CHECK(modelContains(looseModel, 0, QStringLiteral("test_item_drug_radx.pro")));
+    // Project-only mode keeps the files supplied by the configured project root
+    // and hides resources supplied by the target game's DAT archive.
+    projectOnly->setChecked(true);
+    REQUIRE(waitForPopulation(panel, 15000));
+    const QAbstractItemModel* projectModel = tree->model();
+    CHECK_FALSE(modelContains(projectModel, 0, QStringLiteral("hr_alltlk.frm")));
+    CHECK(modelContains(projectModel, 0, QStringLiteral("test_item_drug_radx.pro")));
 
-    if (rememberedLooseOnly.isValid()) {
-        QSettings().setValue("fileBrowser/looseOnly", rememberedLooseOnly);
+    if (rememberedProjectOnly.isValid()) {
+        QSettings().setValue("fileBrowser/projectOnly", rememberedProjectOnly);
     } else {
-        QSettings().remove("fileBrowser/looseOnly");
+        QSettings().remove("fileBrowser/projectOnly");
     }
+
 }

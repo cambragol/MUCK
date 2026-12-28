@@ -3290,6 +3290,13 @@ QIcon MainWindow::themedIcon(const QString& iconPath) const {
 
 void MainWindow::refreshFileBrowser() {
     if (_fileBrowserPanel) {
+        std::filesystem::path projectRoot;
+        std::vector<std::string> dependencies;
+        if (_activeProject) {
+            projectRoot = _activeProject->workspace().rootPath();
+            dependencies = _activeProject->descriptor().dependencies;
+        }
+        _fileBrowserPanel->setProjectContext(projectRoot, dependencies);
         spdlog::debug("Refreshing file browser after data loading");
         _fileBrowserPanel->refreshFileList();
     }

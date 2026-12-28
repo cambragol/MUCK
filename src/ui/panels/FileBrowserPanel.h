@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <QStandardItem>
 #include <filesystem>
+#include <string>
 #include <vector>
 #include <QMenu>
 #include <QAction>
@@ -46,7 +47,10 @@ struct FileBrowserEntry {
     QString normalizedPath; //!< display path, relative to its providing mount
     QString extension;      //!< lowercase ".ext", empty when the file has none
     QString source;         //!< display label of the mount that provides the file
-    bool fromArchive = false; //!< provided by a .dat (the game's or another mod's), not a loose folder
+    QString sourcePath;     //!< physical directory or archive providing the winning copy
+    bool fromArchive = false; //!< provided by a .dat archive
+    bool fromProject = false; //!< winning source is inside the active project
+    bool external = false; //!< file was discovered outside the mounted resource set
 };
 
 /**
@@ -60,6 +64,8 @@ public:
 
     /// Directories the display paths are normalized against; set before the thread starts.
     void setNativeDirectories(std::vector<std::filesystem::path> dirs) { _nativeDirectories = std::move(dirs); }
+    void setProjectRoot(std::filesystem::path root) { _projectRoot = std::move(root); }
+    void setProjectDependencies(std::vector<std::string> dependencies) { _projectDependencies = std::move(dependencies); }
 
     std::atomic<bool> _shouldStop{ false };
 
@@ -82,6 +88,8 @@ private:
 
     std::shared_ptr<resource::GameResources> _resources;
     std::vector<std::filesystem::path> _nativeDirectories;
+    std::filesystem::path _projectRoot;
+    std::vector<std::string> _projectDependencies;
 };
 
 /**
@@ -153,6 +161,7 @@ public:
     // Search and filtering
     void setSearchFilter(const QString& filter);
     void setFileTypeFilter(const QString& fileType);
+    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies);
 
 signals:
     void fileSelected(const QString& filePath);
@@ -165,6 +174,7 @@ public slots:
     void onSearchTextChanged(const QString& text);
     void onFileTypeChanged(const QString& fileType);
     void onRefreshClicked();
+    void onBrowseExternalClicked();
     void onTreeItemClicked(const QModelIndex& index);
     void onTreeItemDoubleClicked(const QModelIndex& index);
 
@@ -199,6 +209,8 @@ private:
     void updateFileCount();
     void updateFileTypeComboBox();
     void exportFile(const QString& filePath);
+    void importExternalFile(const QString& filePath, const QString& relativePath);
+    bool entryMatchesScope(const FileBrowserEntry& entry) const;
     void executeScript(const QString& filePath);
     void openProEditor(const QString& filePath);
     void resizeNameColumnToContent();
@@ -226,8 +238,14 @@ private:
     QLineEdit* _searchLineEdit = nullptr;
     QComboBox* _fileTypeComboBox = nullptr;
     QPushButton* _refreshButton = nullptr;
-    QCheckBox* _looseOnlyCheckBox = nullptr; //!< hide what the .dat archives provide (the vanilla maps)
-    bool _looseOnly = false;
+    QCheckBox* _projectOnlyCheckBox = nullptr;
+    QComboBox* _sourceScopeComboBox = nullptr;
+    QPushButton* _browseExternalButton = nullptr;
+    bool _projectOnly = false;
+    QString _externalRoot;
+    std::vector<FileBrowserEntry> _externalEntries;
+    std::filesystem::path _projectRoot;
+    std::vector<std::string> _projectDependencies;
 
     // Tree view
     QTreeView* _treeView = nullptr;
