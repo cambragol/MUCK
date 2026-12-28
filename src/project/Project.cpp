@@ -176,6 +176,24 @@ bool Project::setDisplayName(std::string displayName, std::string* error)
     return true;
 }
 
+bool Project::setDependencies(std::vector<std::string> dependencies, std::string* error)
+{
+    ProjectDescriptor candidate = _descriptor;
+    candidate.dependencies = std::move(dependencies);
+    const auto issues = validateProjectDescriptor(candidate);
+    if (!issues.empty()) {
+        if (error != nullptr) {
+            *error = issues.front().field + ": " + issues.front().message;
+        }
+        return false;
+    }
+    _descriptor.dependencies = std::move(candidate.dependencies);
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
 bool Project::setInternalName(std::string internalName, std::string* error)
 {
     if (internalName == _descriptor.internalName) {

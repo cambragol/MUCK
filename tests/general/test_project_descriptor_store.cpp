@@ -29,6 +29,9 @@ ProjectDescriptor validDescriptor(TargetProfileId target = TargetProfileId::Fiss
     descriptor.version = "1.2.3";
     descriptor.target = target;
     descriptor.internalNameLocked = true;
+    if (const TargetProfile* profile = findTargetProfile(target); profile != nullptr && profile->supportsIndependentMods) {
+        descriptor.dependencies = { "basecontent", "utility_lib" };
+    }
     return descriptor;
 }
 
@@ -62,7 +65,71 @@ TEST_CASE("Project descriptor JSON round-trips all metadata and target profiles"
         CHECK(restored->version == descriptor.version);
         CHECK(restored->target == descriptor.target);
         CHECK(restored->internalNameLocked == descriptor.internalNameLocked);
+        CHECK(restored->dependencies == descriptor.dependencies);
     }
+}
+
+TEST_CASE("Project descriptor schema 2 requires a string-array dependencies field", "[project][descriptor][dependencies]")
+{
+    const std::string missingDependencies = R"({
+        "format":"muck-project",
+        "schemaVersion":2,
+        "projectId":"123e4567-e89b-42d3-a456-426614174000",
+        "displayName":"Test",
+        "internalName":"Test",
+        "author":"",
+        "description":"",
+        "version":"1.0.0",
+        "target":"fission-fallout2",
+        "internalNameLocked":false
+    })";
+    std::string error;
+    CHECK_FALSE(ProjectDescriptorStore::deserialize(missingDependencies, &error).has_value());
+    CHECK(error.find("dependencies") != std::string::npos);
+
+    const std::string wrongDependenciesType = R"({
+        "format":"muck-project",
+        "schemaVersion":2,
+        "projectId":"123e4567-e89b-42d3-a456-426614174000",
+        "displayName":"Test",
+        "internalName":"Test",
+        "author":"",
+        "description":"",
+        "version":"1.0.0",
+        "target":"fission-fallout2",
+        "internalNameLocked":false,
+        "dependencies":"basecontent"
+    })";
+    CHECK_FALSE(ProjectDescriptorStore::deserialize(wrongDependenciesType, &error).has_value());
+    CHECK(error.find("array") != std::string::npos);
+}
+
+TEST_CASE("Project descriptor schema 1 opens with no dependencies and upgrades on save", "[project][descriptor][migration]")
+{
+    const std::string legacy = R"({
+        "format":"muck-project",
+        "schemaVersion":1,
+        "projectId":"123e4567-e89b-42d3-a456-426614174000",
+        "displayName":"Legacy Project",
+        "internalName":"Legacy_Project",
+        "author":"",
+        "description":"",
+        "version":"0.1.0",
+        "target":"fission-fallout2",
+        "internalNameLocked":false
+    })";
+
+    std::string error;
+    const auto restored = ProjectDescriptorStore::deserialize(legacy, &error);
+    REQUIRE(restored.has_value());
+    CHECK(error.empty());
+    CHECK(restored->schemaVersion == kCurrentProjectSchemaVersion);
+    CHECK(restored->dependencies.empty());
+
+    const auto upgraded = ProjectDescriptorStore::serialize(*restored, &error);
+    REQUIRE(upgraded.has_value());
+    CHECK(upgraded->find("\"schemaVersion\": 2") != std::string::npos);
+    CHECK(upgraded->find("\"dependencies\": []") != std::string::npos);
 }
 
 TEST_CASE("Project save and open persist descriptor and workspace identity", "[project][descriptor][persistence]")
@@ -92,6 +159,7 @@ TEST_CASE("Project save and open persist descriptor and workspace identity", "[p
     CHECK(opened->descriptor().internalName == "A_Mod_01");
     CHECK(opened->descriptor().target == TargetProfileId::FissionSonora);
     CHECK(opened->descriptor().internalNameLocked);
+    CHECK(opened->descriptor().dependencies == std::vector<std::string>{ "basecontent", "utility_lib" });
     CHECK(opened->isFissionMod());
 
     CHECK_FALSE(opened->setInternalName("ChangedAfterReload", &error));
@@ -161,6 +229,68 @@ TEST_CASE("Project descriptor loading rejects unsupported schemas, targets and f
     wrongName.replace(namePosition, nameToken.size(), "Bad-Name");
     CHECK_FALSE(ProjectDescriptorStore::deserialize(wrongName, &error).has_value());
     CHECK(error.find("Internal name") != std::string::npos);
+}
+
+TEST_CASE("FISSION dependency metadata enforces names, uniqueness, target and runtime limits", "[project][descriptor][dependencies]")
+{
+    ProjectDescriptor descriptor = validDescriptor();
+    CHECK(validateProjectDescriptor(descriptor).empty());
+
+    descriptor.dependencies = { "BaseContent", "utility_lib" };
+    CHECK(validateProjectDescriptor(descriptor).empty());
+
+    descriptor.dependencies = { "bad-name" };
+    CHECK_FALSE(validateProjectDescriptor(descriptor).empty());
+
+    descriptor = validDescriptor();
+    descriptor.dependencies = { "BaseContent", "basecontent" };
+    CHECK_FALSE(validateProjectDescriptor(descriptor).empty());
+
+    descriptor = validDescriptor();
+    descriptor.dependencies = { descriptor.internalName };
+    CHECK_FALSE(validateProjectDescriptor(descriptor).empty());
+
+    descriptor = validDescriptor();
+    descriptor.dependencies = { std::string(kMaximumFissionDependencyNameLength, 'a') };
+    CHECK(validateProjectDescriptor(descriptor).empty());
+    descriptor.dependencies = { std::string(kMaximumFissionDependencyNameLength + 1, 'a') };
+    CHECK_FALSE(validateProjectDescriptor(descriptor).empty());
+
+    descriptor = validDescriptor();
+    descriptor.dependencies.clear();
+    for (std::size_t i = 0; i < kMaximumFissionDependencies; ++i) {
+        descriptor.dependencies.push_back("dependency_" + std::to_string(i));
+    }
+    CHECK(validateProjectDescriptor(descriptor).empty());
+    descriptor.dependencies.push_back("dependency_extra");
+    CHECK_FALSE(validateProjectDescriptor(descriptor).empty());
+
+    descriptor = validDescriptor(TargetProfileId::Fallout2);
+    descriptor.dependencies = { "basecontent" };
+    CHECK_FALSE(validateProjectDescriptor(descriptor).empty());
+}
+
+TEST_CASE("Project dependency setter validates and preserves the list", "[project][dependencies]")
+{
+    const fs::path root = testPath("project_dependencies_setter");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    Project project = Project::create(validDescriptor(), root);
+    std::string error;
+    REQUIRE(project.setDependencies({ "basecontent", "utility_lib" }, &error));
+    CHECK(error.empty());
+    CHECK(project.descriptor().dependencies == std::vector<std::string>{ "basecontent", "utility_lib" });
+
+    CHECK_FALSE(project.setDependencies({ "bad-name" }, &error));
+    CHECK_FALSE(error.empty());
+    CHECK(project.descriptor().dependencies == std::vector<std::string>{ "basecontent", "utility_lib" });
+
+    REQUIRE(project.save(&error));
+    const auto reopened = Project::open(root, &error);
+    REQUIRE(reopened.has_value());
+    CHECK(reopened->descriptor().dependencies == std::vector<std::string>{ "basecontent", "utility_lib" });
+    fs::remove_all(root, ec);
 }
 
 TEST_CASE("Failed project saves do not overwrite an existing valid descriptor", "[project][descriptor][persistence]")

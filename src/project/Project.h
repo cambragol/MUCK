@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "project/ProjectDescriptor.h"
 #include "project/ProjectWorkspace.h"
@@ -39,6 +40,10 @@ public:
 
     /// Display names can change without changing generated FISSION identifiers.
     [[nodiscard]] bool setDisplayName(std::string displayName, std::string* error = nullptr);
+
+    /// Replace the project's FISSION dependency list after validating names, limits
+    /// and target compatibility. Dependencies are stored as mod internal names.
+    [[nodiscard]] bool setDependencies(std::vector<std::string> dependencies, std::string* error = nullptr);
 
     /// The internal name is used by FISSION's generated-ID namespaces and package
     /// naming. Once content has used it, callers lock it to prevent accidental drift.

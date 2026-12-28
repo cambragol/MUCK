@@ -27,6 +27,8 @@ signals:
     void newMapRequested();
     /// The user asked to create a new MUCK project from the welcome screen.
     void newProjectRequested();
+    /// The user asked to open an existing MUCK project from the welcome screen.
+    void openProjectRequested();
     /// The user asked to open the map browser from the welcome screen.
     void browseMapsRequested();
     /// The user asked to open the world map from the welcome screen.
@@ -45,6 +47,7 @@ private:
     QLabel* _versionLabel;
     QPushButton* _newMapButton;
     QPushButton* _newProjectButton;
+    QPushButton* _openProjectButton;
     QPushButton* _browseButton;
     QPushButton* _worldMapButton;
     QPushButton* _preferencesButton;

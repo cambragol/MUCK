@@ -88,6 +88,18 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     _targetDescription->setWordWrap(true);
     form->addRow(QString(), _targetDescription);
 
+    _dependenciesContainer = new QWidget(this);
+    _dependenciesContainer->setObjectName(QStringLiteral("projectDependenciesSection"));
+    auto* dependenciesLayout = new QVBoxLayout(_dependenciesContainer);
+    dependenciesLayout->setContentsMargins(0, 0, 0, 0);
+    auto* dependenciesLabel = new QLabel(
+        tr("Other FISSION mods this project expects to be installed. Enter each mod's internal name. This is metadata only; FISSION does not automatically install or load them."), _dependenciesContainer);
+    dependenciesLabel->setWordWrap(true);
+    dependenciesLayout->addWidget(dependenciesLabel);
+    _dependenciesEditor = new ProjectDependenciesEditor(_dependenciesContainer);
+    dependenciesLayout->addWidget(_dependenciesEditor);
+    form->addRow(tr("Dependencies:"), _dependenciesContainer);
+
     _authorEdit = new QLineEdit(this);
     form->addRow(tr("Author:"), _authorEdit);
 
@@ -121,6 +133,7 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     connect(_targetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateTargetDescription(); });
     connect(_internalNameEdit, &QLineEdit::textEdited, this, [this] {
         _internalNameEdited = true;
+        _dependenciesEditor->setProjectInternalName(_internalNameEdit->text());
         if (!_workspaceEdited) {
             updateSuggestedWorkspace();
         }
@@ -131,6 +144,7 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     _displayNameEdit->setText(tr("My Fallout Mod"));
+    _dependenciesEditor->setProjectInternalName(_internalNameEdit->text());
     updateTargetDescription();
     _displayNameEdit->setFocus();
     resize(560, sizeHint().height());
@@ -147,6 +161,7 @@ void NewProjectDialog::updateSuggestedInternalName(const QString& displayName)
         return;
     }
     _internalNameEdit->setText(internalNameFromDisplayName(displayName));
+    _dependenciesEditor->setProjectInternalName(_internalNameEdit->text());
     if (!_workspaceEdited) {
         updateSuggestedWorkspace();
     }
@@ -174,6 +189,7 @@ void NewProjectDialog::updateTargetDescription()
     _targetDescription->setText(profile->supportsIndependentMods
         ? tr("Creates an independently loadable FISSION mod.")
         : tr("Creates a total-conversion package. It is not an independently loadable FISSION mod."));
+    _dependenciesContainer->setVisible(profile->supportsIndependentMods);
 }
 
 void NewProjectDialog::browseWorkspaceParent()
@@ -200,6 +216,10 @@ void NewProjectDialog::createProject()
     descriptor.description = _descriptionEdit->toPlainText().toStdString();
     descriptor.version = _versionEdit->text().toStdString();
     descriptor.target = static_cast<project::TargetProfileId>(_targetCombo->currentData().toInt());
+    const project::TargetProfile* profile = project::findTargetProfile(descriptor.target);
+    if (profile != nullptr && profile->supportsIndependentMods) {
+        descriptor.dependencies = _dependenciesEditor->dependencies();
+    }
 
     const std::filesystem::path workspacePath = pathFromQString(_workspaceEdit->text().trimmed());
     if (workspacePath.empty() || workspacePath.filename().empty()) {

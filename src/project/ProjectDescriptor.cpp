@@ -3,6 +3,7 @@
 #include <array>
 #include <cctype>
 #include <random>
+#include <string>
 
 namespace geck::project {
 namespace {
@@ -15,6 +16,27 @@ bool hasNonWhitespace(std::string_view value) noexcept
         }
     }
     return false;
+}
+
+bool equalsIgnoreCaseAscii(std::string_view left, std::string_view right) noexcept
+{
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        unsigned char a = static_cast<unsigned char>(left[i]);
+        unsigned char b = static_cast<unsigned char>(right[i]);
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<unsigned char>(a + ('a' - 'A'));
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<unsigned char>(b + ('a' - 'A'));
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -80,6 +102,11 @@ bool isValidInternalName(std::string_view value) noexcept
     return true;
 }
 
+bool isValidFissionModName(std::string_view value) noexcept
+{
+    return value.size() <= kMaximumFissionDependencyNameLength && isValidInternalName(value);
+}
+
 std::vector<DescriptorIssue> validateProjectDescriptor(const ProjectDescriptor& descriptor)
 {
     std::vector<DescriptorIssue> issues;
@@ -119,12 +146,58 @@ std::vector<DescriptorIssue> validateProjectDescriptor(const ProjectDescriptor& 
             "Project version cannot be empty",
         });
     }
-    if (findTargetProfile(descriptor.target) == nullptr) {
+    const TargetProfile* target = findTargetProfile(descriptor.target);
+    if (target == nullptr) {
         issues.push_back({
             DescriptorIssueCode::UnsupportedTarget,
             "target",
             "Project target profile is not supported by this MUCK version",
         });
+    }
+
+    if (!descriptor.dependencies.empty()) {
+        if (target == nullptr || !target->supportsIndependentMods) {
+            issues.push_back({
+                DescriptorIssueCode::InvalidDependencies,
+                "dependencies",
+                "FISSION mod dependencies are only supported by FISSION project targets",
+            });
+        }
+        if (descriptor.dependencies.size() > kMaximumFissionDependencies) {
+            issues.push_back({
+                DescriptorIssueCode::InvalidDependencies,
+                "dependencies",
+                "FISSION supports at most 16 mod dependencies",
+            });
+        }
+        for (std::size_t i = 0; i < descriptor.dependencies.size(); ++i) {
+            const std::string& dependency = descriptor.dependencies[i];
+            if (!isValidFissionModName(dependency)) {
+                issues.push_back({
+                    DescriptorIssueCode::InvalidDependencies,
+                    "dependencies[" + std::to_string(i) + "]",
+                    "Dependency names must contain 1-63 ASCII letters, digits or underscores",
+                });
+                continue;
+            }
+            if (equalsIgnoreCaseAscii(dependency, descriptor.internalName)) {
+                issues.push_back({
+                    DescriptorIssueCode::InvalidDependencies,
+                    "dependencies[" + std::to_string(i) + "]",
+                    "A project cannot depend on itself",
+                });
+            }
+            for (std::size_t previous = 0; previous < i; ++previous) {
+                if (equalsIgnoreCaseAscii(dependency, descriptor.dependencies[previous])) {
+                    issues.push_back({
+                        DescriptorIssueCode::InvalidDependencies,
+                        "dependencies[" + std::to_string(i) + "]",
+                        "Dependency names must be unique (case-insensitive)",
+                    });
+                    break;
+                }
+            }
+        }
     }
 
     return issues;

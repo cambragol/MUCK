@@ -10,8 +10,11 @@
 
 namespace geck::project {
 
-inline constexpr std::uint32_t kCurrentProjectSchemaVersion = 1;
+inline constexpr std::uint32_t kCurrentProjectSchemaVersion = 2;
+inline constexpr std::uint32_t kPreviousProjectSchemaVersion = 1;
 inline constexpr std::size_t kMaximumInternalNameLength = 64;
+inline constexpr std::size_t kMaximumFissionDependencyNameLength = 63;
+inline constexpr std::size_t kMaximumFissionDependencies = 16;
 
 /// Persistent project metadata. Serialization is deliberately kept separate from
 /// this domain model so the descriptor format can be reviewed independently.
@@ -25,6 +28,7 @@ struct ProjectDescriptor {
     std::string version = "0.1.0";
     TargetProfileId target = TargetProfileId::FissionFallout2;
     bool internalNameLocked = false;
+    std::vector<std::string> dependencies;
 };
 
 enum class DescriptorIssueCode {
@@ -34,6 +38,7 @@ enum class DescriptorIssueCode {
     InvalidInternalName,
     EmptyVersion,
     UnsupportedTarget,
+    InvalidDependencies,
 };
 
 struct DescriptorIssue {
@@ -52,6 +57,10 @@ struct DescriptorIssue {
 /// Only ASCII letters, digits and underscore are accepted. This avoids punctuation
 /// being discarded by some FISSION namespace-key normalizers.
 [[nodiscard]] bool isValidInternalName(std::string_view value) noexcept;
+
+/// FISSION mod names used in dependency metadata must be 1-63 ASCII letters,
+/// digits or underscores. FISSION stores at most 16 dependencies.
+[[nodiscard]] bool isValidFissionModName(std::string_view value) noexcept;
 
 /// Validate required metadata and target selection. Author and description are optional.
 [[nodiscard]] std::vector<DescriptorIssue> validateProjectDescriptor(

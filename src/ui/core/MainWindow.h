@@ -183,6 +183,10 @@ private slots:
     void updateModeDisplay(const QString& modeText, const QString& iconPath);
     void showPreferences();
     void showNewProjectDialog();
+    void showOpenProjectDialog();
+    void showProjectPropertiesDialog();
+    void closeActiveProject();
+    void updateProjectActions();
     void showAbout();
 
     // Tools menu: new art through the mod's tools/gecko_assets.py (ui/assets/ModToolsRunner.h).
@@ -371,6 +375,9 @@ private:
     // Menu items
     QMenuBar* _menuBar;
     QMenu* _fileMenu;
+    QMenu* _projectMenu = nullptr;
+    QAction* _closeProjectAction = nullptr;
+    QAction* _projectPropertiesAction = nullptr;
     QMenu* _editMenu;
     QMenu* _viewMenu;
     QMenu* _panelsMenu;

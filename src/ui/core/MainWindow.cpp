@@ -34,6 +34,7 @@
 #include "util/Constants.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/dialogs/NewProjectDialog.h"
+#include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
 #include "ui/dialogs/SpatialScriptDialog.h"
@@ -99,8 +100,10 @@
 #include <QSignalBlocker>
 #include <QTabWidget>
 #include <QFileDialog>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
@@ -283,6 +286,7 @@ void MainWindow::setupUI() {
     // Welcome widget is shown when no map is loaded; its buttons reuse the File-menu handlers.
     _welcomeWidget = new WelcomeWidget(this);
     connect(_welcomeWidget, &WelcomeWidget::newProjectRequested, this, &MainWindow::newProjectRequested);
+    connect(_welcomeWidget, &WelcomeWidget::openProjectRequested, this, &MainWindow::showOpenProjectDialog);
     connect(_welcomeWidget, &WelcomeWidget::newMapRequested, this, &MainWindow::newMapRequested);
     connect(_welcomeWidget, &WelcomeWidget::browseMapsRequested, this, &MainWindow::showMapBrowserDialog);
     // Go through the menu action rather than toggleWorldMap() directly, so its checked state keeps
@@ -534,6 +538,10 @@ void MainWindow::setupMenuBar() {
 
     _fileMenu = _menuBar->addMenu("&File");
     addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Project...", &MainWindow::newProjectRequested, QKeySequence("Ctrl+Shift+N"), "Create a new MUCK project");
+    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Project...", &MainWindow::showOpenProjectDialog, QKeySequence("Ctrl+Shift+O"), "Open an existing MUCK project");
+    _closeProjectAction = addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Project", &MainWindow::closeActiveProject, QKeySequence(), "Close the active MUCK project");
+    _closeProjectAction->setEnabled(false);
+    _fileMenu->addSeparator();
     addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Map", &MainWindow::newMapRequested, QKeySequence::New, "Create a new map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Map", &MainWindow::openMapRequested, QKeySequence::Open, "Open an existing map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Browse Maps...", &MainWindow::showMapBrowserDialog, QKeySequence("Ctrl+B"), "Browse available maps as thumbnails");
@@ -546,6 +554,13 @@ void MainWindow::setupMenuBar() {
 
     _fileMenu->addSeparator();
     addMenuAction(_fileMenu, ":/icons/actions/quit.svg", "&Quit", &QWidget::close, QKeySequence::Quit, "Exit the application");
+
+    _projectMenu = _menuBar->addMenu("&Project");
+    _projectPropertiesAction = addMenuAction(
+        _projectMenu, ":/icons/actions/settings.svg", "&Properties...",
+        &MainWindow::showProjectPropertiesDialog, QKeySequence(),
+        "Edit the active project's metadata and FISSION dependencies");
+    _projectPropertiesAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -3160,11 +3175,118 @@ void MainWindow::showNewProjectDialog() {
     }
 
     _activeProject = std::move(created);
+    updateProjectActions();
     updateWindowTitle();
     const std::u8string path = _activeProject->workspace().rootPath().u8string();
     showStatusMessage(QStringLiteral("Created project '%1' at %2")
         .arg(QString::fromStdString(_activeProject->descriptor().displayName),
              QString::fromUtf8(reinterpret_cast<const char*>(path.data()), static_cast<qsizetype>(path.size()))));
+}
+
+void MainWindow::showOpenProjectDialog() {
+    QString startDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (startDirectory.isEmpty()) {
+        startDirectory = QDir::homePath();
+    }
+
+    const QString descriptorFile = QFileDialog::getOpenFileName(
+        this,
+        tr("Open MUCK Project"),
+        startDirectory,
+        tr("MUCK project descriptor (project.muck)"));
+    if (descriptorFile.isEmpty()) {
+        return;
+    }
+
+    const QByteArray utf8Path = descriptorFile.toUtf8();
+    const std::filesystem::path descriptorPath = std::filesystem::u8path(
+        utf8Path.constData(), utf8Path.constData() + utf8Path.size());
+    if (descriptorPath.filename() != "project.muck") {
+        QMessageBox::warning(this, tr("Invalid Project File"),
+            tr("Select the project's project.muck file."));
+        return;
+    }
+
+    std::string error;
+    std::optional<project::Project> opened = project::Project::open(descriptorPath.parent_path(), &error);
+    if (!opened) {
+        QMessageBox::warning(this, tr("Could Not Open Project"),
+            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    if (_activeProject
+        && _activeProject->workspace().rootPath() == opened->workspace().rootPath()) {
+        showStatusMessage(tr("Project '%1' is already open.")
+            .arg(QString::fromStdString(opened->descriptor().displayName)));
+        return;
+    }
+
+    const QString projectName = QString::fromStdString(opened->descriptor().displayName);
+    const std::u8string path = opened->workspace().rootPath().u8string();
+    _activeProject = std::move(opened);
+    updateProjectActions();
+    updateWindowTitle();
+    showStatusMessage(tr("Opened project '%1' at %2")
+        .arg(projectName,
+             QString::fromUtf8(reinterpret_cast<const char*>(path.data()), static_cast<qsizetype>(path.size()))));
+}
+
+void MainWindow::showProjectPropertiesDialog() {
+    if (!_activeProject) {
+        return;
+    }
+
+    ProjectPropertiesDialog dialog(_activeProject->descriptor(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    std::optional<project::ProjectDescriptor> updatedDescriptor = dialog.takeUpdatedDescriptor();
+    if (!updatedDescriptor) {
+        return;
+    }
+
+    try {
+        project::Project updated = project::Project::create(
+            std::move(*updatedDescriptor), _activeProject->workspace().rootPath());
+        std::string error;
+        if (!updated.save(&error)) {
+            QMessageBox::warning(this, tr("Could Not Save Project Properties"),
+                QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+            return;
+        }
+
+        _activeProject = std::move(updated);
+        updateProjectActions();
+        updateWindowTitle();
+        showStatusMessage(tr("Saved properties for project '%1'.")
+            .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+    } catch (const std::exception& exception) {
+        QMessageBox::warning(this, tr("Invalid Project Properties"), QString::fromUtf8(exception.what()));
+    }
+}
+
+void MainWindow::closeActiveProject() {
+    if (!_activeProject) {
+        return;
+    }
+
+    const QString projectName = QString::fromStdString(_activeProject->descriptor().displayName);
+    _activeProject.reset();
+    updateProjectActions();
+    updateWindowTitle();
+    showStatusMessage(tr("Closed project '%1'.").arg(projectName));
+}
+
+void MainWindow::updateProjectActions() {
+    const bool hasProject = _activeProject.has_value();
+    if (_closeProjectAction != nullptr) {
+        _closeProjectAction->setEnabled(hasProject);
+    }
+    if (_projectPropertiesAction != nullptr) {
+        _projectPropertiesAction->setEnabled(hasProject);
+    }
 }
 
 void MainWindow::showPreferences() {

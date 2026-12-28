@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "project/Project.h"
+#include "ui/widgets/ProjectDependenciesEditor.h"
 
 QT_BEGIN_NAMESPACE
 class QComboBox;
@@ -37,6 +38,8 @@ private:
     QPlainTextEdit* _descriptionEdit = nullptr;
     QComboBox* _targetCombo = nullptr;
     QLabel* _targetDescription = nullptr;
+    QWidget* _dependenciesContainer = nullptr;
+    ProjectDependenciesEditor* _dependenciesEditor = nullptr;
     QLineEdit* _workspaceEdit = nullptr;
     bool _internalNameEdited = false;
     bool _workspaceEdited = false;

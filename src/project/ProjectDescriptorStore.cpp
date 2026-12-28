@@ -65,6 +65,30 @@ bool readBoolean(const Json& object, const char* key, bool& value, std::string* 
     return true;
 }
 
+bool readDependencies(const Json& object, std::vector<std::string>& dependencies, std::string* error)
+{
+    const auto it = object.find("dependencies");
+    if (it == object.end()) {
+        setError(error, "Missing required project descriptor field: dependencies");
+        return false;
+    }
+    if (!it->is_array()) {
+        setError(error, "Project descriptor field must be an array: dependencies");
+        return false;
+    }
+    dependencies.clear();
+    dependencies.reserve(it->size());
+    for (std::size_t i = 0; i < it->size(); ++i) {
+        const Json& entry = (*it)[i];
+        if (!entry.is_string()) {
+            setError(error, "Project descriptor dependency entries must be strings");
+            return false;
+        }
+        dependencies.push_back(entry.get<std::string>());
+    }
+    return true;
+}
+
 bool readSchemaVersion(const Json& object, std::uint32_t& value, std::string* error)
 {
     const auto it = object.find("schemaVersion");
@@ -177,6 +201,7 @@ std::optional<std::string> ProjectDescriptorStore::serialize(
     json["version"] = descriptor.version;
     json["target"] = std::string(target->key);
     json["internalNameLocked"] = descriptor.internalNameLocked;
+    json["dependencies"] = descriptor.dependencies;
 
     if (error != nullptr) {
         error->clear();
@@ -214,8 +239,17 @@ std::optional<ProjectDescriptor> ProjectDescriptorStore::deserialize(
     }
 
     ProjectDescriptor descriptor;
-    if (!readSchemaVersion(json, descriptor.schemaVersion, error)
-        || !readString(json, "projectId", descriptor.projectId, error)
+    if (!readSchemaVersion(json, descriptor.schemaVersion, error)) {
+        return std::nullopt;
+    }
+    const std::uint32_t loadedSchemaVersion = descriptor.schemaVersion;
+    if (loadedSchemaVersion != kPreviousProjectSchemaVersion
+        && loadedSchemaVersion != kCurrentProjectSchemaVersion) {
+        setError(error, "Unsupported project descriptor schema version");
+        return std::nullopt;
+    }
+
+    if (!readString(json, "projectId", descriptor.projectId, error)
         || !readString(json, "displayName", descriptor.displayName, error)
         || !readString(json, "internalName", descriptor.internalName, error)
         || !readString(json, "author", descriptor.author, error)
@@ -238,6 +272,15 @@ std::optional<ProjectDescriptor> ProjectDescriptorStore::deserialize(
     if (!readBoolean(json, "internalNameLocked", descriptor.internalNameLocked, error)) {
         return std::nullopt;
     }
+
+    if (loadedSchemaVersion >= kCurrentProjectSchemaVersion
+        && !readDependencies(json, descriptor.dependencies, error)) {
+        return std::nullopt;
+    }
+
+    // Schema 1 did not record dependencies. Opening it upgrades the in-memory
+    // descriptor so its next save writes the current schema with an empty list.
+    descriptor.schemaVersion = kCurrentProjectSchemaVersion;
 
     const auto issues = validateProjectDescriptor(descriptor);
     if (!issues.empty()) {

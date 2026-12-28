@@ -107,6 +107,10 @@ set(GECK_APP_SOURCES
     ui/dialogs/SettingsDialog.cpp
     ui/dialogs/NewProjectDialog.h
     ui/dialogs/NewProjectDialog.cpp
+    ui/dialogs/ProjectPropertiesDialog.h
+    ui/dialogs/ProjectPropertiesDialog.cpp
+    ui/widgets/ProjectDependenciesEditor.h
+    ui/widgets/ProjectDependenciesEditor.cpp
     ui/dialogs/ProEditorDialog.h
     ui/dialogs/ProEditorDialog.cpp
     ui/dialogs/InventoryViewerDialog.h
