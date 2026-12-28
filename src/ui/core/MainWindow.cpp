@@ -1905,6 +1905,9 @@ void MainWindow::connectFileBrowserSignals() {
         return;
     }
 
+    connect(_fileBrowserPanel, &FileBrowserPanel::statusMessageRequested,
+        this, [this](const QString& location) { showStatusMessage(location); });
+
     connect(_fileBrowserPanel, &FileBrowserPanel::fileDoubleClicked, this, [this](const QString& filePath) {
         if (filePath.endsWith(".map", Qt::CaseInsensitive)) {
             spdlog::debug("MainWindow: Opening map from file browser: {}", filePath.toStdString());
@@ -3033,6 +3036,53 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
 
     if (!maybeSaveChanges()) {
         return; // user cancelled — keep the current map instead of loading over it
+    }
+
+    if (_activeProject && !forceFilesystem) {
+        const auto source = _resourcesShared->files().sourceInfo(mapPath);
+        const std::filesystem::path projectRoot = _activeProject->workspace().rootPath().lexically_normal();
+        const bool alreadyProjectOwned = source
+            && source->kind == resource::MountedSourceInfo::Kind::Directory
+            && std::filesystem::absolute(source->sourcePath).lexically_normal() == projectRoot;
+        if (!alreadyProjectOwned) {
+            std::filesystem::path relativePath(mapPath);
+            if (relativePath.has_root_path()) {
+                relativePath = relativePath.relative_path();
+            }
+            relativePath = relativePath.lexically_normal();
+            if (!relativePath.empty() && !relativePath.is_absolute() && *relativePath.begin() != "..") {
+                const std::filesystem::path destination = projectRoot / relativePath;
+                std::error_code ec;
+                std::filesystem::create_directories(destination.parent_path(), ec);
+                if (ec) {
+                    QtDialogs::showError(this, tr("Could Not Import Resource"),
+                        QString::fromStdString(ec.message()));
+                    return;
+                }
+                if (!std::filesystem::exists(destination, ec)) {
+                    const auto bytes = _resourcesShared->files().readRawBytes(mapPath);
+                    if (!bytes) {
+                        QtDialogs::showError(this, tr("Could Not Import Resource"),
+                            tr("MUCK could not read the selected map from its mounted source."));
+                        return;
+                    }
+                    QFile output(QString::fromStdString(destination.string()));
+                    if (!output.open(QIODevice::WriteOnly)
+                        || output.write(reinterpret_cast<const char*>(bytes->data()),
+                            static_cast<qint64>(bytes->size())) != static_cast<qint64>(bytes->size())) {
+                        output.close();
+                        QFile::remove(QString::fromStdString(destination.string()));
+                        QtDialogs::showError(this, tr("Could Not Import Resource"),
+                            tr("MUCK could not write the project copy of the selected map."));
+                        return;
+                    }
+                    output.close();
+                    _resourcesShared->files().refresh();
+                    showStatusMessage(tr("Resource added to Project: %1")
+                        .arg(QString::fromStdString(destination.string())));
+                }
+            }
+        }
     }
 
     // Preserve the pre-project writable-data override for ordinary editing sessions. In a

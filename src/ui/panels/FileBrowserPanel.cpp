@@ -771,7 +771,8 @@ FileTreeItem* FileBrowserPanel::findOrCreateDirectory(FileTreeItem* parent, cons
         QStandardItem* child = parent->child(i, 0);
         FileTreeItem* treeItem = static_cast<FileTreeItem*>(child);
 
-        if (treeItem && treeItem->getType() == FileTreeItem::Directory && treeItem->text() == dirName) {
+        if (treeItem && treeItem->getType() == FileTreeItem::Directory
+            && treeItem->text().compare(dirName, Qt::CaseInsensitive) == 0) {
             return treeItem;
         }
     }
@@ -900,6 +901,20 @@ void FileBrowserPanel::onTreeItemClicked(const QModelIndex& index) {
         QString filePath = treeItem->getFilePath();
         spdlog::debug("FileBrowserPanel: File selected: {}", filePath.toStdString());
         Q_EMIT fileSelected(filePath);
+
+        const QString sourcePath = treeItem->data(Qt::UserRole + 4).toString();
+        const QString relativePath = treeItem->data(Qt::UserRole + 2).toString();
+        QString physicalPath;
+        if (treeItem->data(Qt::UserRole + 5).toBool()) {
+            physicalPath = QStringLiteral("%1 :: %2").arg(sourcePath, relativePath);
+        } else if (treeItem->data(Qt::UserRole + 1).toBool()) {
+            physicalPath = QDir(sourcePath).absoluteFilePath(relativePath);
+        } else if (!sourcePath.isEmpty()) {
+            physicalPath = QDir(sourcePath).absoluteFilePath(relativePath);
+        } else {
+            physicalPath = QFileInfo(filePath).absoluteFilePath();
+        }
+        Q_EMIT statusMessageRequested(QDir::toNativeSeparators(physicalPath));
     }
 }
 
@@ -930,10 +945,38 @@ void FileBrowserPanel::onTreeItemDoubleClicked(const QModelIndex& index) {
     // In Target & Dependencies, double-clicking an editable reference explicitly starts
     // a project override before handing the project-owned path to the normal editor flow.
     if (!fromProject) {
+        const QString relativePath = treeItem->data(Qt::UserRole + 2).toString();
+        if (external && scope == QLatin1String("all")) {
+            const bool editable = isEditableResource(filePath);
+            const auto answer = QMessageBox::question(this, tr("Import Resource into Project?"),
+                editable
+                    ? tr("This resource is outside your project. Would you like to import a copy into the project before opening it?\n\nThe original resource will not be modified.")
+                    : tr("This resource is outside your project. Would you like to import a copy into the project?\n\nThe original resource will not be modified."),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (answer != QMessageBox::Yes) {
+                return;
+            }
+            if (importExternalFile(filePath, relativePath, true,
+                    treeItem->data(Qt::UserRole + 5).toBool(),
+                    treeItem->data(Qt::UserRole + 4).toString(), false)) {
+                if (editable) {
+                    if (relativePath.endsWith(".pro", Qt::CaseInsensitive)) {
+                        openProEditor(relativePath);
+                    } else if (relativePath.endsWith(".map", Qt::CaseInsensitive)) {
+                        Q_EMIT fileDoubleClicked(relativePath);
+                    } else {
+                        const std::filesystem::path projectFile = _projectRoot
+                            / std::filesystem::path(relativePath.toStdString());
+                        Q_EMIT fileDoubleClicked(QString::fromStdString(projectFile.string()));
+                    }
+                }
+                refreshFileList();
+            }
+            return;
+        }
         if (scope != QLatin1String("target") || !isEditableResource(filePath)) {
             return;
         }
-        const QString relativePath = treeItem->data(Qt::UserRole + 2).toString();
         if (importExternalFile(filePath, relativePath, external, treeItem->data(Qt::UserRole + 5).toBool(),
                 treeItem->data(Qt::UserRole + 4).toString(), false)) {
             if (filePath.endsWith(".pro", Qt::CaseInsensitive)) {
@@ -1641,7 +1684,8 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
         return false;
     }
 
-    if (std::filesystem::exists(destination, ec)) {
+    const bool destinationAlreadyExists = std::filesystem::exists(destination, ec);
+    if (destinationAlreadyExists) {
         const auto answer = QMessageBox::question(this, tr("Replace Existing Resource?"),
             tr("The project already contains %1. Replace it?").arg(relativePath),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
@@ -1710,6 +1754,10 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
         refreshFileList();
     }
     _statusLabel->setText(tr("Imported %1 into the project").arg(relativePath));
+    if (!destinationAlreadyExists) {
+        Q_EMIT statusMessageRequested(tr("Resource added to Project: %1")
+            .arg(QDir::toNativeSeparators(QString::fromStdString(destination.string()))));
+    }
     return true;
 }
 

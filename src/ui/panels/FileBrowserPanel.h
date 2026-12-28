@@ -167,6 +167,7 @@ public:
 
 signals:
     void fileSelected(const QString& filePath);
+    void statusMessageRequested(const QString& absolutePath);
     void fileDoubleClicked(const QString& filePath);
     void fileExportRequested(const QString& filePath);
     /// Carries a Luau script's *source* (read from the VFS), to be loaded into the Script Console.

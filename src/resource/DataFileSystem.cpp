@@ -212,7 +212,7 @@ namespace {
             if (label.empty()) {
                 label = nativePath.generic_string();
             }
-            return MountedSourceInfo{ MountedSourceInfo::Kind::Directory, nativePath, "Native (" + label + ")" };
+            return MountedSourceInfo{ MountedSourceInfo::Kind::Directory, nativePath, "Folder (" + label + ")" };
         }
 
         return MountedSourceInfo{ MountedSourceInfo::Kind::Directory, std::filesystem::path(fileSystem->BasePath()), "VFS" };
