@@ -80,7 +80,8 @@ public:
     void openMap();
     /// Save the current map. If it already points at a real file (saved before, or opened from one), it
     /// writes straight there with no dialog; otherwise it behaves like Save As, defaulting the dialog to
-    /// `defaultDir` (the writable data path's maps/ folder). Returns true on a successful write, false if
+    /// `defaultDir` (the active project's maps/ folder, or the writable data path's
+    /// maps/ when no project is open). Returns true on a successful write, false if
     /// the user cancelled or the write failed.
     bool saveMap(const std::filesystem::path& defaultDir = {});
     /// Whether "Save" may write straight to `mapPath` rather than prompting: true only for a real,

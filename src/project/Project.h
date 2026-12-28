@@ -35,6 +35,8 @@ public:
     [[nodiscard]] const ProjectDescriptor& descriptor() const noexcept;
     [[nodiscard]] const ProjectWorkspace& workspace() const noexcept;
     [[nodiscard]] const TargetProfile& targetProfile() const;
+    /// Absolute paths to the resource roots owned by this project, in target-profile order.
+    [[nodiscard]] std::vector<std::filesystem::path> resourceDirectories() const;
     [[nodiscard]] bool isFissionMod() const;
     [[nodiscard]] bool isTotalConversion() const;
 

@@ -883,7 +883,7 @@ bool EditorWidget::saveMapAs(const std::filesystem::path& defaultDir) {
         return false;
     }
 
-    // Default to <writable data path>/maps/<filename> when one exists; an absolute suggestion
+    // Default to the caller's maps/<filename> destination when one exists; an absolute suggestion
     // deliberately overrides the dialog's last-used directory.
     const std::string filename = _session.map()->filename();
     const QString suggested = defaultDir.empty()

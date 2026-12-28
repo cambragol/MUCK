@@ -196,3 +196,23 @@ TEST_CASE("Project creation rejects invalid descriptors and empty workspace root
 
     CHECK_THROWS(ProjectWorkspace(fs::path{}));
 }
+
+
+TEST_CASE("Project exposes target resource directories", "[project]")
+{
+    ProjectDescriptor descriptor;
+    descriptor.displayName = "Resource Paths";
+    descriptor.internalName = "resource_paths";
+    descriptor.target = TargetProfileId::FissionFallout2;
+    const fs::path root = fs::path(GECK_TEST_TMP_DIR) / "project_resource_paths";
+    const Project project = Project::create(descriptor, root);
+
+    const auto paths = project.resourceDirectories();
+    REQUIRE(paths.size() == 6);
+    CHECK(paths[0] == fs::absolute(root / "art").lexically_normal());
+    CHECK(paths[1] == fs::absolute(root / "data").lexically_normal());
+    CHECK(paths[2] == fs::absolute(root / "maps").lexically_normal());
+    CHECK(paths[3] == fs::absolute(root / "scripts").lexically_normal());
+    CHECK(paths[4] == fs::absolute(root / "sound").lexically_normal());
+    CHECK(paths[5] == fs::absolute(root / "text").lexically_normal());
+}

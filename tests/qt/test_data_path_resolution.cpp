@@ -138,6 +138,40 @@ TEST_CASE("DataFileSystem handles multiple addDataPath calls", "[paths][dfs]") {
     REQUIRE(dfs.exists("data/maps/map2.map"));
 }
 
+TEST_CASE("A project workspace mount preserves maps paths and overrides base-game maps", "[paths][dfs][project]") {
+    QTemporaryDir base;
+    QTemporaryDir project;
+    REQUIRE(base.isValid());
+    REQUIRE(project.isValid());
+
+    // A project has the same top-level resource layout as the game, but no engine DATs.
+    createFallout2DataLayout(base, "", true);
+    createFallout2DataLayout(project, "", true);
+    touchFile(base, "maps/shared.map");
+    touchFile(project, "maps/shared.map");
+    touchFile(project, "maps/project_only.map");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(base));
+    dfs.addDataPath(rootPath(project));
+
+    REQUIRE(dfs.exists("maps/shared.map"));
+    const auto source = dfs.sourceInfo("maps/shared.map");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath.lexically_normal() == rootPath(project).lexically_normal());
+
+    const auto maps = dfs.list("*.map");
+    bool hasProjectRelativePath = false;
+    bool hasStrippedPath = false;
+    for (const auto& map : maps) {
+        const auto relative = map.has_root_directory() ? map.relative_path() : map;
+        hasProjectRelativePath = hasProjectRelativePath || relative == "maps/shared.map";
+        hasStrippedPath = hasStrippedPath || relative == "shared.map";
+    }
+    CHECK(hasProjectRelativePath);
+    CHECK_FALSE(hasStrippedPath);
+}
+
 TEST_CASE("DataFileSystem clear removes all mounted paths", "[paths][dfs]") {
     QTemporaryDir root;
     REQUIRE(root.isValid());

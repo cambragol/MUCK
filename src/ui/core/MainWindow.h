@@ -327,12 +327,14 @@ private:
     void replaceDockPanelWidget(QDockWidget* dock, QWidget* panel, QSizePolicy::Policy verticalPolicy);
     void rebuildResourcePanels();
     void rebuildGameResourcesFromSettings();
+    [[nodiscard]] std::vector<std::filesystem::path> activeProjectResourcePaths() const;
+    bool prepareForProjectSwitch();
+    void updateMapActions();
     // Once the mod tools have made their working copy of the game (under @p root), offer to read the game
     // from it: its data paths become gecko's (what `python foc.py edit` does), now or at the next start.
     void offerToReadWorkingCopy(const std::filesystem::path& root);
 
-    // The writable data path's maps/ folder (created if needed), used as the default save target; empty
-    // when no writable Data Path is configured.
+    // The active project's maps/ folder when a project is open; otherwise the writable data path's maps/.
     std::filesystem::path writableMapsDir() const;
     // Post-save housekeeping shared by Save / Save As: flush map-name edits, clear the modified flag, and
     // refresh the title (which also picks up a Save As rename).
@@ -378,6 +380,9 @@ private:
     QMenu* _projectMenu = nullptr;
     QAction* _closeProjectAction = nullptr;
     QAction* _projectPropertiesAction = nullptr;
+    QAction* _saveMapAction = nullptr;
+    QAction* _saveMapAsAction = nullptr;
+    QAction* _closeMapAction = nullptr;
     QMenu* _editMenu;
     QMenu* _viewMenu;
     QMenu* _panelsMenu;

@@ -19,7 +19,8 @@ namespace resource {
 class DataPathLoader : public Loader {
 public:
     explicit DataPathLoader(std::shared_ptr<resource::GameResources> resources,
-        const std::vector<std::filesystem::path>& dataPaths);
+        const std::vector<std::filesystem::path>& dataPaths,
+        const std::vector<std::filesystem::path>& projectPaths = {});
     ~DataPathLoader() override;
 
     void init() override;
@@ -32,6 +33,7 @@ public:
 private:
     std::shared_ptr<resource::GameResources> _resources;
     std::vector<std::filesystem::path> _dataPaths;
+    std::vector<std::filesystem::path> _projectPaths;
     std::atomic<bool> _done{ false };
     bool _hasError{ false };
     std::string _errorMessage;

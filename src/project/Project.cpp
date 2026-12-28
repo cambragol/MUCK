@@ -151,6 +151,16 @@ const TargetProfile& Project::targetProfile() const
     return *profile;
 }
 
+std::vector<std::filesystem::path> Project::resourceDirectories() const
+{
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(targetProfile().workspaceDirectories.size());
+    for (const std::string_view directory : targetProfile().workspaceDirectories) {
+        paths.push_back(_workspace.rootPath() / std::filesystem::path(directory));
+    }
+    return paths;
+}
+
 bool Project::isFissionMod() const
 {
     return targetProfile().packageKind == PackageKind::FissionMod;

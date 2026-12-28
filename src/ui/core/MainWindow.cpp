@@ -51,6 +51,7 @@
 #include "ui/assets/ModAssetAction.h"
 #include "ui/assets/ModToolsRunner.h"
 #include "ui/theme/ThemeManager.h"
+#include "resource/DataFileSystem.h"
 #include "resource/GameResources.h"
 #include "state/loader/MapLoader.h"
 #include "state/loader/DataPathLoader.h"
@@ -77,6 +78,7 @@
 #include "ui/IconHelper.h"
 
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <functional>
 
@@ -121,6 +123,67 @@
 namespace geck {
 
 namespace {
+    std::string lowerAscii(std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        return value;
+    }
+
+    bool relativePathWithin(const std::filesystem::path& root,
+        const std::filesystem::path& path, std::filesystem::path& relative) {
+        relative = path.lexically_relative(root);
+        if (relative.empty() || relative.is_absolute()) {
+            return false;
+        }
+        for (const auto& part : relative) {
+            if (part == "..") {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::optional<std::filesystem::path> projectRootContainingMap(
+        const std::filesystem::path& mapPath, std::filesystem::path& relativeMapPath) {
+        for (std::filesystem::path directory = mapPath.parent_path(); !directory.empty();) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(directory / "project.muck", ec)) {
+                if (relativePathWithin(directory, mapPath, relativeMapPath)) {
+                    auto first = relativeMapPath.begin();
+                    if (first != relativeMapPath.end() && lowerAscii(first->string()) == "maps") {
+                        return directory;
+                    }
+                }
+                return std::nullopt;
+            }
+            const std::filesystem::path parent = directory.parent_path();
+            if (parent == directory) {
+                break;
+            }
+            directory = parent;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::filesystem::path> mountedVfsPathForFile(
+        const resource::DataFileSystem& files, const std::filesystem::path& filePath) {
+        const auto mounts = files.mounts();
+        for (auto it = mounts.rbegin(); it != mounts.rend(); ++it) {
+            if (it->kind != resource::MountedSourceInfo::Kind::Directory) {
+                continue;
+            }
+            std::filesystem::path relative;
+            if (relativePathWithin(it->sourcePath, filePath, relative)) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(filePath, ec)) {
+                    return relative;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     // The four operations the unified Add/Remove Blocker toolbar dropdown offers, shared by
     // setupToolModeActions (builds the menu), applyBlockerTool (activates the chosen one) and
     // syncToolModeActions (mirrors the active tool back into the button/menu state).
@@ -275,6 +338,7 @@ void MainWindow::setEditorWidget(std::unique_ptr<EditorWidget> editorWidget) {
 
     QTimer::singleShot(50, this, &MainWindow::updatePanelMenuActions);
     updateUndoRedoActions();
+    updateMapActions();
     updateFillSelectionAction();
     refreshCompleteness();
 }
@@ -326,6 +390,7 @@ void MainWindow::connectMenuSignals() {
                 setEditorWidget(std::move(editorWidget));
                 _currentEditorWidget->createNewMap();
             }
+            updateMapActions();
             // The new map is clean; refresh the title to its name.
             _mapModified = false;
             updateWindowTitle();
@@ -545,9 +610,10 @@ void MainWindow::setupMenuBar() {
     addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Map", &MainWindow::newMapRequested, QKeySequence::New, "Create a new map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Map", &MainWindow::openMapRequested, QKeySequence::Open, "Open an existing map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Browse Maps...", &MainWindow::showMapBrowserDialog, QKeySequence("Ctrl+B"), "Browse available maps as thumbnails");
-    addMenuAction(_fileMenu, ":/icons/actions/save.svg", "&Save Map", &MainWindow::saveMapRequested, QKeySequence::Save, "Save current map");
-    addMenuAction(_fileMenu, ":/icons/actions/save.svg", "Save Map &As...", &MainWindow::saveMapAsRequested, QKeySequence::SaveAs, "Save the current map to a chosen file");
-    addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Map", &MainWindow::closeMapRequested, QKeySequence::Close, "Close the current map and return to the welcome screen");
+    _saveMapAction = addMenuAction(_fileMenu, ":/icons/actions/save.svg", "&Save Map", &MainWindow::saveMapRequested, QKeySequence::Save, "Save current map");
+    _saveMapAsAction = addMenuAction(_fileMenu, ":/icons/actions/save.svg", "Save Map &As...", &MainWindow::saveMapAsRequested, QKeySequence::SaveAs, "Save the current map to a chosen file");
+    _closeMapAction = addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Map", &MainWindow::closeMapRequested, QKeySequence::Close, "Close the current map and return to the welcome screen");
+    updateMapActions();
 
     _fileMenu->addSeparator();
     addMenuAction(_fileMenu, ":/icons/actions/settings.svg", "&Preferences...", &MainWindow::showPreferences, QKeySequence::Preferences, "Open application preferences");
@@ -1622,6 +1688,8 @@ void MainWindow::startThumbnailPrewarm() {
 
     auto dataPaths = _settings->getDataPaths();
     util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
+    const auto projectPaths = activeProjectResourcePaths();
+    dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
     if (dataPaths.empty()) {
         return;
     }
@@ -1981,7 +2049,8 @@ void MainWindow::rebuildGameResourcesFromSettings() {
     auto loadingWidget = std::make_unique<LoadingWidget>(this);
     loadingWidget->setWindowTitle("Reloading Game Data");
 
-    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths);
+    const auto projectPaths = activeProjectResourcePaths();
+    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths, projectPaths);
     DataPathLoader* loaderPtr = loader.get();
     loadingWidget->addLoader(std::move(loader));
     loadingWidget->exec();
@@ -2100,15 +2169,55 @@ void MainWindow::setMapModified(bool modified) {
     updateWindowTitle(); // refresh the "*" in the title (and the native marker)
 }
 
+std::vector<std::filesystem::path> MainWindow::activeProjectResourcePaths() const {
+    std::vector<std::filesystem::path> paths;
+    if (!_activeProject) {
+        return paths;
+    }
+    // Mount the workspace root once. Mounting art/, data/, maps/, etc. separately strips
+    // those directory names from VFS paths (maps/foo.map becomes foo.map), creating
+    // duplicate identities and breaking project-relative load/save resolution.
+    paths.push_back(_activeProject->workspace().rootPath());
+    return paths;
+}
+
+bool MainWindow::prepareForProjectSwitch() {
+    if (hasActiveMap() && !maybeSaveChanges()) {
+        return false;
+    }
+    if (hasActiveMap()) {
+        closeCurrentMap();
+    }
+    return true;
+}
+
+void MainWindow::updateMapActions() {
+    const bool enabled = hasActiveMap() && _currentEditorWidget->getMap() != nullptr;
+    if (_saveMapAction) {
+        _saveMapAction->setEnabled(enabled);
+    }
+    if (_saveMapAsAction) {
+        _saveMapAsAction->setEnabled(enabled);
+    }
+    if (_closeMapAction) {
+        _closeMapAction->setEnabled(enabled);
+    }
+}
+
 std::filesystem::path MainWindow::writableMapsDir() const {
-    if (!_settings) {
+    if (!_activeProject && !_settings) {
         return {};
     }
-    const auto root = _settings->resolveWritableDataPath();
-    if (!root) {
-        return {}; // no writable Data Path -> the save dialog falls back to its last-used directory
+    std::filesystem::path mapsDir;
+    if (_activeProject) {
+        mapsDir = _activeProject->workspace().rootPath() / "maps";
+    } else {
+        const auto root = _settings->resolveWritableDataPath();
+        if (!root) {
+            return {}; // no writable Data Path -> the save dialog falls back to its last-used directory
+        }
+        mapsDir = *root / "maps";
     }
-    const std::filesystem::path mapsDir = *root / "maps";
     std::error_code ec;
     std::filesystem::create_directories(mapsDir, ec); // so the save dialog can default into it
     if (!std::filesystem::is_directory(mapsDir, ec)) {
@@ -2867,29 +2976,82 @@ void MainWindow::updateElevationMenu(Map* map) {
 }
 
 void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool forceFilesystem) {
+    std::string mapPath = requestedPath;
+
+    // A map chosen from inside a project carries enough information to identify its owner.
+    // Activate that project before loading so project resources and save destinations are active.
+    if (forceFilesystem) {
+        std::error_code ec;
+        const std::filesystem::path selectedPath = std::filesystem::absolute(
+            std::filesystem::path(requestedPath), ec).lexically_normal();
+        if (!ec && std::filesystem::is_regular_file(selectedPath, ec)) {
+            std::filesystem::path relativeProjectMap;
+            const auto projectRoot = projectRootContainingMap(selectedPath, relativeProjectMap);
+            if (projectRoot) {
+                const std::filesystem::path normalizedRoot = std::filesystem::absolute(*projectRoot).lexically_normal();
+                const bool alreadyActive = _activeProject
+                    && _activeProject->workspace().rootPath().lexically_normal() == normalizedRoot;
+                if (!alreadyActive) {
+                    std::string error;
+                    auto opened = project::Project::open(normalizedRoot, &error);
+                    if (!opened) {
+                        QtDialogs::showWarning(this, tr("Could Not Open Project"),
+                            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+                        return;
+                    }
+                    if (!prepareForProjectSwitch()) {
+                        return;
+                    }
+                    const QString projectName = QString::fromStdString(opened->descriptor().displayName);
+                    _activeProject = std::move(opened);
+                    rebuildGameResourcesFromSettings();
+                    updateProjectActions();
+                    updateWindowTitle();
+                    showStatusMessage(tr("Opened project '%1'.").arg(projectName));
+                }
+
+                mapPath = relativeProjectMap.generic_string();
+                forceFilesystem = false;
+            }
+        }
+    }
+
+    // When a project is active, an absolute path selected from a mounted game-data folder
+    // must be resolved through the VFS. That lets a project override win and prevents Save
+    // from writing back into the read-only base-game installation.
+    if (forceFilesystem && _activeProject) {
+        std::error_code ec;
+        const std::filesystem::path selectedPath = std::filesystem::absolute(
+            std::filesystem::path(requestedPath), ec).lexically_normal();
+        if (!ec) {
+            if (auto vfsPath = mountedVfsPathForFile(_resourcesShared->files(), selectedPath)) {
+                mapPath = vfsPath->generic_string();
+                forceFilesystem = false;
+            }
+        }
+    }
+
     if (!maybeSaveChanges()) {
         return; // user cancelled — keep the current map instead of loading over it
     }
 
-    // One copy of each map: when the save folder (the highest-priority data path's maps/)
-    // holds a map of this name, that file is the one opened and saved, whichever copy was
-    // picked (an older copy in another data folder, a recent-files entry, a VFS path).
-    std::string mapPath = requestedPath;
-    if (const auto masterDir = writableMapsDir(); !masterDir.empty()) {
-        std::error_code ec;
-        const std::filesystem::path requested(requestedPath);
-        const std::filesystem::path master = masterDir / requested.filename();
-        if (std::filesystem::is_regular_file(master, ec)) {
-            std::error_code eq;
-            const bool same = std::filesystem::equivalent(requested, master, eq);
-            if (!same) {
-                spdlog::info("Opening {} from the save folder ({}) instead of {}", requested.filename().string(),
-                    master.string(), requestedPath);
-                mapPath = master.string();
-                forceFilesystem = true;
+    // Preserve the pre-project writable-data override for ordinary editing sessions. In a
+    // project session the VFS overlay itself selects the winning project copy instead.
+    if (!_activeProject) {
+        if (const auto saveMapsDir = writableMapsDir(); !saveMapsDir.empty()) {
+            std::error_code ec;
+            const std::filesystem::path requested(requestedPath);
+            const std::filesystem::path saveCopy = saveMapsDir / requested.filename();
+            if (std::filesystem::is_regular_file(saveCopy, ec)) {
+                std::error_code equivalentError;
+                if (!std::filesystem::equivalent(requested, saveCopy, equivalentError)) {
+                    mapPath = saveCopy.string();
+                    forceFilesystem = true;
+                }
             }
         }
     }
+
     spdlog::debug("MainWindow: Handling request to load map: {} (filesystem: {})", mapPath, forceFilesystem);
 
     auto loadingWidget = std::make_unique<LoadingWidget>(this);
@@ -2898,8 +3060,25 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
     // MapLoader is Qt-free; LoadingWidget owns it once added, so the callback uses
     // a handle to read its error message and present it here on the main thread.
     auto loaderHandle = std::make_shared<MapLoader*>(nullptr);
-    auto mapLoader = std::make_unique<MapLoader>(_resourcesShared, mapPath, -1, forceFilesystem, [this, loaderHandle](auto map) {
+    auto mapLoader = std::make_unique<MapLoader>(_resourcesShared, mapPath, -1, forceFilesystem, [this, loaderHandle, mapPath, forceFilesystem](auto map) {
         if (map) {
+            if (_activeProject && !forceFilesystem) {
+                if (const auto source = _resourcesShared->files().sourceInfo(mapPath);
+                    source && source->kind == resource::MountedSourceInfo::Kind::Directory) {
+                    const std::filesystem::path projectRoot = _activeProject->workspace().rootPath().lexically_normal();
+                    if (std::filesystem::absolute(source->sourcePath).lexically_normal() == projectRoot) {
+                        std::filesystem::path relativePath(mapPath);
+                        if (relativePath.has_root_directory()) {
+                            relativePath = relativePath.relative_path();
+                        }
+                        const std::filesystem::path projectFile = (projectRoot / relativePath).lexically_normal();
+                        std::error_code ec;
+                        if (std::filesystem::is_regular_file(projectFile, ec)) {
+                            map->setPath(projectFile);
+                        }
+                    }
+                }
+            }
             auto editorWidget = std::make_unique<EditorWidget>(*_resourcesShared, std::move(map));
             setEditorWidget(std::move(editorWidget));
         } else if (*loaderHandle && (*loaderHandle)->hasError()) {
@@ -3156,6 +3335,7 @@ void MainWindow::closeCurrentMap() {
 
     spdlog::debug("Current map closed successfully");
     updateUndoRedoActions();
+    updateMapActions();
     refreshCompleteness();
 }
 
@@ -3174,7 +3354,11 @@ void MainWindow::showNewProjectDialog() {
         return;
     }
 
+    if (!prepareForProjectSwitch()) {
+        return;
+    }
     _activeProject = std::move(created);
+    rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
     const std::u8string path = _activeProject->workspace().rootPath().u8string();
@@ -3222,9 +3406,13 @@ void MainWindow::showOpenProjectDialog() {
         return;
     }
 
+    if (!prepareForProjectSwitch()) {
+        return;
+    }
     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
     const std::u8string path = opened->workspace().rootPath().u8string();
     _activeProject = std::move(opened);
+    rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
     showStatusMessage(tr("Opened project '%1' at %2")
@@ -3272,8 +3460,12 @@ void MainWindow::closeActiveProject() {
         return;
     }
 
+    if (!prepareForProjectSwitch()) {
+        return;
+    }
     const QString projectName = QString::fromStdString(_activeProject->descriptor().displayName);
     _activeProject.reset();
+    rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
     showStatusMessage(tr("Closed project '%1'.").arg(projectName));
@@ -4078,6 +4270,8 @@ void MainWindow::showMapBrowserDialog() {
         if (game.isEmpty()) {
             dataPaths = _settings->getDataPaths();
             util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
+            const auto projectPaths = activeProjectResourcePaths();
+            dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
         } else {
             const auto picked = std::find_if(others.begin(), others.end(), [&game](const auto& g) { return g.id == game; });
             const QString label = picked != others.end() ? picked->label : game;
