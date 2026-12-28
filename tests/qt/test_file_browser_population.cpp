@@ -7,6 +7,11 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QTreeView>
+#include <QComboBox>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QFileInfo>
+#include <QDir>
 
 #include "resource/GameResources.h"
 #include "support/Fixtures.h"
@@ -31,6 +36,21 @@ bool modelContains(const QAbstractItemModel* model, int column, const QString& n
         }
     }
     return false;
+}
+
+QModelIndex findFileIndex(const QAbstractItemModel* model, const QString& needle,
+    const QModelIndex& parent = QModelIndex()) {
+    for (int row = 0; row < model->rowCount(parent); ++row) {
+        const QModelIndex nameIndex = model->index(row, 0, parent);
+        if (nameIndex.data().toString() == needle) {
+            return nameIndex;
+        }
+        const QModelIndex nested = findFileIndex(model, needle, nameIndex);
+        if (nested.isValid()) {
+            return nested;
+        }
+    }
+    return {};
 }
 
 // The population is asynchronous (loader worker thread, then the chunked tree build);
@@ -113,4 +133,69 @@ TEST_CASE("FileBrowserPanel populates the tree with worker-computed metadata", "
         QSettings().remove("fileBrowser/projectOnly");
     }
 
+}
+
+
+TEST_CASE("FileBrowserPanel imports mounted reference resources into the project", "[qt][filebrowser]") {
+    const QVariant rememberedProjectOnly = QSettings().value("fileBrowser/projectOnly");
+    QSettings().setValue("fileBrowser/projectOnly", false);
+
+    auto resources = std::make_shared<resource::GameResources>();
+    resources->files().addDataPath(geck::test::dataPath("f2_res.dat"));
+    auto settings = std::make_shared<Settings>();
+    QTemporaryDir projectDirectory;
+    REQUIRE(projectDirectory.isValid());
+    resources->files().addDataPath(projectDirectory.path().toStdString());
+
+    FileBrowserPanel panel(resources, settings);
+    panel.setProjectContext(std::filesystem::path(projectDirectory.path().toStdString()), {});
+    panel.loadFiles();
+    REQUIRE(waitForPopulation(panel, 15000));
+
+    QComboBox* sourceScope = nullptr;
+    for (auto* combo : panel.findChildren<QComboBox*>()) {
+        if (combo->findData(QStringLiteral("all")) >= 0) {
+            sourceScope = combo;
+            break;
+        }
+    }
+    REQUIRE(sourceScope != nullptr);
+    CHECK(sourceScope->findData(QStringLiteral("external")) == -1);
+
+    QPushButton* importButton = nullptr;
+    for (auto* button : panel.findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("Import into Project")) {
+            importButton = button;
+            break;
+        }
+    }
+    REQUIRE(importButton != nullptr);
+    CHECK_FALSE(importButton->isEnabled());
+
+    auto* tree = panel.findChild<QTreeView*>();
+    REQUIRE(tree != nullptr);
+    const QModelIndex resourceIndex = findFileIndex(tree->model(), QStringLiteral("hr_alltlk.frm"));
+    REQUIRE(resourceIndex.isValid());
+    const QString relativePath = tree->model()->index(resourceIndex.row(), 3, resourceIndex.parent()).data().toString();
+    REQUIRE_FALSE(relativePath.isEmpty());
+
+    bool openedReference = false;
+    QObject::connect(&panel, &FileBrowserPanel::fileDoubleClicked, &panel,
+        [&openedReference](const QString&) { openedReference = true; });
+    panel.onTreeItemDoubleClicked(resourceIndex);
+    CHECK_FALSE(openedReference);
+
+    tree->setCurrentIndex(resourceIndex);
+    CHECK(importButton->isEnabled());
+    importButton->click();
+
+    const QString importedPath = QDir(projectDirectory.path()).filePath(relativePath);
+    CHECK(QFileInfo::exists(importedPath));
+    CHECK(QFileInfo(importedPath).size() > 0);
+
+    if (rememberedProjectOnly.isValid()) {
+        QSettings().setValue("fileBrowser/projectOnly", rememberedProjectOnly);
+    } else {
+        QSettings().remove("fileBrowser/projectOnly");
+    }
 }

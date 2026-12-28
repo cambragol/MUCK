@@ -35,6 +35,7 @@ namespace geck {
 
 namespace resource {
     class GameResources;
+    class DataFileSystem;
 }
 
 class Settings;
@@ -51,6 +52,7 @@ struct FileBrowserEntry {
     bool fromArchive = false; //!< provided by a .dat archive
     bool fromProject = false; //!< winning source is inside the active project
     bool external = false; //!< file was discovered outside the mounted resource set
+    bool externalArchive = false; //!< file is inside an independently browsed DAT archive
 };
 
 /**
@@ -175,6 +177,7 @@ public slots:
     void onFileTypeChanged(const QString& fileType);
     void onRefreshClicked();
     void onBrowseExternalClicked();
+    void onBrowseExternalArchiveClicked();
     void onTreeItemClicked(const QModelIndex& index);
     void onTreeItemDoubleClicked(const QModelIndex& index);
 
@@ -209,7 +212,10 @@ private:
     void updateFileCount();
     void updateFileTypeComboBox();
     void exportFile(const QString& filePath);
-    void importExternalFile(const QString& filePath, const QString& relativePath);
+    bool importExternalFile(const QString& filePath, const QString& relativePath, bool external, bool externalArchive, const QString& sourcePath, bool refreshBrowser = true);
+    void importSelectedResource();
+    void updateImportButton();
+    bool isEditableResource(const QString& filePath) const;
     bool entryMatchesScope(const FileBrowserEntry& entry) const;
     void executeScript(const QString& filePath);
     void openProEditor(const QString& filePath);
@@ -241,9 +247,12 @@ private:
     QCheckBox* _projectOnlyCheckBox = nullptr;
     QComboBox* _sourceScopeComboBox = nullptr;
     QPushButton* _browseExternalButton = nullptr;
+    QPushButton* _importButton = nullptr;
     bool _projectOnly = false;
     QString _externalRoot;
+    std::vector<QString> _externalRoots;
     std::vector<FileBrowserEntry> _externalEntries;
+    std::unordered_map<std::string, std::shared_ptr<resource::DataFileSystem>> _externalArchives;
     std::filesystem::path _projectRoot;
     std::vector<std::string> _projectDependencies;
 
