@@ -17,6 +17,8 @@
 #include <QFileDialog>
 #include <filesystem>
 #include <algorithm>
+#include <utility>
+#include <system_error>
 #include <spdlog/spdlog.h>
 
 #include "writer/pro/ProWriter.h"
@@ -28,6 +30,16 @@
 namespace geck {
 
 ProEditorDialog::ProEditorDialog(resource::GameResources& resources, std::shared_ptr<Pro> pro, QWidget* parent)
+    : ProEditorDialog(resources, std::move(pro), {}, {}, {}, parent) {
+}
+
+ProEditorDialog::ProEditorDialog(
+    resource::GameResources& resources,
+    std::shared_ptr<Pro> pro,
+    const std::filesystem::path& projectSavePath,
+    const QString& projectDisplayName,
+    const QString& projectDescription,
+    QWidget* parent)
     : QDialog(parent)
     , _mainLayout(nullptr)
     , _contentLayout(nullptr)
@@ -39,10 +51,13 @@ ProEditorDialog::ProEditorDialog(resource::GameResources& resources, std::shared
     , _miscTab(nullptr)
     , _commonFieldsWidget(nullptr)
     , _typeSpecificWidget(nullptr)
-    , _pro(pro)
-    , _resources(resources) {
+    , _pro(std::move(pro))
+    , _resources(resources)
+    , _projectSavePath(projectSavePath)
+    , _projectDisplayName(projectDisplayName)
+    , _projectDescription(projectDescription) {
 
-    setWindowTitle("PRO Editor");
+    setWindowTitle(_projectSavePath.empty() ? tr("PRO Editor") : tr("Object Properties"));
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     setModal(true);
     resize(ui::constants::dialog_sizes::PRO_EDITOR_WIDTH, ui::constants::dialog_sizes::PRO_EDITOR_HEIGHT);
@@ -64,6 +79,11 @@ void ProEditorDialog::setupUI() {
     // === LEFT PANEL: Image + Name + Description + Common Fields ===
     _infoPanelWidget = new ProInfoPanelWidget(this);
     _infoPanelWidget->setFixedWidth(ui::constants::sizes::WIDTH_INFO_PANEL);
+    if (!_projectSavePath.empty()) {
+        // Project objects use stable generated IDs and project-managed text. Keep those
+        // implementation details out of the normal object-properties interface.
+        _infoPanelWidget->setProjectObjectMode(true);
+    }
     _previewPanelWidget = new ProPreviewPanelWidget(_resources, _pro, this);
     _infoPanelWidget->setPreviewWidget(_previewPanelWidget);
     connect(_infoPanelWidget, &ProInfoPanelWidget::editMessageRequested, this, &ProEditorDialog::onEditMessageClicked);
@@ -129,6 +149,9 @@ void ProEditorDialog::setupTypeSpecificTabs() {
 
     _typeSpecificWidget = createTypeSpecificWidget();
     if (_typeSpecificWidget) {
+        if (auto* tileWidget = qobject_cast<ProTileWidget*>(_typeSpecificWidget)) {
+            tileWidget->setFissionProjectMode(!_projectSavePath.empty());
+        }
         registerTypeSpecificWidget(_typeSpecificWidget);
         _tabWidget->addTab(_typeSpecificWidget, _typeSpecificWidget->getTabLabel());
     }
@@ -243,8 +266,80 @@ void ProEditorDialog::saveProData() {
     }
 }
 
+bool ProEditorDialog::saveProjectProFile() {
+    if (_projectSavePath.empty()) {
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(_projectSavePath.parent_path(), ec);
+    if (ec) {
+        QMessageBox::critical(this, tr("Save Failed"),
+            tr("Could not create the object's project folder: %1").arg(QString::fromStdString(ec.message())));
+        return false;
+    }
+
+    std::filesystem::path temporaryPath = _projectSavePath;
+    temporaryPath += ".tmp";
+    std::filesystem::path backupPath = _projectSavePath;
+    backupPath += ".bak";
+    std::filesystem::remove(temporaryPath, ec);
+    ec.clear();
+
+    try {
+        {
+            ProWriter writer;
+            writer.openFile(temporaryPath, true);
+            if (!writer.write(*_pro)) {
+                std::filesystem::remove(temporaryPath, ec);
+                QMessageBox::critical(this, tr("Save Failed"),
+                    tr("MUCK could not write the object file."));
+                return false;
+            }
+        }
+
+        const bool hadOriginal = std::filesystem::exists(_projectSavePath, ec);
+        if (ec) {
+            throw std::filesystem::filesystem_error("Could not inspect object file", _projectSavePath, ec);
+        }
+        if (hadOriginal) {
+            std::filesystem::copy_file(_projectSavePath, backupPath,
+                std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::remove(_projectSavePath);
+        }
+
+        ec.clear();
+        std::filesystem::rename(temporaryPath, _projectSavePath, ec);
+        if (ec) {
+            if (hadOriginal) {
+                std::error_code restoreError;
+                std::filesystem::rename(backupPath, _projectSavePath, restoreError);
+            }
+            throw std::filesystem::filesystem_error("Could not replace project object file", temporaryPath, _projectSavePath, ec);
+        }
+
+        if (hadOriginal) {
+            std::filesystem::remove(backupPath, ec);
+        }
+        _pro->setPath(_projectSavePath);
+        return true;
+    } catch (const std::exception& exception) {
+        std::filesystem::remove(temporaryPath, ec);
+        QMessageBox::critical(this, tr("Save Failed"), QString::fromUtf8(exception.what()));
+        spdlog::error("ProEditorDialog: Failed to save project PRO file: {}", exception.what());
+        return false;
+    }
+}
+
 void ProEditorDialog::onAccept() {
     saveProData();
+
+    if (!_projectSavePath.empty()) {
+        if (saveProjectProFile()) {
+            accept();
+        }
+        return;
+    }
 
     QString suggestedName = QString::fromStdString(_pro->path().filename().string());
     QString filePath = QFileDialog::getSaveFileName(
@@ -349,8 +444,15 @@ void ProEditorDialog::refreshInfoPanel() {
         return;
     }
 
-    _infoPanelWidget->refreshFromPro(_resources, _pro, static_cast<uint32_t>(_infoPanelWidget->pid()));
-    setWindowTitle(_infoPanelWidget->windowTitleText());
+    if (!_projectSavePath.empty()) {
+        _infoPanelWidget->setPid(_pro->header.PID);
+        _infoPanelWidget->setNameAndDescription(_projectDisplayName, _projectDescription);
+        _infoPanelWidget->setFilenameText(QString::fromStdString(_projectSavePath.filename().string()));
+        setWindowTitle(tr("Object Properties - %1").arg(_projectDisplayName));
+    } else {
+        _infoPanelWidget->refreshFromPro(_resources, _pro, static_cast<uint32_t>(_infoPanelWidget->pid()));
+        setWindowTitle(_infoPanelWidget->windowTitleText());
+    }
 }
 
 QString ProEditorDialog::getFrmFilename(int32_t fid) {

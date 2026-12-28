@@ -86,6 +86,12 @@ TEST_CASE("GameResources resolves master and FISSION prototypes through one API"
 
         // The same entry point recognises the reserved FISSION PID range and uses
         // the named registry plus FISSION's runtime overrides.
+        const auto projectPrototypes = resources.fissionPrototypes("EXAMPLEMOD");
+        REQUIRE(projectPrototypes.size() == 2);
+        CHECK(projectPrototypes[0].protoName == "preceding_item");
+        CHECK(projectPrototypes[1].protoName == "fission_item");
+        CHECK(resources.fissionPrototypes("missing_mod").empty());
+
         const uint32_t modPid = makeProtoPid("examplemod", "fission_item", Pro::OBJECT_TYPE::ITEM);
         CHECK(resources.protoPath(modPid).filename().string() == "fission_item.pro");
         Pro* modProto = resources.loadPro(modPid);

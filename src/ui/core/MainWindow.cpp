@@ -37,6 +37,7 @@
 #include "ui/dialogs/NewProjectDialog.h"
 #include "ui/dialogs/NewFissionMapDialog.h"
 #include "ui/dialogs/FissionMapProjectDialog.h"
+#include "ui/dialogs/FissionPrototypeProjectDialog.h"
 #include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
@@ -66,6 +67,7 @@
 #include "pattern/PatternSerializer.h"
 #include "format/map/Map.h"
 #include "project/FissionMapProjectStore.h"
+#include "project/FissionProtoProjectStore.h"
 #include "state/MapSaveService.h"
 #include "util/Types.h"
 #include "ui/Settings.h"
@@ -648,6 +650,11 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showFissionMapProjectDialog, QKeySequence(),
         "View and edit the active FISSION project's maps, world-map areas and entrances");
     _fissionMapProjectAction->setEnabled(false);
+    _fissionProtoProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Objects...",
+        &MainWindow::showFissionPrototypeProjectDialog, QKeySequence(),
+        "Create and edit the objects used by this FISSION mod");
+    _fissionProtoProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -1804,6 +1811,9 @@ void MainWindow::setupDockWidgets() {
     _tilePaletteDock = createDock("Tile Palette", "TilePaletteDock", _tilePalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
 
     _objectPalettePanel = new ObjectPalettePanel(*_resourcesShared);
+    _objectPalettePanel->setFissionProjectModName(
+        _activeProject && _activeProject->isFissionMod()
+            ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
     _objectPaletteDock = createDock("Object Palette", "ObjectPaletteDock", _objectPalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
@@ -1989,6 +1999,9 @@ void MainWindow::rebuildResourcePanels() {
     replaceDockPanelWidget(_tilePaletteDock, _tilePalettePanel, QSizePolicy::Expanding);
 
     _objectPalettePanel = new ObjectPalettePanel(*_resourcesShared);
+    _objectPalettePanel->setFissionProjectModName(
+        _activeProject && _activeProject->isFissionMod()
+            ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
     replaceDockPanelWidget(_objectPaletteDock, _objectPalettePanel, QSizePolicy::Expanding);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
@@ -2020,8 +2033,8 @@ void MainWindow::offerToReadWorkingCopy(const std::filesystem::path& root) {
                                    "reloads the game data: the map is closed (you're asked to save any changes) and "
                                    "opened again.")
                                .arg(_settings->getDataPaths().size() == 1 ? "one" : "ones"));
-    QPushButton* now = ask.addButton("Switch Now", QMessageBox::AcceptRole);
-    QPushButton* later = ask.addButton("At Next Start", QMessageBox::ActionRole);
+    auto* now = ask.addButton("Switch Now", QMessageBox::AcceptRole);
+    auto* later = ask.addButton("At Next Start", QMessageBox::ActionRole);
     ask.addButton("Keep My Data Paths", QMessageBox::RejectRole);
     ask.setDefaultButton(now);
     ask.exec();
@@ -3771,6 +3784,33 @@ void MainWindow::showFissionMapProjectDialog() {
         .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
 }
 
+void MainWindow::showFissionPrototypeProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionProtoProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Objects"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionPrototypeProjectDialog dialog(*_activeProject, *existing, *_resourcesShared, this);
+    dialog.exec();
+    if (dialog.changed()) {
+        _resourcesShared->files().refresh();
+        (void)_resourcesShared->rebuildFissionProtoRegistry();
+        (void)_resourcesShared->rebuildFissionMessageRegistry();
+        if (_objectPalettePanel) {
+            _objectPalettePanel->loadObjects();
+        }
+        refreshFileBrowser();
+        showStatusMessage(tr("Updated objects for '%1'.")
+            .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+    }
+}
+
 void MainWindow::showProjectPropertiesDialog() {
     if (!_activeProject) {
         return;
@@ -3833,6 +3873,9 @@ void MainWindow::updateProjectActions() {
     }
     if (_fissionMapProjectAction != nullptr) {
         _fissionMapProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionProtoProjectAction != nullptr) {
+        _fissionProtoProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
 }
 

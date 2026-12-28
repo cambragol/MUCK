@@ -3,6 +3,7 @@
 #include "format/map/Map.h"
 #include "format/lst/Lst.h"
 #include "format/pro/Pro.h"
+#include "fission/FissionIds.h"
 #include "resource/GameResources.h"
 #include "util/Constants.h"
 #include "util/ColorUtils.h"
@@ -18,11 +19,14 @@
 #include <QStandardItemModel>
 #include <QMouseEvent>
 #include <QApplication>
+#include <QByteArray>
 #include <QStyle>
 #include <QFileInfo>
 #include <QDir>
 #include <SFML/Graphics.hpp>
 #include <spdlog/spdlog.h>
+
+#include <string_view>
 
 namespace geck {
 
@@ -409,9 +413,19 @@ void ObjectPalettePanel::loadObjects() {
     rebuildItems();
 }
 
+void ObjectPalettePanel::setFissionProjectModName(const QString& modName) {
+    if (_fissionProjectModName == modName) {
+        return;
+    }
+    _fissionProjectModName = modName;
+    _objectsByCategory.clear();
+    clearObjectSelection();
+    loadObjects();
+}
+
 void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
-    QString categoryPath = getCategoryPath(category);
-    QString lstPath = QString("%1/%2.lst").arg(categoryPath).arg(getCategoryDisplayName(category).toLower());
+    const QString categoryPath = getCategoryPath(category);
+    const QString lstPath = QString("%1/%2.lst").arg(categoryPath).arg(getCategoryDisplayName(category).toLower());
 
     spdlog::debug("ObjectPalettePanel: Loading category {} from {}",
         static_cast<int>(category), lstPath.toStdString());
@@ -427,86 +441,136 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
         }
 
         if (!lst || lst->list().empty()) {
-            spdlog::warn("ObjectPalettePanel: No objects found in {}", lstPath.toStdString());
-            return;
-        }
+            spdlog::debug("ObjectPalettePanel: No base-game objects found in {}", lstPath.toStdString());
+        } else {
+            const auto& proFiles = lst->list();
+            int loadedCount = 0;
 
-        const auto& proFiles = lst->list();
-        int loadedCount = 0;
-
-        // Another game, with "Only pieces Fallout 2 doesn't have", or Custom (the mod's own pieces): just the
-        // lines the mod tools named. A folder Custom has no lines for shows nothing.
-        static const std::set<int> noLines;
-        const std::set<int>* onlyLines = nullptr;
-        if (_showingOwn) {
-            const auto lines = _ownLines.find(getCategoryDisplayName(category).toLower());
-            onlyLines = lines != _ownLines.end() ? &lines->second : &noLines;
-        } else if (!_activeGame.isEmpty() && _onlyNewCheck && _onlyNewCheck->isChecked()) {
-            if (const auto game = _newPieces.find(_activeGame); game != _newPieces.end()) {
-                if (const auto lines = game->second.find(getCategoryDisplayName(category).toLower());
-                    lines != game->second.end()) {
-                    onlyLines = &lines->second;
-                }
-            }
-        }
-        // Load ALL objects - no artificial limit
-        int totalObjects = static_cast<int>(proFiles.size());
-
-        for (int i = 0; i < totalObjects; ++i) {
-            if (onlyLines && !onlyLines->contains(i + 1)) {
-                continue;
-            }
-            try {
-                const std::string& proFileName = proFiles[i];
-                QString qProFileName = QString::fromStdString(proFileName);
-
-                auto objectInfo = std::make_unique<ObjectInfo>(qProFileName, i);
-                objectInfo->resources = &resources;
-                objectInfo->sourceGame = _activeGame;
-
-                std::string proFilePath = categoryPath.toStdString() + "/" + proFileName;
-
-                objectInfo->pro = resources.repository().load<Pro>(proFilePath);
-
-                if (objectInfo->pro) {
-                    objectInfo->displayName = protoDisplayName(*objectInfo->pro, qProFileName);
-
-                    // Resolve the FRM path from the PRO's FID.
-                    try {
-                        std::string frmPath = resources.frmResolver().resolve(objectInfo->pro->header.FID);
-                        objectInfo->frmPath = QString::fromStdString(frmPath);
-                    } catch (const std::exception& e) {
-                        spdlog::debug("ObjectPalettePanel: Could not resolve FID for {}: {}",
-                            proFileName, e.what());
-                        objectInfo->frmPath = "";
+            // Another game, with "Only pieces Fallout 2 doesn't have", or Custom (the mod's own pieces): just the
+            // lines the mod tools named. A folder Custom has no lines for shows nothing.
+            static const std::set<int> noLines;
+            const std::set<int>* onlyLines = nullptr;
+            if (_showingOwn) {
+                const auto lines = _ownLines.find(getCategoryDisplayName(category).toLower());
+                onlyLines = lines != _ownLines.end() ? &lines->second : &noLines;
+            } else if (!_activeGame.isEmpty() && _onlyNewCheck && _onlyNewCheck->isChecked()) {
+                if (const auto game = _newPieces.find(_activeGame); game != _newPieces.end()) {
+                    if (const auto lines = game->second.find(getCategoryDisplayName(category).toLower());
+                        lines != game->second.end()) {
+                        onlyLines = &lines->second;
                     }
-                } else {
-                    objectInfo->displayName = qProFileName;
-                    objectInfo->frmPath = "";
                 }
-
-                targetList.push_back(std::move(objectInfo));
-                loadedCount++;
-
-            } catch (const std::exception& e) {
-                spdlog::debug("ObjectPalettePanel: Failed to load PRO {}: {}",
-                    proFiles[i], e.what());
             }
+
+            const int totalObjects = static_cast<int>(proFiles.size());
+            for (int i = 0; i < totalObjects; ++i) {
+                if (onlyLines && !onlyLines->contains(i + 1)) {
+                    continue;
+                }
+                try {
+                    const std::string& proFileName = proFiles[static_cast<std::size_t>(i)];
+                    const QString qProFileName = QString::fromStdString(proFileName);
+                    auto objectInfo = std::make_unique<ObjectInfo>(qProFileName, i);
+                    objectInfo->resources = &resources;
+                    objectInfo->sourceGame = _activeGame;
+                    const std::string proFilePath = categoryPath.toStdString() + "/" + proFileName;
+                    objectInfo->pro = resources.repository().load<Pro>(proFilePath);
+
+                    if (objectInfo->pro) {
+                        objectInfo->displayName = protoDisplayName(*objectInfo->pro, qProFileName);
+                        try {
+                            const std::string frmPath = resources.frmResolver().resolve(objectInfo->pro->header.FID);
+                            objectInfo->frmPath = QString::fromStdString(frmPath);
+                        } catch (const std::exception& e) {
+                            spdlog::debug("ObjectPalettePanel: Could not resolve FID for {}: {}", proFileName, e.what());
+                            objectInfo->frmPath.clear();
+                        }
+                    } else {
+                        objectInfo->displayName = qProFileName;
+                        objectInfo->frmPath.clear();
+                    }
+
+                    targetList.push_back(std::move(objectInfo));
+                    ++loadedCount;
+                } catch (const std::exception& e) {
+                    spdlog::debug("ObjectPalettePanel: Failed to load PRO {}: {}", proFiles[static_cast<std::size_t>(i)], e.what());
+                }
+            }
+
+            spdlog::debug("ObjectPalettePanel: Loaded {} objects for category {} from {}",
+                loadedCount, getCategoryDisplayName(category).toStdString(), lstPath.toStdString());
         }
-
-        spdlog::debug("ObjectPalettePanel: Loaded {} objects for category {} from {}",
-            loadedCount, getCategoryDisplayName(category).toStdString(), lstPath.toStdString());
-
     } catch (const std::exception& e) {
         spdlog::error("ObjectPalettePanel: Failed to load category {}: {}",
             getCategoryDisplayName(category).toStdString(), e.what());
     }
+
+    appendProjectFissionObjects(category, targetList, resources);
+}
+
+void ObjectPalettePanel::appendProjectFissionObjects(
+    ObjectCategory category,
+    std::vector<std::unique_ptr<ObjectInfo>>& targetList,
+    resource::GameResources& resources)
+{
+    // Other-game and tool-provided "Custom" views deliberately keep their existing meaning.
+    if (_fissionProjectModName.isEmpty() || !_activeGame.isEmpty() || _showingOwn) {
+        return;
+    }
+
+    Pro::OBJECT_TYPE expectedType;
+    switch (category) {
+        case ObjectCategory::ITEMS: expectedType = Pro::OBJECT_TYPE::ITEM; break;
+        case ObjectCategory::SCENERY: expectedType = Pro::OBJECT_TYPE::SCENERY; break;
+        case ObjectCategory::CRITTERS: expectedType = Pro::OBJECT_TYPE::CRITTER; break;
+        case ObjectCategory::WALLS: expectedType = Pro::OBJECT_TYPE::WALL; break;
+        case ObjectCategory::MISC: expectedType = Pro::OBJECT_TYPE::MISC; break;
+        default: return;
+    }
+
+    const QByteArray modNameUtf8 = _fissionProjectModName.toUtf8();
+    const auto entries = resources.fissionPrototypes(
+        std::string_view(modNameUtf8.constData(), static_cast<std::size_t>(modNameUtf8.size())));
+    for (const fission::FissionProtoEntry& entry : entries) {
+        if (entry.type != expectedType) {
+            continue;
+        }
+        try {
+            Pro* pro = resources.loadPro(entry.pid);
+            if (pro == nullptr) {
+                continue;
+            }
+
+            const QString fileName = QString::fromStdString(entry.protoName) + QStringLiteral(".pro");
+            auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
+            objectInfo->resources = &resources;
+            objectInfo->pro = pro;
+            objectInfo->displayName = protoDisplayName(*pro, fileName);
+            try {
+                objectInfo->frmPath = QString::fromStdString(resources.frmResolver().resolve(pro->header.FID));
+            } catch (const std::exception& e) {
+                spdlog::debug("ObjectPalettePanel: Could not resolve FISSION artwork for {}: {}", entry.protoName, e.what());
+                objectInfo->frmPath.clear();
+            }
+            targetList.push_back(std::move(objectInfo));
+        } catch (const std::exception& e) {
+            spdlog::warn("ObjectPalettePanel: Could not load project object {}: {}", entry.protoName, e.what());
+        }
+    }
 }
 
 QString ObjectPalettePanel::protoDisplayName(const Pro& pro, const QString& proFileName) const {
-    // getMessages().find(), not Msg::message(): that one is a map operator[] and inserts a blank
-    // entry for a missing id, mutating the shared cached Msg.
     try {
+        if (fission::isModProtoPid(static_cast<uint32_t>(pro.header.PID))) {
+            if (const auto message = activeResources().fissionProtoMessage(
+                    pro.type(), static_cast<int>(pro.header.message_id));
+                message && !message->text.empty()) {
+                return QString::fromStdString(message->text);
+            }
+        }
+
+        // getMessages().find(), not Msg::message(): that one is a map operator[] and inserts a blank
+        // entry for a missing id, mutating the shared cached Msg.
         if (const Msg* msg = ProHelper::msgFile(activeResources(), pro.type()); msg != nullptr) {
             const auto& messages = msg->getMessages();
             const auto found = messages.find(static_cast<int>(pro.header.message_id));
@@ -743,7 +807,10 @@ std::optional<std::pair<int, ObjectCategory>> ObjectPalettePanel::revealProto(ui
     // "not in this palette" rather than letting it terminate the app.
     QString fileName;
     try {
-        fileName = QFileInfo(QString::fromStdString(ProHelper::basePath(_resources, pid))).fileName();
+        const std::filesystem::path protoPath = fission::isModProtoPid(pid)
+            ? _resources.protoPath(pid)
+            : std::filesystem::path(ProHelper::basePath(_resources, pid));
+        fileName = QString::fromStdString(protoPath.filename().string());
     } catch (const std::exception& e) {
         spdlog::warn("ObjectPalettePanel::revealProto: cannot resolve PID {}: {}", pid, e.what());
         return std::nullopt;
@@ -763,7 +830,16 @@ std::optional<std::pair<int, ObjectCategory>> ObjectPalettePanel::revealProto(ui
     const auto& objectList = getObjectList(category);
     int index = -1;
     for (int i = 0; i < static_cast<int>(objectList.size()); ++i) {
-        if (objectList[i] && objectList[i]->proFileName.compare(fileName, Qt::CaseInsensitive) == 0) {
+        if (!objectList[i]) {
+            continue;
+        }
+        if (fission::isModProtoPid(pid)) {
+            if (objectList[i]->pro
+                && static_cast<uint32_t>(objectList[i]->pro->header.PID) == pid) {
+                index = i;
+                break;
+            }
+        } else if (objectList[i]->proFileName.compare(fileName, Qt::CaseInsensitive) == 0) {
             index = i;
             break;
         }
@@ -772,10 +848,15 @@ std::optional<std::pair<int, ObjectCategory>> ObjectPalettePanel::revealProto(ui
         return std::nullopt;
     }
 
+    // Filter by the visible label, not the filename: the palette model searches labels.
+    const QString filterText = objectList[static_cast<size_t>(index)]->displayName.isEmpty()
+        ? objectList[static_cast<size_t>(index)]->proFileName
+        : objectList[static_cast<size_t>(index)]->displayName;
+
     // Switch to the proto's category and filter to it so it is revealed and selected in the palette.
     _categoryTabs->setCurrentIndex(static_cast<int>(category));
     if (_searchLineEdit) {
-        _searchLineEdit->setText(fileName);
+        _searchLineEdit->setText(filterText);
     }
     clearObjectSelection();
     _selectedObjectIndex = index;

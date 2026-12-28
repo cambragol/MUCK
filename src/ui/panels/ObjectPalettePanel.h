@@ -130,6 +130,8 @@ public:
     // Initialization
     void loadObjects();
     void setMap(Map* map) { _map = map; }
+    /// Show prototypes authored by the active FISSION project alongside the game's objects.
+    void setFissionProjectModName(const QString& modName);
 
     // Object selection
     int getSelectedObjectIndex() const { return _selectedObjectIndex; }
@@ -178,6 +180,8 @@ private:
     void selectRowForObject(int objectIndex);
 
     void loadCategoryObjects(ObjectCategory category);
+    void appendProjectFissionObjects(ObjectCategory category,
+        std::vector<std::unique_ptr<ObjectInfo>>& targetList, resource::GameResources& resources);
     QPixmap createObjectThumbnail(const ObjectInfo* objectInfo, ObjectCategory category);
     QString getCategoryPath(ObjectCategory category) const;
     QString getCategoryDisplayName(ObjectCategory category) const;
@@ -219,6 +223,7 @@ private:
 
     // Data
     resource::GameResources& _resources;
+    QString _fissionProjectModName;
     Map* _map = nullptr;
 
     // State

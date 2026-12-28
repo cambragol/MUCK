@@ -7,6 +7,7 @@
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <memory>
+#include <filesystem>
 
 #include "format/frm/Frm.h"
 #include "format/pro/Pro.h"
@@ -34,6 +35,13 @@ class ProEditorDialog : public QDialog {
 
 public:
     explicit ProEditorDialog(resource::GameResources& resources, std::shared_ptr<Pro> pro, QWidget* parent = nullptr);
+    ProEditorDialog(
+        resource::GameResources& resources,
+        std::shared_ptr<Pro> pro,
+        const std::filesystem::path& projectSavePath,
+        const QString& projectDisplayName,
+        const QString& projectDescription,
+        QWidget* parent = nullptr);
     ~ProEditorDialog() = default;
 
     std::shared_ptr<Pro> getModifiedPro() const { return _pro; }
@@ -58,6 +66,7 @@ private:
     void loadProData();
 
     void saveProData();
+    bool saveProjectProFile();
 
     void refreshInfoPanel();
     void openFrmSelectorForLabel(QLabel* targetLabel, int32_t* fidStorage, Frm::FRM_TYPE objectType);
@@ -82,6 +91,9 @@ private:
 
     std::shared_ptr<Pro> _pro;
     resource::GameResources& _resources;
+    std::filesystem::path _projectSavePath;
+    QString _projectDisplayName;
+    QString _projectDescription;
 };
 
 } // namespace geck

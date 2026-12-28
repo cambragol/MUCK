@@ -65,6 +65,8 @@ public:
     /// Rebuild the read-only FISSION prototype registry after adding/removing data
     /// layers. The first FISSION PID lookup also builds it lazily.
     [[nodiscard]] fission::FissionProtoRegistryReport rebuildFissionProtoRegistry();
+    /// Return the currently mounted mod prototypes, optionally limited to one mod name.
+    [[nodiscard]] std::vector<fission::FissionProtoEntry> fissionPrototypes(std::string_view modName = {});
 
     /// Rebuild the read-only FISSION art registry after adding/removing data layers.
     /// The first FRM resolver access also builds it lazily.

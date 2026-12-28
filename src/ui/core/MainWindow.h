@@ -185,6 +185,7 @@ private slots:
     void showNewProjectDialog();
     void createFissionProjectMap();
     void showFissionMapProjectDialog();
+    void showFissionPrototypeProjectDialog();
     void showOpenProjectDialog();
     void openLastProject();
     void showProjectPropertiesDialog();
@@ -390,6 +391,7 @@ private:
     QAction* _closeProjectAction = nullptr;
     QAction* _projectPropertiesAction = nullptr;
     QAction* _fissionMapProjectAction = nullptr;
+    QAction* _fissionProtoProjectAction = nullptr;
     QAction* _saveMapAction = nullptr;
     QAction* _saveMapAsAction = nullptr;
     QAction* _closeMapAction = nullptr;

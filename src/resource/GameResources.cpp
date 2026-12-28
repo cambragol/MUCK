@@ -64,6 +64,21 @@ void logFissionWorldmapRegistryReport(const fission::FissionWorldmapRegistryRepo
     }
 }
 
+bool equalsAsciiCaseInsensitive(std::string_view left, std::string_view right)
+{
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        unsigned char a = static_cast<unsigned char>(left[index]);
+        unsigned char b = static_cast<unsigned char>(right[index]);
+        if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b + ('a' - 'A'));
+        if (a != b) return false;
+    }
+    return true;
+}
+
 void logFissionEndingRegistryReport(const fission::FissionEndingRegistryReport& report)
 {
     spdlog::info("FISSION ending registry loaded {} endgame slide(s) ({} vanilla, {} mod) and {} death ending(s) ({} vanilla, {} mod)",
@@ -198,6 +213,24 @@ fission::FissionProtoRegistryReport GameResources::rebuildFissionProtoRegistry()
     _fissionProtoRegistryBuilt = true;
     ++_fissionProtoRegistryGeneration;
     return report;
+}
+
+std::vector<fission::FissionProtoEntry> GameResources::fissionPrototypes(std::string_view modName)
+{
+    const std::scoped_lock lock(_fissionProtoRegistryMutex);
+    if (!_fissionProtoRegistryBuilt) {
+        (void)_fissionProtoRegistry.rebuild(_files);
+        _fissionProtoRegistryBuilt = true;
+        ++_fissionProtoRegistryGeneration;
+    }
+
+    std::vector<fission::FissionProtoEntry> result;
+    for (const fission::FissionProtoEntry& entry : _fissionProtoRegistry.entries()) {
+        if (modName.empty() || equalsAsciiCaseInsensitive(entry.modName, modName)) {
+            result.push_back(entry);
+        }
+    }
+    return result;
 }
 
 fission::FissionArtRegistryReport GameResources::rebuildFissionArtRegistry()
