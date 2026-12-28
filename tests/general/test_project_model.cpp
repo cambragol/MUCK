@@ -156,6 +156,30 @@ TEST_CASE("Project workspace maps content paths to identical archive paths", "[p
     CHECK(workspace.editorDataPath() == fs::absolute(root) / ".muck");
 }
 
+
+TEST_CASE("Project workspace rejects content paths whose parent escapes through a symlink", "[project][workspace]")
+{
+    const fs::path root = fs::path(GECK_TEST_TMP_DIR) / "project_model_symlink_safety";
+    const fs::path outside = fs::path(GECK_TEST_TMP_DIR) / "project_model_symlink_outside";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::remove_all(outside, ec);
+    fs::create_directories(root / "data");
+    fs::create_directories(outside);
+
+    const ProjectWorkspace workspace(root);
+    CHECK(workspace.isSafeContentPath(root / "data" / "new.map"));
+    CHECK_FALSE(workspace.isSafeContentPath(outside / "new.map"));
+
+    fs::create_directory_symlink(outside, root / "linked", ec);
+    if (!ec) {
+        CHECK_FALSE(workspace.isSafeContentPath(root / "linked" / "new.map"));
+    }
+
+    fs::remove_all(root, ec);
+    fs::remove_all(outside, ec);
+}
+
 TEST_CASE("Project workspace rejects traversal, absolute paths and editor metadata from packaging", "[project][workspace]")
 {
     const ProjectWorkspace workspace(fs::path(GECK_TEST_TMP_DIR) / "project_model_safety");

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 
 namespace geck::project {
@@ -91,6 +92,56 @@ std::optional<std::filesystem::path> ProjectWorkspace::resolveContentPath(
         return std::nullopt;
     }
     return (_root / *relative).lexically_normal();
+}
+
+bool ProjectWorkspace::isSafeContentPath(const std::filesystem::path& path) const
+{
+    namespace fs = std::filesystem;
+
+    const fs::path absolute = (path.is_absolute() ? path : _root / path).lexically_normal();
+    const fs::path relative = absolute.lexically_relative(_root);
+    if (relative.empty() || relative.is_absolute() || relative == ".") {
+        return false;
+    }
+    for (const auto& part : relative) {
+        if (part == ".." || part == ".") {
+            return false;
+        }
+    }
+
+    std::error_code ec;
+    const fs::path canonicalRoot = fs::canonical(_root, ec);
+    if (ec) {
+        return false;
+    }
+
+    fs::path existingAncestor = absolute.parent_path();
+    while (!existingAncestor.empty()) {
+        ec.clear();
+        const fs::file_status status = fs::symlink_status(existingAncestor, ec);
+        if (ec == std::errc::no_such_file_or_directory) {
+            ec.clear();
+        } else if (ec) {
+            return false;
+        } else if (status.type() != fs::file_type::not_found) {
+            const fs::path canonicalAncestor = fs::canonical(existingAncestor, ec);
+            if (ec) {
+                return false;
+            }
+            if (canonicalAncestor == canonicalRoot) {
+                return true;
+            }
+            const fs::path ancestorRelative = canonicalAncestor.lexically_relative(canonicalRoot);
+            return !ancestorRelative.empty() && !ancestorRelative.is_absolute()
+                && *ancestorRelative.begin() != "..";
+        }
+
+        if (existingAncestor == existingAncestor.root_path()) {
+            break;
+        }
+        existingAncestor = existingAncestor.parent_path();
+    }
+    return false;
 }
 
 std::optional<std::string> ProjectWorkspace::archiveRelativePath(

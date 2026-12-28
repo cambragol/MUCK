@@ -34,6 +34,7 @@
 #include "util/Constants.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/dialogs/NewProjectDialog.h"
+#include "ui/dialogs/NewFissionMapDialog.h"
 #include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
@@ -62,6 +63,8 @@
 #include "pattern/PatternLibrary.h"
 #include "pattern/PatternSerializer.h"
 #include "format/map/Map.h"
+#include "project/FissionMapProjectStore.h"
+#include "state/MapSaveService.h"
 #include "util/Types.h"
 #include "ui/Settings.h"
 #include "ui/QtDialogs.h"
@@ -77,10 +80,13 @@
 #include "editor/Object.h"
 #include "ui/IconHelper.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <filesystem>
 #include <functional>
+#include <stdexcept>
 
 #include <QApplication>
 #include <QVBoxLayout>
@@ -378,6 +384,10 @@ void MainWindow::connectMenuSignals() {
     connect(this, &MainWindow::newMapRequested, [this]() {
         if (!maybeSaveChanges()) {
             return; // user cancelled — keep the current map
+        }
+        if (_activeProject && _activeProject->isFissionMod()) {
+            createFissionProjectMap();
+            return;
         }
         // Building the editor loads essential art, which is missing when Fallout 2 data isn't configured.
         // Surface that as a "Missing Game Files" dialog rather than letting the exception abort the app.
@@ -3398,6 +3408,144 @@ void MainWindow::closeCurrentMap() {
 
 bool MainWindow::hasActiveMap() const {
     return _currentEditorWidget != nullptr;
+}
+
+void MainWindow::createFissionProjectMap() {
+    if (!_activeProject || !_activeProject->isFissionMod()) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionMapProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, "Project Map Metadata", QString::fromStdString(error));
+        return;
+    }
+
+    NewFissionMapDialog dialog(_activeProject->descriptor(), *existing, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const auto request = dialog.takeRequest();
+    if (!request) {
+        return;
+    }
+
+    project::FissionMapProject updatedMapProject = *existing;
+    updatedMapProject.maps.push_back(request->map);
+    if (request->newArea) {
+        updatedMapProject.areas.push_back(*request->newArea);
+    } else if (request->existingAreaIndex && request->entrance
+        && *request->existingAreaIndex < updatedMapProject.areas.size()) {
+        updatedMapProject.areas[*request->existingAreaIndex].entrances.push_back(*request->entrance);
+    }
+
+    const auto issues = project::validateFissionMapProject(_activeProject->descriptor(), updatedMapProject);
+    if (!issues.empty()) {
+        QtDialogs::showError(this, "Invalid FISSION Map",
+            QString::fromStdString(issues.front().field + ": " + issues.front().message));
+        return;
+    }
+
+    const auto relativeMapPath = project::fissionMapRelativePath(request->map.mapName);
+    if (!relativeMapPath) {
+        QtDialogs::showError(this, "Invalid Map Filename", "The map filename is not valid for FISSION.");
+        return;
+    }
+    const auto destination = _activeProject->workspace().resolveContentPath(*relativeMapPath);
+    if (!destination || !_activeProject->workspace().isSafeContentPath(*destination)) {
+        QtDialogs::showError(this, "Invalid Project Path",
+            "The map destination resolves outside the project workspace. Check the project folder for symlinks.");
+        return;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(destination->parent_path(), ec);
+    if (ec) {
+        QtDialogs::showError(this, "Create Map Failed",
+            QString("Could not create the project map directory:\n%1").arg(QString::fromStdString(ec.message())));
+        return;
+    }
+    if (std::filesystem::exists(*destination, ec) || ec) {
+        QtDialogs::showError(this, "Map Already Exists",
+            QString("A map file already exists at:\n%1").arg(QString::fromStdString(destination->string())));
+        return;
+    }
+
+    project::Project originalProject = *_activeProject;
+    project::Project updatedProject = originalProject;
+    updatedProject.lockInternalName();
+    if (!updatedProject.save(&error)) {
+        QtDialogs::showError(this, "Project Save Failed", QString::fromStdString(error));
+        return;
+    }
+
+    bool registrationFilesWritten = false;
+    try {
+        if (_currentEditorWidget == nullptr) {
+            auto editorWidget = std::make_unique<EditorWidget>(*_resourcesShared, nullptr);
+            setEditorWidget(std::move(editorWidget));
+        }
+        _currentEditorWidget->createNewMap();
+        Map* map = _currentEditorWidget->getMap();
+        if (map == nullptr) {
+            throw std::runtime_error("The editor did not create a map document");
+        }
+
+        std::string mapHeaderName = request->map.mapName;
+        std::transform(mapHeaderName.begin(), mapHeaderName.end(), mapHeaderName.begin(), [](unsigned char c) {
+            return static_cast<char>(std::toupper(c));
+        });
+        map->getMapFile().header.filename = mapHeaderName + ".MAP";
+
+        const auto bytesWritten = saveMapToFile(*_resourcesShared, map->getMapFile(), *destination);
+        if (!bytesWritten) {
+            throw std::runtime_error("The map writer reported that the file could not be saved");
+        }
+        map->setPath(*destination);
+
+        if (!project::FissionMapProjectStore::save(updatedProject, updatedMapProject, &error)) {
+            throw std::runtime_error(error.empty() ? "Could not write FISSION map registration files" : error);
+        }
+        registrationFilesWritten = true;
+
+        updateMapInfo(map);
+        showPanelsForMap();
+        _mapModified = false;
+        updateWindowTitle();
+        updateMapActions();
+        refreshCompleteness();
+        _statusLabel->setText(tr("Created project map %1 and updated FISSION registrations")
+            .arg(QString::fromStdString(request->map.mapName)));
+        *_activeProject = std::move(updatedProject);
+    } catch (const std::exception& exception) {
+        if (registrationFilesWritten) {
+            std::string registrationRollbackError;
+            if (!project::FissionMapProjectStore::save(*_activeProject, *existing, &registrationRollbackError)) {
+                error = std::string(exception.what()) + "; additionally, the previous FISSION registrations could not be restored: " + registrationRollbackError;
+            }
+        }
+        {
+            std::error_code removeError;
+            std::filesystem::remove(*destination, removeError);
+        }
+        *_activeProject = originalProject;
+        std::string rollbackError;
+        if (!originalProject.save(&rollbackError)) {
+            if (!error.empty()) {
+                error += "; ";
+            } else {
+                error = exception.what();
+            }
+            error += "Additionally, the previous project descriptor could not be restored: " + rollbackError;
+        } else if (error.empty()) {
+            error = exception.what();
+        } else {
+            error = std::string(exception.what()) + "; " + error;
+        }
+        closeCurrentMap();
+        QtDialogs::showError(this, "Create FISSION Map Failed", QString::fromStdString(error));
+    }
 }
 
 void MainWindow::showNewProjectDialog() {

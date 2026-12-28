@@ -107,6 +107,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/SettingsDialog.cpp
     ui/dialogs/NewProjectDialog.h
     ui/dialogs/NewProjectDialog.cpp
+    ui/dialogs/NewFissionMapDialog.h
+    ui/dialogs/NewFissionMapDialog.cpp
     ui/dialogs/ProjectPropertiesDialog.h
     ui/dialogs/ProjectPropertiesDialog.cpp
     ui/widgets/ProjectDependenciesEditor.h
@@ -594,6 +596,10 @@ add_library(gecko_resource STATIC
 add_library(gecko_project STATIC
     project/Project.h
     project/Project.cpp
+    project/FissionMapProject.h
+    project/FissionMapProject.cpp
+    project/FissionMapProjectStore.h
+    project/FissionMapProjectStore.cpp
     project/ProjectDescriptor.h
     project/ProjectDescriptor.cpp
     project/ProjectDescriptorStore.h

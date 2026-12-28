@@ -183,6 +183,7 @@ private slots:
     void updateModeDisplay(const QString& modeText, const QString& iconPath);
     void showPreferences();
     void showNewProjectDialog();
+    void createFissionProjectMap();
     void showOpenProjectDialog();
     void showProjectPropertiesDialog();
     void closeActiveProject();

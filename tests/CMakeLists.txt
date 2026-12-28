@@ -3,6 +3,8 @@ add_executable(general_tests
     general/test_ammo_caliber_names.cpp
     general/test_project_model.cpp
     general/test_project_descriptor_store.cpp
+    general/test_fission_map_project.cpp
+    general/test_fission_map_project_store.cpp
     general/test_fallout_engine_enums.cpp
     general/test_fission_ids.cpp
     general/test_fission_art_registry.cpp
@@ -131,6 +133,7 @@ add_executable(qt_tests
     qt/qt_test_main.cpp
     qt/test_data_path_resolution.cpp
     qt/test_ui_regressions.cpp
+    qt/test_fission_map_creation_dialog.cpp
     qt/test_dat_archive.cpp
     # GameLauncher is an app-layer Qt class, so its ddraw.ini test links gecko::app.
     qt/test_ddraw_ini.cpp
