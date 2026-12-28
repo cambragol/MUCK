@@ -186,13 +186,12 @@ private slots:
     void createFissionProjectMap();
     void showFissionMapProjectDialog();
     void showOpenProjectDialog();
-    void showOpenProjectFileDialog();
     void openLastProject();
     void showProjectPropertiesDialog();
     void closeActiveProject();
     void updateProjectActions();
-    void refreshRecentProjects();
-    void recordRecentProject(const project::Project& project);
+    void refreshLastProject();
+    void recordLastProject(const project::Project& project);
     void openProjectAtPath(const QString& selectedPath);
     void showAbout();
 
@@ -384,9 +383,9 @@ private:
     // Menu items
     QMenuBar* _menuBar;
     QMenu* _fileMenu;
-    QMenu* _recentProjectsMenu = nullptr;
     QAction* _openLastProjectAction = nullptr;
-    QList<QPair<QString, QString>> _recentProjectEntries;
+    QString _lastProjectRoot;
+    QString _lastProjectName;
     QMenu* _projectMenu = nullptr;
     QAction* _closeProjectAction = nullptr;
     QAction* _projectPropertiesAction = nullptr;

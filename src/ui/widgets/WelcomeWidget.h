@@ -3,14 +3,10 @@
 #include <QWidget>
 #include <QLabel>
 #include <QVBoxLayout>
-#include <QList>
-#include <QPair>
 #include <QString>
 
 class QSvgRenderer;
 class QPushButton;
-class QToolButton;
-class QMenu;
 
 namespace geck {
 
@@ -34,8 +30,8 @@ signals:
     void newProjectRequested();
     /// The user asked to open an existing MUCK project from the welcome screen.
     void openProjectRequested();
-    /// The user selected a project from the recent-project list.
-    void recentProjectRequested(const QString& workspaceRoot);
+    /// The user asked to reopen the most recently used project.
+    void lastProjectRequested();
     /// The user asked to open the map browser from the welcome screen.
     void browseMapsRequested();
     /// The user asked to open the world map from the welcome screen.
@@ -50,8 +46,8 @@ private:
     void createActionButtons();
 
 public:
-    /// Update the quick-access list shown on the welcome screen. Entries are (display name, workspace root).
-    void setRecentProjects(const QList<QPair<QString, QString>>& projects);
+    /// Enable or disable the one-click action for the most recently used project.
+    void setLastProject(const QString& projectName, bool available);
 
 private:
 
@@ -62,10 +58,6 @@ private:
     QPushButton* _newProjectButton;
     QPushButton* _openProjectButton;
     QPushButton* _openLastProjectButton;
-    QToolButton* _recentProjectsButton;
-    QMenu* _recentProjectsMenu;
-    QWidget* _recentProjectsRow;
-    QString _lastProjectRoot;
     QPushButton* _browseButton;
     QPushButton* _worldMapButton;
     QPushButton* _preferencesButton;

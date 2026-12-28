@@ -818,24 +818,23 @@ TEST_CASE("File menu offers Close Map, and closing with no map open is a safe no
     CHECK(window.findChildren<geck::EditorWidget*>().isEmpty());
 }
 
-TEST_CASE("File menu offers project folder and descriptor opening without an active project", "[qt][mainwindow]") {
+TEST_CASE("File menu offers the original Open Project command and Open Last Project", "[qt][mainwindow]") {
     removeTestSettings();
 
     auto resources = std::make_shared<geck::resource::GameResources>();
     geck::MainWindow window(resources, std::make_shared<geck::Settings>());
 
-    QAction* openProjectFolder = findAction(window, "Open Project Folder...");
-    QAction* openProjectFile = findAction(window, "Open project.muck File...");
+    QAction* openProject = findAction(window, "Open Project...");
     QAction* openLastProject = findAction(window, "Open Last Project");
+    QAction* recentProjects = findAction(window, "Recent Projects");
     QAction* closeProject = findAction(window, "Close Project");
     QAction* projectProperties = findAction(window, "Properties...");
-    REQUIRE(openProjectFolder != nullptr);
-    REQUIRE(openProjectFile != nullptr);
+    REQUIRE(openProject != nullptr);
     REQUIRE(openLastProject != nullptr);
     REQUIRE(closeProject != nullptr);
     REQUIRE(projectProperties != nullptr);
-    CHECK(openProjectFolder->shortcut() == QKeySequence("Ctrl+Shift+O"));
-    CHECK(openProjectFile->shortcut().isEmpty());
+    CHECK(openProject->shortcut() == QKeySequence("Ctrl+Shift+O"));
+    CHECK(recentProjects == nullptr);
     CHECK_FALSE(openLastProject->isEnabled());
     CHECK_FALSE(closeProject->isEnabled());
     CHECK_FALSE(projectProperties->isEnabled());
@@ -1650,25 +1649,32 @@ TEST_CASE("Welcome screen buttons request project and map actions", "[qt][welcom
 
     QSignalSpy newProjectSpy(&welcome, &geck::WelcomeWidget::newProjectRequested);
     QSignalSpy openProjectSpy(&welcome, &geck::WelcomeWidget::openProjectRequested);
+    QSignalSpy lastProjectSpy(&welcome, &geck::WelcomeWidget::lastProjectRequested);
     QSignalSpy newMapSpy(&welcome, &geck::WelcomeWidget::newMapRequested);
     QSignalSpy browseSpy(&welcome, &geck::WelcomeWidget::browseMapsRequested);
     QSignalSpy preferencesSpy(&welcome, &geck::WelcomeWidget::preferencesRequested);
     REQUIRE(newProjectSpy.isValid());
     REQUIRE(openProjectSpy.isValid());
+    REQUIRE(lastProjectSpy.isValid());
     REQUIRE(newMapSpy.isValid());
     REQUIRE(browseSpy.isValid());
     REQUIRE(preferencesSpy.isValid());
 
     QPushButton* newProjectButton = nullptr;
     QPushButton* openProjectButton = nullptr;
+    QPushButton* openLastProjectButton = nullptr;
     QPushButton* newMapButton = nullptr;
     QPushButton* browseButton = nullptr;
     QPushButton* preferencesButton = nullptr;
     for (QPushButton* button : welcome.findChildren<QPushButton*>()) {
         if (button->text().contains("New Project")) {
             newProjectButton = button;
-        } else if (button->text().contains("Open Project")) {
+        } else if (button->text() == "Open Project...") {
             openProjectButton = button;
+        } else if (button->text() == "Open Last Project") {
+            openLastProjectButton = button;
+        } else if (button->text() == "Recent Projects") {
+            FAIL("Welcome screen should not show a Recent Projects control");
         } else if (button->text() == "New Map") {
             newMapButton = button;
         } else if (button->text().contains("Browse")) {
@@ -1679,18 +1685,24 @@ TEST_CASE("Welcome screen buttons request project and map actions", "[qt][welcom
     }
     REQUIRE(newProjectButton != nullptr);
     REQUIRE(openProjectButton != nullptr);
+    REQUIRE(openLastProjectButton != nullptr);
     REQUIRE(newMapButton != nullptr);
     REQUIRE(browseButton != nullptr);
     REQUIRE(preferencesButton != nullptr);
 
     newProjectButton->click();
     openProjectButton->click();
+    CHECK_FALSE(openLastProjectButton->isEnabled());
+    welcome.setLastProject(QStringLiteral("Test Project"), true);
+    CHECK(openLastProjectButton->isEnabled());
+    openLastProjectButton->click();
     newMapButton->click();
     browseButton->click();
     preferencesButton->click();
 
     CHECK(newProjectSpy.count() == 1);
     CHECK(openProjectSpy.count() == 1);
+    CHECK(lastProjectSpy.count() == 1);
     CHECK(newMapSpy.count() == 1);
     CHECK(browseSpy.count() == 1);
     CHECK(preferencesSpy.count() == 1);

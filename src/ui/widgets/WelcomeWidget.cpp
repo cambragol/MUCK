@@ -5,8 +5,6 @@
 #include <QLabel>
 #include <QPixmap>
 #include <QPushButton>
-#include <QToolButton>
-#include <QMenu>
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QCoreApplication>
@@ -29,9 +27,6 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
     , _newProjectButton(nullptr)
     , _openProjectButton(nullptr)
     , _openLastProjectButton(nullptr)
-    , _recentProjectsButton(nullptr)
-    , _recentProjectsMenu(nullptr)
-    , _recentProjectsRow(nullptr)
     , _browseButton(nullptr)
     , _preferencesButton(nullptr) {
     setupUI();
@@ -68,35 +63,24 @@ void WelcomeWidget::setupUI() {
 void WelcomeWidget::createActionButtons() {
     // The welcome screen exposes project creation and the common map actions without requiring a map to be open.
     _newProjectButton = new QPushButton(createIcon(":/icons/actions/new.svg"), "New Project...", this);
-    _openProjectButton = new QPushButton(createIcon(":/icons/actions/open.svg"), "Open Project Folder...", this);
+    _openProjectButton = new QPushButton(createIcon(":/icons/actions/open.svg"), "Open Project...", this);
     _openLastProjectButton = new QPushButton(createIcon(":/icons/actions/open.svg"), "Open Last Project", this);
-    _recentProjectsButton = new QToolButton(this);
-    _recentProjectsButton->setText(tr("Recent Projects"));
-    _recentProjectsButton->setPopupMode(QToolButton::InstantPopup);
-    _recentProjectsButton->setCursor(Qt::PointingHandCursor);
-    _recentProjectsButton->setMinimumWidth(150);
     _openLastProjectButton->setCursor(Qt::PointingHandCursor);
     _openLastProjectButton->setMinimumWidth(150);
-    _recentProjectsMenu = new QMenu(_recentProjectsButton);
-    _recentProjectsButton->setMenu(_recentProjectsMenu);
-    _recentProjectsRow = new QWidget(this);
+    _openLastProjectButton->setEnabled(false);
     _newMapButton = new QPushButton(createIcon(":/icons/actions/new.svg"), "New Map", this);
     _browseButton = new QPushButton(createIcon(":/icons/actions/open.svg"), "Browse Maps…", this);
     // The world map needs mounted game data but no open map, so it belongs on this screen too.
     _worldMapButton = new QPushButton(createIcon(":/icons/actions/world-map.svg"), "World Map", this);
     _preferencesButton = new QPushButton(createIcon(":/icons/actions/settings.svg"), "Preferences…", this);
-    for (QPushButton* button : { _newProjectButton, _openProjectButton, _newMapButton, _browseButton, _worldMapButton, _preferencesButton }) {
+    for (QPushButton* button : { _newProjectButton, _openProjectButton, _openLastProjectButton, _newMapButton, _browseButton, _worldMapButton, _preferencesButton }) {
         button->setCursor(Qt::PointingHandCursor);
         button->setMinimumWidth(150);
     }
 
     connect(_newProjectButton, &QPushButton::clicked, this, &WelcomeWidget::newProjectRequested);
     connect(_openProjectButton, &QPushButton::clicked, this, &WelcomeWidget::openProjectRequested);
-    connect(_openLastProjectButton, &QPushButton::clicked, this, [this] {
-        if (!_lastProjectRoot.isEmpty()) {
-            Q_EMIT recentProjectRequested(_lastProjectRoot);
-        }
-    });
+    connect(_openLastProjectButton, &QPushButton::clicked, this, &WelcomeWidget::lastProjectRequested);
     connect(_newMapButton, &QPushButton::clicked, this, &WelcomeWidget::newMapRequested);
     connect(_browseButton, &QPushButton::clicked, this, &WelcomeWidget::browseMapsRequested);
     connect(_worldMapButton, &QPushButton::clicked, this, &WelcomeWidget::worldMapRequested);
@@ -107,16 +91,9 @@ void WelcomeWidget::createActionButtons() {
     projectRow->addWidget(_newProjectButton);
     projectRow->addSpacing(ui::theme::spacing::NORMAL);
     projectRow->addWidget(_openProjectButton);
+    projectRow->addSpacing(ui::theme::spacing::NORMAL);
+    projectRow->addWidget(_openLastProjectButton);
     projectRow->addStretch();
-
-    auto* recentLayout = new QHBoxLayout(_recentProjectsRow);
-    recentLayout->setContentsMargins(0, 0, 0, 0);
-    recentLayout->addStretch();
-    recentLayout->addWidget(_openLastProjectButton);
-    recentLayout->addSpacing(ui::theme::spacing::NORMAL);
-    recentLayout->addWidget(_recentProjectsButton);
-    recentLayout->addStretch();
-    _recentProjectsRow->setVisible(false);
 
     auto* actionRow = new QHBoxLayout();
     actionRow->addStretch();
@@ -131,34 +108,15 @@ void WelcomeWidget::createActionButtons() {
 
     _layout->addSpacing(ui::theme::spacing::LOOSE);
     _layout->addLayout(projectRow);
-    _layout->addWidget(_recentProjectsRow);
     _layout->addSpacing(ui::theme::spacing::NORMAL);
     _layout->addLayout(actionRow);
 }
 
-void WelcomeWidget::setRecentProjects(const QList<QPair<QString, QString>>& projects) {
-    _recentProjectsMenu->clear();
-    _lastProjectRoot.clear();
-
-    for (const auto& project : projects) {
-        if (_lastProjectRoot.isEmpty()) {
-            _lastProjectRoot = project.second;
-        }
-        QAction* action = _recentProjectsMenu->addAction(project.first);
-        action->setToolTip(project.second);
-        connect(action, &QAction::triggered, this, [this, root = project.second] {
-            Q_EMIT recentProjectRequested(root);
-        });
-    }
-
-    const bool hasRecentProjects = !projects.isEmpty();
-    _recentProjectsRow->setVisible(hasRecentProjects);
-    _openLastProjectButton->setEnabled(hasRecentProjects);
-    _recentProjectsButton->setEnabled(hasRecentProjects);
-    if (hasRecentProjects) {
-        _openLastProjectButton->setToolTip(tr("Open %1").arg(projects.front().first));
-        _recentProjectsButton->setToolTip(tr("Choose from your recently opened projects"));
-    }
+void WelcomeWidget::setLastProject(const QString& projectName, bool available) {
+    _openLastProjectButton->setEnabled(available);
+    _openLastProjectButton->setToolTip(available
+        ? tr("Reopen %1").arg(projectName)
+        : tr("No previously opened project is available"));
 }
 
 void WelcomeWidget::renderSvgToLabel(QSvgRenderer& svgRenderer) {

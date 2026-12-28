@@ -232,11 +232,12 @@ TEST_CASE("Project exposes target resource directories", "[project]")
     const Project project = Project::create(descriptor, root);
 
     const auto paths = project.resourceDirectories();
-    REQUIRE(paths.size() == 6);
+    REQUIRE(paths.size() == 7);
     CHECK(paths[0] == fs::absolute(root / "art").lexically_normal());
     CHECK(paths[1] == fs::absolute(root / "data").lexically_normal());
     CHECK(paths[2] == fs::absolute(root / "MAPS").lexically_normal());
-    CHECK(paths[3] == fs::absolute(root / "scripts").lexically_normal());
-    CHECK(paths[4] == fs::absolute(root / "sound").lexically_normal());
-    CHECK(paths[5] == fs::absolute(root / "text").lexically_normal());
+    CHECK(paths[3] == fs::absolute(root / "proto").lexically_normal());
+    CHECK(paths[4] == fs::absolute(root / "scripts").lexically_normal());
+    CHECK(paths[5] == fs::absolute(root / "sound").lexically_normal());
+    CHECK(paths[6] == fs::absolute(root / "text").lexically_normal());
 }

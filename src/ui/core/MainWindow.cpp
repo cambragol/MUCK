@@ -360,7 +360,7 @@ void MainWindow::setupUI() {
     _welcomeWidget = new WelcomeWidget(this);
     connect(_welcomeWidget, &WelcomeWidget::newProjectRequested, this, &MainWindow::newProjectRequested);
     connect(_welcomeWidget, &WelcomeWidget::openProjectRequested, this, &MainWindow::showOpenProjectDialog);
-    connect(_welcomeWidget, &WelcomeWidget::recentProjectRequested, this, [this](const QString& root) { openProjectAtPath(root); });
+    connect(_welcomeWidget, &WelcomeWidget::lastProjectRequested, this, &MainWindow::openLastProject);
     connect(_welcomeWidget, &WelcomeWidget::newMapRequested, this, &MainWindow::newMapRequested);
     connect(_welcomeWidget, &WelcomeWidget::browseMapsRequested, this, &MainWindow::showMapBrowserDialog);
     // Go through the menu action rather than toggleWorldMap() directly, so its checked state keeps
@@ -380,7 +380,7 @@ void MainWindow::setupUI() {
     setupPanelsMenu();
     setupStatusBar();
     connectMenuSignals();
-    refreshRecentProjects();
+    refreshLastProject();
 }
 
 void MainWindow::connectMenuSignals() {
@@ -618,10 +618,8 @@ void MainWindow::setupMenuBar() {
 
     _fileMenu = _menuBar->addMenu("&File");
     addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Project...", &MainWindow::newProjectRequested, QKeySequence("Ctrl+Shift+N"), "Create a new MUCK project");
-    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "Open Project &Folder...", &MainWindow::showOpenProjectDialog, QKeySequence("Ctrl+Shift+O"), "Choose a project folder containing project.muck");
-    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "Open project.muck &File...", &MainWindow::showOpenProjectFileDialog, QKeySequence(), "Choose the project's project.muck descriptor file");
+    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Project...", &MainWindow::showOpenProjectDialog, QKeySequence("Ctrl+Shift+O"), "Open an existing MUCK project");
     _openLastProjectAction = addMenuAction(_fileMenu, ":/icons/actions/open.svg", "Open Last Project", &MainWindow::openLastProject, QKeySequence(), "Reopen the most recently used project");
-    _recentProjectsMenu = _fileMenu->addMenu(tr("Recent Projects"));
     _closeProjectAction = addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Project", &MainWindow::closeActiveProject, QKeySequence(), "Close the active MUCK project");
     _closeProjectAction->setEnabled(false);
     _fileMenu->addSeparator();
@@ -3034,7 +3032,7 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
                     rebuildGameResourcesFromSettings();
                     updateProjectActions();
                     updateWindowTitle();
-                    recordRecentProject(*_activeProject);
+                    recordLastProject(*_activeProject);
                     showStatusMessage(tr("Opened project '%1'.").arg(projectName));
                 }
 
@@ -3582,7 +3580,7 @@ void MainWindow::showNewProjectDialog() {
     rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
-    recordRecentProject(*_activeProject);
+    recordLastProject(*_activeProject);
     const std::u8string path = _activeProject->workspace().rootPath().u8string();
     showStatusMessage(QStringLiteral("Created project '%1' at %2")
         .arg(QString::fromStdString(_activeProject->descriptor().displayName),
@@ -3594,50 +3592,26 @@ void MainWindow::showOpenProjectDialog() {
     if (startDirectory.isEmpty()) {
         startDirectory = QDir::homePath();
     }
-    if (!_recentProjectEntries.isEmpty()) {
-        const QFileInfo recentInfo(_recentProjectEntries.front().second);
-        if (recentInfo.exists() && recentInfo.isDir()) {
-            startDirectory = recentInfo.absolutePath();
-        }
+    if (!_lastProjectRoot.isEmpty() && QDir(_lastProjectRoot).exists()) {
+        startDirectory = _lastProjectRoot;
     }
 
-    const QString workspaceRoot = QFileDialog::getExistingDirectory(
-        this,
-        tr("Open MUCK Project Folder"),
-        startDirectory,
-        QFileDialog::ShowDirsOnly);
-    if (!workspaceRoot.isEmpty()) {
-        openProjectAtPath(workspaceRoot);
-    }
-}
-
-void MainWindow::showOpenProjectFileDialog() {
-    QString startDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    if (startDirectory.isEmpty()) {
-        startDirectory = QDir::homePath();
-    }
-    if (!_recentProjectEntries.isEmpty()) {
-        const QFileInfo recentInfo(_recentProjectEntries.front().second);
-        if (recentInfo.exists() && recentInfo.isDir()) {
-            startDirectory = recentInfo.absolutePath();
-        }
-    }
     const QString descriptorFile = QFileDialog::getOpenFileName(
         this,
-        tr("Open MUCK Project Descriptor"),
+        tr("Open MUCK Project"),
         startDirectory,
-        tr("MUCK project descriptor (project.muck)") + QStringLiteral(";;All files (*)"));
+        tr("MUCK project descriptor (project.muck)"));
     if (!descriptorFile.isEmpty()) {
         openProjectAtPath(descriptorFile);
     }
 }
 
 void MainWindow::openLastProject() {
-    if (_recentProjectEntries.isEmpty()) {
+    if (_lastProjectRoot.isEmpty()) {
         showOpenProjectDialog();
         return;
     }
-    openProjectAtPath(_recentProjectEntries.front().second);
+    openProjectAtPath(_lastProjectRoot);
 }
 
 void MainWindow::openProjectAtPath(const QString& selectedPath) {
@@ -3655,8 +3629,8 @@ void MainWindow::openProjectAtPath(const QString& selectedPath) {
     } else if (path.filename() == "project.muck") {
         workspaceRoot = path.parent_path();
     } else {
-        QMessageBox::warning(this, tr("Invalid Project Selection"),
-            tr("Choose the project folder or its project.muck file."));
+        QMessageBox::warning(this, tr("Invalid Project File"),
+            tr("Select the project's project.muck file."));
         return;
     }
 
@@ -3665,7 +3639,6 @@ void MainWindow::openProjectAtPath(const QString& selectedPath) {
     if (!opened) {
         QMessageBox::warning(this, tr("Could Not Open Project"),
             QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
-        refreshRecentProjects();
         return;
     }
 
@@ -3678,7 +3651,7 @@ void MainWindow::openProjectAtPath(const QString& selectedPath) {
     if (_activeProject && !activeError && !activeRoot.empty() && activeRoot == openedRoot) {
         showStatusMessage(tr("Project '%1' is already open.")
             .arg(QString::fromStdString(opened->descriptor().displayName)));
-        recordRecentProject(*_activeProject);
+        recordLastProject(*_activeProject);
         return;
     }
 
@@ -3691,13 +3664,13 @@ void MainWindow::openProjectAtPath(const QString& selectedPath) {
     rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
-    recordRecentProject(*_activeProject);
+    recordLastProject(*_activeProject);
     showStatusMessage(tr("Opened project '%1' at %2")
         .arg(projectName,
              QString::fromUtf8(reinterpret_cast<const char*>(pathUtf8.data()), static_cast<qsizetype>(pathUtf8.size()))));
 }
 
-void MainWindow::recordRecentProject(const project::Project& project) {
+void MainWindow::recordLastProject(const project::Project& project) {
     std::filesystem::path root = project.workspace().rootPath();
     std::error_code ec;
     const auto canonical = std::filesystem::weakly_canonical(root, ec);
@@ -3706,83 +3679,63 @@ void MainWindow::recordRecentProject(const project::Project& project) {
     } else {
         root = std::filesystem::absolute(root, ec).lexically_normal();
     }
+
     const std::u8string rootUtf8 = root.u8string();
     const QString rootString = QString::fromUtf8(
         reinterpret_cast<const char*>(rootUtf8.data()), static_cast<qsizetype>(rootUtf8.size()));
-
-    QStringList paths = QSettings().value(QStringLiteral("projects/recent")).toStringList();
-    paths.removeAll(rootString);
-    paths.prepend(rootString);
-    while (paths.size() > 10) {
-        paths.removeLast();
-    }
-    QSettings().setValue(QStringLiteral("projects/recent"), paths);
-    refreshRecentProjects();
+    QSettings settings;
+    settings.setValue(QStringLiteral("projects/last"), rootString);
+    settings.remove(QStringLiteral("projects/recent"));
+    refreshLastProject();
 }
 
-void MainWindow::refreshRecentProjects() {
-    QList<QPair<QString, QString>> entries;
-    QStringList validPaths;
-    const QStringList storedPaths = QSettings().value(QStringLiteral("projects/recent")).toStringList();
+void MainWindow::refreshLastProject() {
+    QSettings settings;
+    QString storedRoot = settings.value(QStringLiteral("projects/last")).toString();
 
-    for (const QString& storedPath : storedPaths) {
-        const QByteArray utf8Path = storedPath.toUtf8();
+    // Migrate the previous recent-project list once, retaining only its most recent entry.
+    if (storedRoot.isEmpty()) {
+        const QStringList oldRecentProjects = settings.value(QStringLiteral("projects/recent")).toStringList();
+        if (!oldRecentProjects.isEmpty()) {
+            storedRoot = oldRecentProjects.front();
+            settings.setValue(QStringLiteral("projects/last"), storedRoot);
+        }
+    }
+    settings.remove(QStringLiteral("projects/recent"));
+
+    _lastProjectRoot.clear();
+    _lastProjectName.clear();
+    if (!storedRoot.isEmpty()) {
+        const QByteArray utf8Path = storedRoot.toUtf8();
         const auto root = util::pathFromUtf8(
             std::string_view(utf8Path.constData(), static_cast<std::size_t>(utf8Path.size())));
         std::string error;
         const auto opened = project::Project::open(root, &error);
-        if (!opened) {
-            continue;
-        }
-
-        std::error_code ec;
-        auto normalizedRoot = std::filesystem::weakly_canonical(opened->workspace().rootPath(), ec);
-        if (ec || normalizedRoot.empty()) {
-            normalizedRoot = opened->workspace().rootPath().lexically_normal();
-        }
-        const std::u8string normalizedUtf8 = normalizedRoot.u8string();
-        const QString normalizedPath = QString::fromUtf8(
-            reinterpret_cast<const char*>(normalizedUtf8.data()), static_cast<qsizetype>(normalizedUtf8.size()));
-        if (validPaths.contains(normalizedPath)) {
-            continue;
-        }
-
-        entries.append(qMakePair(QString::fromStdString(opened->descriptor().displayName), normalizedPath));
-        validPaths.append(normalizedPath);
-        if (entries.size() >= 10) {
-            break;
+        if (opened) {
+            std::error_code ec;
+            auto normalizedRoot = std::filesystem::weakly_canonical(opened->workspace().rootPath(), ec);
+            if (ec || normalizedRoot.empty()) {
+                normalizedRoot = opened->workspace().rootPath().lexically_normal();
+            }
+            const std::u8string normalizedUtf8 = normalizedRoot.u8string();
+            _lastProjectRoot = QString::fromUtf8(
+                reinterpret_cast<const char*>(normalizedUtf8.data()), static_cast<qsizetype>(normalizedUtf8.size()));
+            _lastProjectName = QString::fromStdString(opened->descriptor().displayName);
+            settings.setValue(QStringLiteral("projects/last"), _lastProjectRoot);
+        } else {
+            settings.remove(QStringLiteral("projects/last"));
         }
     }
 
-    if (validPaths != storedPaths) {
-        QSettings().setValue(QStringLiteral("projects/recent"), validPaths);
-    }
-    _recentProjectEntries = entries;
-
-    if (_recentProjectsMenu != nullptr) {
-        _recentProjectsMenu->clear();
-        for (const auto& entry : entries) {
-            QAction* action = _recentProjectsMenu->addAction(entry.first);
-            action->setToolTip(entry.second);
-            connect(action, &QAction::triggered, this, [this, root = entry.second] {
-                openProjectAtPath(root);
-            });
-        }
-        _recentProjectsMenu->setEnabled(!entries.isEmpty());
-        if (entries.isEmpty()) {
-            QAction* emptyAction = _recentProjectsMenu->addAction(tr("No recent projects"));
-            emptyAction->setEnabled(false);
-        }
-    }
-
+    const bool hasLastProject = !_lastProjectRoot.isEmpty();
     if (_openLastProjectAction != nullptr) {
-        _openLastProjectAction->setEnabled(!entries.isEmpty());
-        _openLastProjectAction->setText(entries.isEmpty()
-            ? tr("Open Last Project")
-            : tr("Open Last Project: %1").arg(entries.front().first));
+        _openLastProjectAction->setEnabled(hasLastProject);
+        _openLastProjectAction->setToolTip(hasLastProject
+            ? tr("Reopen %1").arg(_lastProjectName)
+            : tr("No previously opened project is available"));
     }
     if (_welcomeWidget != nullptr) {
-        _welcomeWidget->setRecentProjects(entries);
+        _welcomeWidget->setLastProject(_lastProjectName, hasLastProject);
     }
 }
 
@@ -3846,7 +3799,7 @@ void MainWindow::showProjectPropertiesDialog() {
         _activeProject = std::move(updated);
         updateProjectActions();
         updateWindowTitle();
-        recordRecentProject(*_activeProject);
+        recordLastProject(*_activeProject);
         showStatusMessage(tr("Saved properties for project '%1'.")
             .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
     } catch (const std::exception& exception) {

@@ -14,10 +14,11 @@ constexpr std::array<std::string_view, 6> kWorkspaceDirectories{{
     "text",
 }};
 
-constexpr std::array<std::string_view, 6> kFissionWorkspaceDirectories{{
+constexpr std::array<std::string_view, 7> kFissionWorkspaceDirectories{{
     "art",
     "data",
     "MAPS",
+    "proto",
     "scripts",
     "sound",
     "text",

@@ -602,6 +602,10 @@ add_library(gecko_project STATIC
     project/FissionMapProject.cpp
     project/FissionMapProjectStore.h
     project/FissionMapProjectStore.cpp
+    project/FissionProtoProject.h
+    project/FissionProtoProject.cpp
+    project/FissionProtoProjectStore.h
+    project/FissionProtoProjectStore.cpp
     project/ProjectDescriptor.h
     project/ProjectDescriptor.cpp
     project/ProjectDescriptorStore.h
