@@ -57,6 +57,7 @@ public:
     QString getTitle() const;
     void setPreviewSize(const QSize& size);
     void setShowAnimationControls(bool show);
+    void setEditButtonVisible(bool visible);
     void setShowFidField(bool show);
     void setScaleFactor(double scaleFactor);
 

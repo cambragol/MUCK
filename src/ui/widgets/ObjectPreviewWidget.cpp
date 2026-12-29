@@ -154,6 +154,10 @@ void ObjectPreviewWidget::setFrmPath(const QString& frmPath) {
         return;
     }
 
+    _animationController->stop();
+    _animationController->clearFrames();
+    _currentDirection = 0;
+    _totalDirections = 0;
     _currentFrmPath = frmPath;
 
     if (_fidButton) {
@@ -452,6 +456,12 @@ void ObjectPreviewWidget::setPreviewSize(const QSize& size) {
     if (_previewLabel) {
         _previewLabel->setMinimumSize(size);
         _previewLabel->setMaximumSize(size);
+    }
+}
+
+void ObjectPreviewWidget::setEditButtonVisible(bool visible) {
+    if (_editButton) {
+        _editButton->setVisible(visible);
     }
 }
 

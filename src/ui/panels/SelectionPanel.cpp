@@ -331,7 +331,7 @@ void SelectionPanel::setupUI() {
     connect(_editInteractionButton, &QPushButton::clicked, this, &SelectionPanel::onEditInteractionClicked);
     objectFormLayout->addRow("", _editInteractionButton);
 
-    _editCritterButton = new QPushButton("Edit Critter...");
+    _editCritterButton = new QPushButton("Edit Critter Properties...");
     _editCritterButton->setVisible(false);
     connect(_editCritterButton, &QPushButton::clicked, this, &SelectionPanel::onEditCritterClicked);
     objectFormLayout->addRow("", _editCritterButton);
@@ -866,11 +866,12 @@ void SelectionPanel::onChangeFrmClicked() {
     FrmSelectorDialog dialog(_resources, this);
 
     uint32_t currentFrmPid = mapObject.frm_pid != 0 ? mapObject.frm_pid : mapObject.pro_pid;
-    dialog.setInitialFrmPid(currentFrmPid);
 
-    // Filter the dialog by the object type encoded in the current FRM PID.
+    // Filter before selecting the current FID. Critter selection uses a base-art-set
+    // entry rather than one individual animation FRM.
     const auto objectTypeFilter = FrmSelectorDialog::filterForFid(currentFrmPid);
     dialog.setObjectTypeFilter(objectTypeFilter);
+    dialog.setInitialFrmPid(currentFrmPid);
     if (objectTypeFilter.has_value()) {
         spdlog::debug("SelectionPanel: Filtering FRM dialog by object type: {}", static_cast<int>(*objectTypeFilter));
     }
@@ -1166,10 +1167,15 @@ void SelectionPanel::onEditInteractionClicked() {
 }
 
 void SelectionPanel::onEditCritterClicked() {
-    if (!_selectedObject || !_selectedObject.value()) {
+    if (_selectedObject && _selectedObject.value()) {
+        editCritterInstance(_selectedObject.value());
+    }
+}
+
+void SelectionPanel::editCritterInstance(const std::shared_ptr<Object>& object) {
+    if (!object) {
         return;
     }
-    auto object = _selectedObject.value();
     auto mapObject = object->getMapObjectPtr();
     if (!mapObject) {
         return;

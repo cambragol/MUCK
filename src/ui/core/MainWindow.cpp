@@ -2710,6 +2710,12 @@ void MainWindow::connectToEditorWidget() {
     connect(_currentEditorWidget, &EditorWidget::statusMessageClearRequested, this, &MainWindow::clearStatusMessage);
     _currentEditorWidget->setModToolsAvailable(modToolsConfigured());
     connect(_currentEditorWidget, &EditorWidget::modAssetActionRequested, this, &MainWindow::onModAssetAction);
+    connect(_currentEditorWidget, &EditorWidget::critterPropertiesRequested, this,
+        [this](const std::shared_ptr<Object>& critter) {
+            if (_selectionPanel) {
+                _selectionPanel->editCritterInstance(critter);
+            }
+        });
     connect(_currentEditorWidget, &EditorWidget::dialogueRequested, this, &MainWindow::showDialogueEditor);
     // Keep the checkable tool-mode toolbar actions in sync with the active mode
     // (entering any mode exits the others via EditorWidget::setMode).

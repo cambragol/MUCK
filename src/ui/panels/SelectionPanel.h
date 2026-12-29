@@ -96,6 +96,7 @@ signals:
 
 public slots:
     void selectObject(std::shared_ptr<Object> selectedObject);
+    void editCritterInstance(const std::shared_ptr<Object>& object);
     void selectTile(int tileIndex, int elevation, bool isRoof);
     void clearSelection();
     void handleSelectionChanged(const selection::SelectionState& selection, int elevation);

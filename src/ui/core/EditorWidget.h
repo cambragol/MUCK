@@ -461,6 +461,8 @@ signals:
     /// Right-click asked the mod tools for something about the one selected object's proto: a
     /// ModAssetAction (as int) and the PID. MainWindow runs it through ModToolsRunner.
     void modAssetActionRequested(int action, quint32 pid);
+    /// Right-click a critter > Edit Critter Properties...: edit this placed instance.
+    void critterPropertiesRequested(std::shared_ptr<Object> critter);
     /// Right-click a critter > Dialogue...: its conversation, edited on the game's dialogue screen.
     void dialogueRequested(std::shared_ptr<MapObject> critter);
 

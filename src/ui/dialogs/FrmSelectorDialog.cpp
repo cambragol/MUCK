@@ -3,15 +3,22 @@
 
 #include <QApplication>
 #include <QPixmap>
+#include <QComboBox>
+#include <QSignalBlocker>
 #include <spdlog/spdlog.h>
 #include <regex>
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <cctype>
+#include <filesystem>
 
 #include "resource/GameResources.h"
 #include "resource/FrmResolver.h"
 #include "resource/CritterFrmResolver.h"
+#include "ui/widgets/ObjectPreviewWidget.h"
 #include "format/frm/Frm.h"
+#include "util/Constants.h"
 
 namespace geck {
 
@@ -62,7 +69,10 @@ std::optional<Frm::FRM_TYPE> FrmSelectorDialog::filterForObjectType(Pro::OBJECT_
 }
 
 std::optional<Frm::FRM_TYPE> FrmSelectorDialog::filterForFid(uint32_t fid) {
-    const auto frmType = static_cast<Frm::FRM_TYPE>((fid >> 24) & 0xFF);
+    // FID bits 28-30 encode critter rotation, and bit 31 identifies FISSION
+    // art. Only the engine's four-bit type field belongs in the FRM category.
+    const auto frmType = static_cast<Frm::FRM_TYPE>(
+        (fid & FileFormat::TYPE_MASK) >> FileFormat::TYPE_MASK_SHIFT);
     if (frmType > Frm::FRM_TYPE::MISC) {
         return std::nullopt;
     }
@@ -110,6 +120,13 @@ void FrmSelectorDialog::setupUI() {
     _previewLabel->setStyleSheet(ui::theme::styles::previewArea());
     previewGroupLayout->addWidget(_previewLabel);
 
+    _critterPreviewWidget = new ObjectPreviewWidget(
+        _resources, _previewGroup, ObjectPreviewWidget::ShowAnimationControls, QSize(250, 250));
+    _critterPreviewWidget->setObjectName(QStringLiteral("critterArtSetPreview"));
+    _critterPreviewWidget->setEditButtonVisible(false);
+    _critterPreviewWidget->hide();
+    previewGroupLayout->addWidget(_critterPreviewWidget);
+
     _detailsGroup = new QGroupBox("Details");
     _detailsLayout = new QFormLayout(_detailsGroup);
 
@@ -123,6 +140,16 @@ void FrmSelectorDialog::setupUI() {
     _frmPathEdit = new QLineEdit();
     _frmPathEdit->setReadOnly(true);
     _detailsLayout->addRow("FRM Path:", _frmPathEdit);
+
+    _critterAnimationCombo = new QComboBox(this);
+    _critterAnimationCombo->setObjectName(QStringLiteral("critterPreviewAnimationCombo"));
+    _critterAnimationCombo->hide();
+    connect(_critterAnimationCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+        this, [this](int) { updatePreview(); });
+    _detailsLayout->addRow("Preview animation:", _critterAnimationCombo);
+    if (QWidget* animationLabel = _detailsLayout->labelForField(_critterAnimationCombo)) {
+        animationLabel->hide();
+    }
 
     _previewLayout->addWidget(_previewGroup);
     _previewLayout->addWidget(_detailsGroup);
@@ -156,6 +183,58 @@ void FrmSelectorDialog::populateFrmList() {
 
         _frmFiles.clear();
         _frmTreeWidget->clear();
+
+        if (_critterArtSetMode) {
+            std::map<std::string, std::pair<std::string, std::string>> critterSets;
+            for (const auto& frmPath : frmFiles) {
+                const std::string pathString = frmPath.generic_string();
+                if (resource::frmTypeForArtPath(pathString) != Frm::FRM_TYPE::CRITTER) {
+                    continue;
+                }
+
+                const std::filesystem::path path(pathString);
+                std::string extension = path.extension().string();
+                std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char ch) {
+                    return static_cast<char>(std::tolower(ch));
+                });
+                if (extension != ".frm") {
+                    continue;
+                }
+                std::string stem = path.stem().string();
+                if (stem.size() <= 2) {
+                    continue;
+                }
+                std::string suffix = stem.substr(stem.size() - 2);
+                std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char ch) {
+                    return static_cast<char>(std::tolower(ch));
+                });
+                if (suffix != "aa") {
+                    continue;
+                }
+
+                const std::string baseName = stem.substr(0, stem.size() - 2);
+                std::string key = baseName;
+                std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) {
+                    return static_cast<char>(std::tolower(ch));
+                });
+                critterSets.try_emplace(key, baseName, pathString);
+            }
+
+            for (const auto& [key, critter] : critterSets) {
+                (void)key;
+                auto* item = new QTreeWidgetItem(_frmTreeWidget);
+                item->setText(0, QString::fromStdString(critter.first));
+                item->setData(0, Qt::UserRole, QString::fromStdString(critter.second));
+                item->setData(0, Qt::UserRole + 1, QString::fromStdString(critter.first));
+                item->setToolTip(0, tr("Critter art set: %1\nMUCK resolves the other animations automatically.")
+                    .arg(QString::fromStdString(critter.first)));
+                _frmFiles.emplace_back(0, critter.second);
+            }
+
+            _frmTreeWidget->setHeaderLabel(tr("Critter Art Sets"));
+            spdlog::debug("FrmSelectorDialog: Loaded {} critter art sets", _frmFiles.size());
+            return;
+        }
 
         // Group files by type and base name for tree organization
         std::map<std::string, std::vector<std::string>> groupedFiles;
@@ -259,6 +338,31 @@ void FrmSelectorDialog::populateFrmList() {
 }
 
 void FrmSelectorDialog::updatePreview() {
+    if (_critterArtSetMode) {
+        const int animationIndex = _critterAnimationCombo ? _critterAnimationCombo->currentIndex() : -1;
+        if (_selectedCritterBaseName.empty() || animationIndex < 0) {
+            _critterPreviewWidget->clear();
+            return;
+        }
+
+        const std::string suffix = _critterAnimationCombo->currentData().toString().toStdString();
+        const uint32_t previewFid = critterAnimationFid(suffix);
+        if (previewFid == 0) {
+            _critterPreviewWidget->clear();
+            return;
+        }
+
+        const std::string previewPath = critterAnimationPath(suffix);
+        if (previewPath.empty() || !_resources.files().exists(previewPath)) {
+            _critterPreviewWidget->clear();
+            return;
+        }
+
+        _critterPreviewWidget->setFid(static_cast<int32_t>(previewFid));
+        _critterPreviewWidget->setFrmPath(QString::fromStdString(previewPath));
+        return;
+    }
+
     QString frmPath = _frmPathEdit->text();
 
     if (frmPath.isEmpty()) {
@@ -323,6 +427,71 @@ void FrmSelectorDialog::updatePreview() {
     }
 }
 
+uint32_t FrmSelectorDialog::critterAnimationFid(const std::string& suffix) const {
+    if (_selectedCritterBaseName.empty() || _selectedCritterBaseFid == 0 || suffix.size() != 2) {
+        return 0;
+    }
+
+    const std::string filename = _selectedCritterBaseName + suffix + ".frm";
+    uint32_t fid = CritterFrmResolver::deriveCritterFrmPid(
+        _selectedCritterBaseName, filename, _selectedCritterBaseFid & 0x0FFFu);
+    if (fid == 0) {
+        return 0;
+    }
+    if ((_selectedCritterBaseFid & 0x80000000u) != 0) {
+        fid |= 0x80000000u;
+    }
+    return fid;
+}
+
+std::string FrmSelectorDialog::critterAnimationPath(const std::string& suffix) const {
+    if (_selectedCritterBasePath.empty() || _selectedCritterBaseName.empty() || suffix.size() != 2) {
+        return {};
+    }
+
+    const std::filesystem::path basePath(_selectedCritterBasePath);
+    const std::string filename = _selectedCritterBaseName + suffix + basePath.extension().string();
+    return (basePath.parent_path() / filename).generic_string();
+}
+
+void FrmSelectorDialog::populateCritterAnimationChoices() {
+    static const std::pair<const char*, const char*> animations[] = {
+        { "aa", "Standing" }, { "ab", "Walking" }, { "ad", "Running" },
+        { "ae", "Sneaking" }, { "af", "Single Attack" }, { "ag", "Burst Attack" },
+        { "ah", "Thrust Attack" }, { "ai", "Throw Attack" }, { "aj", "Dodge" },
+        { "ak", "Damage" }, { "al", "Dead (Front)" }, { "an", "Dead (Back)" },
+        { "ao", "Unconscious" }, { "ap", "Pickup" }, { "aq", "Use" },
+        { "ar", "Climb" }, { "as", "Special 1" }, { "at", "Special 2" },
+        { "ba", "Weapon Idle" }, { "bb", "Weapon Walk" }, { "bd", "Weapon Run" },
+        { "be", "Weapon Sneak" }, { "bf", "Weapon Single" }, { "bg", "Weapon Burst" },
+        { "bh", "Weapon Thrust" }, { "bi", "Weapon Throw" }, { "bj", "Weapon Dodge" },
+        { "bk", "Weapon Damage" }, { "bl", "Weapon Dead" },
+        { "ch", "Called Shot Head" }, { "cj", "Called Shot Groin" },
+        { "da", "Magic Hands Begin" }, { "db", "Magic Hands Middle" },
+        { "dc", "Magic Hands End" }, { "ra", "Rotation" }
+    };
+
+    const QSignalBlocker blocker(_critterAnimationCombo);
+    _critterAnimationCombo->clear();
+    for (const auto& [suffix, label] : animations) {
+        const uint32_t fid = critterAnimationFid(suffix);
+        if (fid == 0) {
+            continue;
+        }
+        const std::string path = critterAnimationPath(suffix);
+        if (!path.empty() && _resources.files().exists(path)) {
+            _critterAnimationCombo->addItem(QString::fromUtf8(label), QString::fromLatin1(suffix));
+        }
+    }
+
+    const int standingIndex = _critterAnimationCombo->findData(QStringLiteral("aa"));
+    if (standingIndex >= 0) {
+        _critterAnimationCombo->setCurrentIndex(standingIndex);
+    } else if (_critterAnimationCombo->count() > 0) {
+        _critterAnimationCombo->setCurrentIndex(0);
+    }
+}
+
 void FrmSelectorDialog::filterFrmList(const QString& searchText) {
     std::function<void(QTreeWidgetItem*, const QString&)> filterItem = [&](QTreeWidgetItem* item, const QString& text) {
         if (!item)
@@ -355,6 +524,29 @@ void FrmSelectorDialog::setInitialFrmPid(uint32_t frmPid) {
 
     std::string frmPath = _resources.frmResolver().resolve(frmPid);
     _frmPathEdit->setText(QString::fromStdString(frmPath));
+
+    if (_critterArtSetMode) {
+        std::string stem = std::filesystem::path(frmPath).stem().string();
+        if (stem.size() > 2) {
+            const std::string suffix = stem.substr(stem.size() - 2);
+            const std::string baseName = stem.substr(0, stem.size() - 2);
+            for (int i = 0; i < _frmTreeWidget->topLevelItemCount(); ++i) {
+                QTreeWidgetItem* item = _frmTreeWidget->topLevelItem(i);
+                if (item->data(0, Qt::UserRole + 1).toString().compare(
+                        QString::fromStdString(baseName), Qt::CaseInsensitive) == 0) {
+                    _frmTreeWidget->setCurrentItem(item);
+                    _frmTreeWidget->scrollToItem(item);
+                    const int animationIndex = _critterAnimationCombo->findData(QString::fromStdString(suffix));
+                    if (animationIndex >= 0) {
+                        _critterAnimationCombo->setCurrentIndex(animationIndex);
+                    }
+                    break;
+                }
+            }
+        }
+        updatePreview();
+        return;
+    }
 
     updatePreview();
 
@@ -391,6 +583,46 @@ void FrmSelectorDialog::onSearchTextChanged() {
 
 void FrmSelectorDialog::onFrmListSelectionChanged() {
     auto* currentItem = _frmTreeWidget->currentItem();
+    if (_critterArtSetMode) {
+        if (!currentItem) {
+            _selectedCritterBaseName.clear();
+            _selectedCritterBasePath.clear();
+            _selectedCritterBaseFid = 0;
+            _selectedFrmPid = std::nullopt;
+            _frmPidSpin->setValue(0);
+            _frmPathEdit->clear();
+            populateCritterAnimationChoices();
+            updatePreview();
+            _okButton->setEnabled(false);
+            return;
+        }
+
+        _selectedCritterBasePath = currentItem->data(0, Qt::UserRole).toString().toStdString();
+        _selectedCritterBaseName = currentItem->data(0, Qt::UserRole + 1).toString().toStdString();
+        const auto baseFid = deriveFrmPidFromPath(_selectedCritterBasePath);
+        if (!baseFid) {
+            _selectedCritterBaseName.clear();
+            _selectedCritterBasePath.clear();
+            _selectedCritterBaseFid = 0;
+            _selectedFrmPid = std::nullopt;
+            _frmPidSpin->setValue(0);
+            _frmPathEdit->clear();
+            _critterAnimationCombo->clear();
+            _critterPreviewWidget->clear();
+            _okButton->setEnabled(false);
+            return;
+        }
+
+        _selectedCritterBaseFid = *baseFid;
+        _selectedFrmPid = *baseFid;
+        _frmPidSpin->setValue(static_cast<int>(*baseFid));
+        _frmPathEdit->setText(QString::fromStdString(_selectedCritterBaseName));
+        populateCritterAnimationChoices();
+        updatePreview();
+        _okButton->setEnabled(true);
+        return;
+    }
+
     if (currentItem) {
         QString selectedPath = currentItem->data(0, Qt::UserRole).toString();
         std::string frmPath = selectedPath.toStdString();
@@ -620,6 +852,51 @@ QString FrmSelectorDialog::createDisplayName(const std::string& frmPath) {
 
 void FrmSelectorDialog::setObjectTypeFilter(std::optional<Frm::FRM_TYPE> objectType) {
     _objectTypeFilter = objectType;
+    _critterArtSetMode = objectType == Frm::FRM_TYPE::CRITTER;
+
+    if (_critterArtSetMode) {
+        setWindowTitle(tr("Select Critter Art Set"));
+        _searchEdit->setPlaceholderText(tr("Search critter art sets..."));
+        _frmTreeWidget->setHeaderLabel(tr("Critter Art Sets"));
+        _previewGroup->setTitle(tr("Animation Preview"));
+        _previewLabel->hide();
+        _critterPreviewWidget->show();
+        _critterAnimationCombo->show();
+        if (QWidget* animationLabel = _detailsLayout->labelForField(_critterAnimationCombo)) {
+            animationLabel->show();
+        }
+        _detailsGroup->setTitle(tr("Critter Details"));
+        _frmPidSpin->hide();
+        if (QWidget* pidLabel = _detailsLayout->labelForField(_frmPidSpin)) {
+            pidLabel->hide();
+        }
+        if (auto* pathLabel = qobject_cast<QLabel*>(_detailsLayout->labelForField(_frmPathEdit))) {
+            pathLabel->setText(tr("Art set:"));
+        }
+    } else {
+        setWindowTitle(tr("Select FRM File"));
+        _searchEdit->setPlaceholderText(tr("Search FRM files..."));
+        _frmTreeWidget->setHeaderLabel(tr("FRM Files"));
+        _previewGroup->setTitle(tr("Preview"));
+        _previewLabel->show();
+        _critterPreviewWidget->hide();
+        _critterAnimationCombo->hide();
+        if (QWidget* animationLabel = _detailsLayout->labelForField(_critterAnimationCombo)) {
+            animationLabel->hide();
+        }
+        _detailsGroup->setTitle(tr("Details"));
+        _frmPidSpin->show();
+        if (QWidget* pidLabel = _detailsLayout->labelForField(_frmPidSpin)) {
+            pidLabel->show();
+        }
+        if (auto* pathLabel = qobject_cast<QLabel*>(_detailsLayout->labelForField(_frmPathEdit))) {
+            pathLabel->setText(tr("FRM Path:"));
+        }
+        _selectedCritterBaseName.clear();
+        _selectedCritterBasePath.clear();
+        _selectedCritterBaseFid = 0;
+    }
+
     populateFrmList();
 }
 

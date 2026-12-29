@@ -2639,13 +2639,24 @@ void EditorWidget::showObjectContextMenu(sf::Vector2f worldPos, sf::Vector2i scr
         menu.addSeparator();
         connect(menu.addAction("Put on &Top"), &QAction::triggered, this, &EditorWidget::putSelectedOnTop);
     }
-    // Mod tools: new pieces made from the one selected object's proto (scenery), and the name and
-    // examine text of an item, critter or scenery proto. The PID is read now, not when clicked.
-    if (_modToolsAvailable && current.getObjects().size() == 1) {
-        const auto mapObject = current.getObjects().front()->getMapObjectPtr();
+    // Instance editing is an editor feature, not a Mod Tools feature. Keep it available
+    // even when the external asset tools have not been configured.
+    if (current.getObjects().size() == 1) {
+        const auto selectedObject = current.getObjects().front();
+        const auto mapObject = selectedObject->getMapObjectPtr();
         const uint32_t pid = mapObject ? mapObject->pro_pid : 0;
         const uint32_t type = pid >> 24;
-        if (mapObject && type <= 2) {
+        if (mapObject && type == static_cast<uint32_t>(Pro::OBJECT_TYPE::CRITTER)) {
+            menu.addSeparator();
+            connect(menu.addAction("Edit Critter Properties..."), &QAction::triggered, this,
+                [this, selectedObject]() { Q_EMIT critterPropertiesRequested(selectedObject); });
+            connect(menu.addAction("&Dialogue..."), &QAction::triggered, this,
+                [this, mapObject]() { Q_EMIT dialogueRequested(mapObject); });
+        }
+
+        // Mod tools: new pieces made from the one selected object's proto (scenery), and the name and
+        // examine text of an item, critter or scenery proto. The PID is read now, not when clicked.
+        if (_modToolsAvailable && mapObject && type <= 2) {
             menu.addSeparator();
             const auto addModAction = [this, &menu, pid](const QString& text, ModAssetAction action) {
                 connect(menu.addAction(text), &QAction::triggered, this,
@@ -2656,10 +2667,6 @@ void EditorWidget::showObjectContextMenu(sf::Vector2f worldPos, sf::Vector2i scr
                 addModAction("Bigger or &Smaller Copy...", ModAssetAction::ResizedCopy);
             }
             addModAction("&Name and Examine Text...", ModAssetAction::NameAndText);
-            if (type == 1) { // a critter: its conversation, on the game's own dialogue screen
-                connect(menu.addAction("&Dialogue..."), &QAction::triggered, this,
-                    [this, mapObject]() { Q_EMIT dialogueRequested(mapObject); });
-            }
         }
     }
     menu.exec(_sfmlWidget->mapToGlobal(QPoint(screenPos.x, screenPos.y)));
