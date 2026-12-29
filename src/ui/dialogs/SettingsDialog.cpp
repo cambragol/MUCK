@@ -375,8 +375,11 @@ void SettingsDialog::setupButtonBox() {
 void SettingsDialog::loadSettings() {
     auto& settings = *_settings;
 
-    // Kept for the Reset action so changes can be reverted
+    // The bundled MUCK resources folder is always mounted at runtime as the lowest-priority
+    // fallback. Keep it visible and protected in Preferences as well, even when an older settings
+    // file predates storing that fallback explicitly.
     _originalDataPaths = settings.getDataPaths();
+    util::ensureFallbackDataPath(_originalDataPaths, Application::getResourcesPath());
 
     _dataPathsWidget->setDataPaths(_originalDataPaths);
     _dataPathsWidget->setWritableDataPath(settings.getWritableDataPath());

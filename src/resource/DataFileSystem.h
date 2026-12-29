@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <vfspp/VirtualFileSystem.hpp>
@@ -56,9 +57,13 @@ public:
 private:
     static std::filesystem::path normalizeVfsPath(const std::filesystem::path& path);
     static std::string globToRegexPattern(const std::string& pattern);
+    [[nodiscard]] std::optional<std::string> resolveIndexedPathCaseInsensitive(const std::string& virtualPath) const;
+    void rebuildCaseInsensitivePathIndex() const;
 
     vfspp::VirtualFileSystemPtr<vfspp::MultiThreadedPolicy> _vfs;
     mutable std::mutex _mutex;
+    mutable bool _caseInsensitivePathIndexDirty = true;
+    mutable std::unordered_map<std::string, std::string> _caseInsensitivePathIndex;
 };
 
 } // namespace geck::resource

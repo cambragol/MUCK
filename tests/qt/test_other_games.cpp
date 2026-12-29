@@ -680,7 +680,12 @@ TEST_CASE("Object palette combines target and project prototypes and identifies 
     palette.setProjectContext(project, {});
     palette.loadObjects();
 
-    CHECK(palette.findChild<QComboBox*>("sourceScopePicker") == nullptr);
+    auto* picker = palette.findChild<QComboBox*>("sourceScopePicker");
+    REQUIRE(picker != nullptr);
+    REQUIRE(picker->count() == 3);
+    CHECK(picker->itemText(0) == "All Mounted Resources");
+    CHECK(picker->itemText(1) == "Project");
+    CHECK(picker->itemText(2) == "Target & Dependencies");
 
     const auto* overridden = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
     REQUIRE(overridden != nullptr);
@@ -705,6 +710,18 @@ TEST_CASE("Object palette combines target and project prototypes and identifies 
     CHECK_FALSE(model->data(model->index(1, 0), Qt::DisplayRole).toString().startsWith("* "));
     CHECK(model->data(model->index(2, 0), Qt::DisplayRole).toString().startsWith("* "));
     CHECK(model->data(model->index(0, 0), Qt::ToolTipRole).toString().contains("Source:"));
+
+    picker->setCurrentIndex(picker->findData(QStringLiteral("project")));
+    REQUIRE(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS) != nullptr);
+    CHECK(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS)->projectOwned);
+    CHECK(palette.getObjectInfo(1, geck::ObjectCategory::ITEMS)->projectOwned);
+    CHECK(palette.getObjectInfo(2, geck::ObjectCategory::ITEMS) == nullptr);
+
+    picker->setCurrentIndex(picker->findData(QStringLiteral("target")));
+    REQUIRE(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS) != nullptr);
+    CHECK_FALSE(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS)->projectOwned);
+    CHECK_FALSE(palette.getObjectInfo(1, geck::ObjectCategory::ITEMS)->projectOwned);
+    CHECK(palette.getObjectInfo(2, geck::ObjectCategory::ITEMS) == nullptr);
 }
 
 TEST_CASE("Make Tiles from Picture asks the tools for what its settings say", "[qt][othergames]") {

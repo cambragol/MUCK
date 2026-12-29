@@ -1588,6 +1588,7 @@ void FileBrowserPanel::onBrowseExternalClicked() {
     buildFileTreeProgressive(_allEntries);
     _statusLabel->setText(tr("Added %1 external resources from %2 to All Mounted Resources")
         .arg(static_cast<qulonglong>(_externalEntries.size() - previousExternalCount)).arg(indexedDirectory));
+    Q_EMIT externalResourceMounted(indexedDirectory);
 }
 
 void FileBrowserPanel::onBrowseExternalArchiveClicked() {
@@ -1646,6 +1647,7 @@ void FileBrowserPanel::onBrowseExternalArchiveClicked() {
     buildFileTreeProgressive(_allEntries);
     _statusLabel->setText(tr("Added %1 resources from %2 to All Mounted Resources")
         .arg(static_cast<qulonglong>(_externalEntries.size() - previousExternalCount)).arg(archivePath));
+    Q_EMIT externalResourceMounted(archivePath);
 }
 
 bool FileBrowserPanel::isEditableResource(const QString& filePath) const {

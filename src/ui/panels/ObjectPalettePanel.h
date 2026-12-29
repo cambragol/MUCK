@@ -4,6 +4,7 @@
 #include "ui/palette/PaletteModel.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/palette/PaletteView.h"
+#include <QComboBox>
 #include <QSortFilterProxyModel>
 #include <QTabWidget>
 #include <QDrag>
@@ -63,6 +64,10 @@ struct ObjectInfo {
     resource::GameResources* resources = nullptr;
     QString sourceGame; // reserved for imported external-game objects
     QString sourcePath; // resolved physical directory/file or DAT archive plus internal path
+    std::filesystem::path sourceVfsPath; // virtual path of the .pro inside its source resource set
+    std::filesystem::path externalMountPath; // independent VFB reference mount, never a game mount
+    bool externalReference = false; // true when this object comes from a VFB reference mount
+    bool requiresProjectAdoption = false; // non-project object selected from All Mounted Resources
     bool projectOwned = false; // true for project additions and overrides
 
     ObjectInfo(const QString& fileName, int index)
@@ -104,9 +109,13 @@ public:
 
     // Initialization
     void loadObjects();
+    /// Discard cached category entries and reload the current palette scope from mounted resources.
+    void refreshObjects();
     void setMap(Map* map) { _map = map; }
     /// Identify project-owned prototypes so additions and overrides can be marked in the palette.
     void setProjectContext(const std::filesystem::path& projectRoot, const QString& fissionModName);
+    /// Mount an external folder or DAT in its own read-only resource set for All Mounted Resources.
+    bool addExternalReferenceMount(const std::filesystem::path& sourcePath, QString* error = nullptr);
 
     // Object selection
     int getSelectedObjectIndex() const { return _selectedObjectIndex; }
@@ -135,6 +144,10 @@ public:
 
 private:
     void setupUI() override;
+    void setupSourceScopePicker();
+    void onSourceScopeChanged(int index);
+    void rebuildTargetResources();
+    [[nodiscard]] resource::GameResources& activeResources() const;
     [[nodiscard]] bool isProjectOwnedPath(const std::filesystem::path& path) const;
     void populateObjectSource(ObjectInfo& objectInfo, resource::GameResources& resources,
         const std::filesystem::path& vfsPath) const;
@@ -145,7 +158,8 @@ private:
     void setupObjectView();
 
     /// The engine's own name for a proto, or the .pro file name when it has none.
-    [[nodiscard]] QString protoDisplayName(const Pro& pro, const QString& proFileName) const;
+    [[nodiscard]] QString protoDisplayName(const Pro& pro, const QString& proFileName,
+        resource::GameResources* sourceResources = nullptr) const;
     /// Feed the model the current category's objects.
     void rebuildItems();
     void updateStatusLabel();
@@ -154,6 +168,8 @@ private:
     void loadCategoryObjects(ObjectCategory category);
     void appendProjectObjects(ObjectCategory category,
         std::vector<std::unique_ptr<ObjectInfo>>& targetList, resource::GameResources& resources);
+    void appendExternalReferenceObjects(ObjectCategory category,
+        std::vector<std::unique_ptr<ObjectInfo>>& targetList);
     QPixmap createObjectThumbnail(const ObjectInfo* objectInfo, ObjectCategory category);
     QString getCategoryPath(ObjectCategory category) const;
     QString getCategoryDisplayName(ObjectCategory category) const;
@@ -170,7 +186,11 @@ private:
     GameLayersProvider _gameLayersProvider;
     std::map<QString, std::unique_ptr<resource::GameResources>> _otherGames;
     std::map<QString, std::vector<std::filesystem::path>> _otherGameLayers; ///< what each was mounted from
+    std::map<std::filesystem::path, std::unique_ptr<resource::GameResources>> _externalReferenceResources;
     std::filesystem::path _projectRoot;
+    std::unique_ptr<resource::GameResources> _targetResources;
+    QComboBox* _sourceScopeCombo = nullptr;
+    QString _sourceScope = QStringLiteral("all");
 
     // Category tabs
     QTabWidget* _categoryTabs = nullptr;

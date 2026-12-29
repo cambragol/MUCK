@@ -185,7 +185,7 @@ std::vector<std::filesystem::path> DataPathsWidget::getDataPaths() const {
         if (!item) {
             continue;
         }
-        const std::filesystem::path normalizedPath = Settings::normalizeDataPath(item->text().toStdString());
+        const std::filesystem::path normalizedPath = Settings::normalizeDataPath(item->text().toStdU16String());
         if (std::find(paths.begin(), paths.end(), normalizedPath) == paths.end()) {
             paths.emplace_back(normalizedPath);
         }
@@ -244,7 +244,7 @@ void DataPathsWidget::setScriptSourcePaths(const std::vector<std::filesystem::pa
 
 bool DataPathsWidget::addPathRow(const std::filesystem::path& path, bool atTop) {
     const std::filesystem::path normalizedPath = Settings::normalizeDataPath(path);
-    QString pathStr = QString::fromStdString(normalizedPath.string());
+    QString pathStr = QString::fromStdU16String(normalizedPath.u16string());
 
     for (int row = 0; row < _pathsTable->rowCount(); ++row) {
         QTableWidgetItem* existing = _pathsTable->item(row, PathColumn);
@@ -394,7 +394,7 @@ std::filesystem::path DataPathsWidget::pathAtRow(int row) const {
     if (!item) {
         return {};
     }
-    return Settings::normalizeDataPath(item->text().toStdString());
+    return Settings::normalizeDataPath(item->text().toStdU16String());
 }
 
 bool DataPathsWidget::isMarkableRow(int row) const {
@@ -422,7 +422,7 @@ void DataPathsWidget::onToggleSaveLocation() {
         setStatusMessage("Save location cleared — the highest-priority folder will be used.", "info");
     } else {
         _writableDataPath = path;
-        setStatusMessage(QString("Save location: %1").arg(QString::fromStdString(path.string())), "success");
+        setStatusMessage(QString("Save location: %1").arg(QString::fromStdU16String(path.u16string())), "success");
     }
 
     Q_EMIT dataPathsChanged(); // marks the dialog dirty so Apply/OK persists the marker
@@ -465,7 +465,7 @@ void DataPathsWidget::onToggleScriptSource() {
         setStatusMessage("Script source cleared.", "info");
     } else {
         _scriptSourcePaths.push_back(path);
-        setStatusMessage(QString("Script source: %1").arg(QString::fromStdString(path.string())), "success");
+        setStatusMessage(QString("Script source: %1").arg(QString::fromStdU16String(path.u16string())), "success");
     }
 
     Q_EMIT dataPathsChanged(); // marks the dialog dirty so Apply/OK persists the marker
@@ -499,7 +499,7 @@ void DataPathsWidget::refreshSaveLocationMarkers() {
         if (!item) {
             continue;
         }
-        const std::filesystem::path rowPath = Settings::normalizeDataPath(item->text().toStdString());
+        const std::filesystem::path rowPath = Settings::normalizeDataPath(item->text().toStdU16String());
         const bool isExplicit = isMarkedSaveLocation(rowPath);
         const bool isEffective = effective.has_value() && resource::sameDataPathEntry(rowPath, *effective);
 
@@ -609,7 +609,7 @@ void DataPathsWidget::onAddFolder() {
     }
 
     // A newly added source takes the highest priority (top), matching what a user adding a mod expects.
-    if (addFolderExpanded(std::filesystem::path(path.toStdString()), /*atTop=*/true) > 0) {
+    if (addFolderExpanded(std::filesystem::path(path.toStdU16String()), /*atTop=*/true) > 0) {
         Q_EMIT dataPathsChanged();
         renumberPriorities();
         validatePaths();
@@ -626,7 +626,7 @@ void DataPathsWidget::onAddDat() {
         return;
     }
 
-    if (addPathRow(std::filesystem::path(path.toStdString()), /*atTop=*/true)) {
+    if (addPathRow(std::filesystem::path(path.toStdU16String()), /*atTop=*/true)) {
         Q_EMIT dataPathsChanged();
         renumberPriorities();
         validatePaths();
@@ -733,8 +733,8 @@ void DataPathsWidget::onCellDoubleClicked(int row, int /*column*/) {
     }
     if (!newPath.isEmpty() && newPath != currentPath) {
         // Re-picking a marked folder keeps it the save location under its new path.
-        const std::filesystem::path oldPath = Settings::normalizeDataPath(currentPath.toStdString());
-        const std::filesystem::path newNormalized = Settings::normalizeDataPath(newPath.toStdString());
+        const std::filesystem::path oldPath = Settings::normalizeDataPath(currentPath.toStdU16String());
+        const std::filesystem::path newNormalized = Settings::normalizeDataPath(newPath.toStdU16String());
         if (isMarkedSaveLocation(oldPath)) {
             _writableDataPath = newNormalized;
         }

@@ -3665,6 +3665,53 @@ void EditorWidget::placeObjectAtPosition(sf::Vector2f worldPos) {
         return;
     }
 
+    // A non-project object selected from All Mounted Resources is adopted into the active
+    // FISSION project before placement. Defer until the drag event loop has unwound.
+    if (_previewObjectInfo->requiresProjectAdoption) {
+        const ObjectInfo referenceObject = *_previewObjectInfo;
+        QTimer::singleShot(0, this, [this, referenceObject, hexPosition, placementDirection, worldPos]() {
+            if (!_mainWindow || !_session.map()) {
+                return;
+            }
+            const auto pid = _mainWindow->adoptPaletteObject(referenceObject);
+            if (!pid) {
+                return;
+            }
+            try {
+                const Pro* pro = _resources.loadPro(*pid);
+                if (pro == nullptr) {
+                    throw std::runtime_error("the adopted prototype did not load");
+                }
+                std::string frmPath;
+                const uint32_t fid = static_cast<uint32_t>(pro->header.FID);
+                if (fid != 0xFFFFFFFFu) {
+                    frmPath = _resources.frmResolver().resolve(fid);
+                }
+                if (!placeProtoAt(hexPosition, placementDirection, *pro, QString::fromStdString(frmPath))) {
+                    setMode(EditorMode::Select);
+                    return;
+                }
+
+                // Adoption refreshes the palette and invalidates its old ObjectInfo pointers.
+                // Re-arm the ghost from the new project-owned entry so repeated placements are safe.
+                ObjectPalettePanel* palette = _mainWindow->getObjectPalettePanel();
+                const auto paletteEntry = palette ? palette->revealProto(*pid) : std::nullopt;
+                if (paletteEntry) {
+                    startDragPreview(paletteEntry->first, static_cast<int>(paletteEntry->second), worldPos);
+                } else {
+                    setMode(EditorMode::Select);
+                }
+            } catch (const std::exception& e) {
+                setMode(EditorMode::Select);
+                spdlog::error("EditorWidget: adopted PID 0x{:08X} but could not place it: {}", *pid, e.what());
+                QtDialogs::showWarning(this, "Adopt Object",
+                    QString("The object is now in your project as PID 0x%1, but MUCK could not place it: %2")
+                        .arg(*pid, 8, 16, QChar('0')).arg(e.what()));
+            }
+        });
+        return;
+    }
+
     // A piece from another game (the object palette's Game list): its PID and art are that game's,
     // so it is brought into the mod first and placed under its new PID. After the drop is over,
     // not inside it: the drag's own event loop is still running here, and bringing it in waits on
@@ -3686,7 +3733,9 @@ void EditorWidget::placeObjectAtPosition(sf::Vector2f worldPos) {
                     throw std::runtime_error("its proto did not load");
                 }
                 const std::string frmPath = _resources.frmResolver().resolve(pro->header.FID);
-                placeProtoAt(hexPosition, placementDirection, *pro, QString::fromStdString(frmPath));
+                if (!placeProtoAt(hexPosition, placementDirection, *pro, QString::fromStdString(frmPath))) {
+                    return;
+                }
             } catch (const std::exception& e) {
                 spdlog::error("EditorWidget: brought in 0x{:08X} but could not place it: {}", *pid, e.what());
                 QtDialogs::showWarning(this, "Bring In from Another Game",
@@ -3702,9 +3751,34 @@ void EditorWidget::placeObjectAtPosition(sf::Vector2f worldPos) {
     placeProtoAt(hexPosition, placementDirection, *_previewObjectInfo->pro, _previewObjectInfo->frmPath);
 }
 
-void EditorWidget::placeProtoAt(int hexPosition, int placementDirection, const Pro& pro, const QString& frmPath) {
-    auto mapObject = std::make_shared<MapObject>();
+bool EditorWidget::placeProtoAt(int hexPosition, int placementDirection, const Pro& pro, const QString& frmPath) {
+    // Resolve and construct every required visual resource before mutating the map. A missing or
+    // malformed FRM/texture must fail the placement, not leave an invisible MapObject behind.
+    const uint32_t fid = static_cast<uint32_t>(pro.header.FID);
+    const bool requiresArtwork = fid != 0xFFFFFFFFu;
+    const Frm* frm = nullptr;
+    std::optional<sf::Sprite> objectSprite;
+    try {
+        if (requiresArtwork) {
+            if (frmPath.isEmpty()) {
+                throw std::runtime_error("the prototype's FID did not resolve to an artwork file");
+            }
+            frm = _resources.repository().load<Frm>(frmPath.toStdString());
+            if (!frm) {
+                throw std::runtime_error("the required FRM could not be read");
+            }
+            objectSprite.emplace(_resources.textures().get(frmPath.toStdString()));
+        }
+    } catch (const std::exception& e) {
+        const QString message = QString("Cannot place object '%1': required artwork '%2' could not be loaded. %3")
+            .arg(QString::number(pro.header.PID), frmPath.isEmpty() ? QStringLiteral("(unresolved FID)") : frmPath,
+                QString::fromUtf8(e.what(), static_cast<qsizetype>(std::char_traits<char>::length(e.what()))));
+        spdlog::warn("EditorWidget: {}", message.toStdString());
+        Q_EMIT statusMessageRequested(message);
+        return false;
+    }
 
+    auto mapObject = std::make_shared<MapObject>();
     mapObject->position = hexPosition;
     mapObject->elevation = _session.currentElevation();
     mapObject->direction = placementDirection;
@@ -3735,35 +3809,25 @@ void EditorWidget::placeProtoAt(int hexPosition, int placementDirection, const P
     mapObject->unknown10 = 0;
     mapObject->unknown11 = 0;
 
-    // Create visual Object for immediate display
-    try {
-        const Frm* frm = nullptr;
-        if (!frmPath.isEmpty()) {
-            frm = _resources.repository().load<Frm>(frmPath.toStdString());
-        }
-
-        auto object = std::make_shared<Object>(frm);
-        object->setMapObject(mapObject);
-
-        if (frm) {
-            sf::Sprite objectSprite{ _resources.textures().get(frmPath.toStdString()) };
-            object->setSprite(std::move(objectSprite));
-            object->setDirection(static_cast<ObjectDirection>(placementDirection));
-        }
-
-        if (auto hex = _session.hexgrid().getHexByPosition(static_cast<uint32_t>(hexPosition)); hex.has_value()) {
-            object->setHexPosition(hex->get());
-        }
-
-        spdlog::debug("EditorWidget: Successfully placed object at hex {} (pro_pid: {})",
-            hexPosition, mapObject->pro_pid);
-
-        registerObjectPlacement(mapObject, object);
-
-    } catch (const std::exception& e) {
-        spdlog::warn("EditorWidget: Failed to create visual object for placed item: {}", e.what());
-        // The MapObject is still saved, just won't be visible until reload
+    auto object = std::make_shared<Object>(frm);
+    object->setMapObject(mapObject);
+    if (objectSprite) {
+        object->setSprite(std::move(*objectSprite));
+        object->setDirection(static_cast<ObjectDirection>(placementDirection));
     }
+
+    if (auto hex = _session.hexgrid().getHexByPosition(static_cast<uint32_t>(hexPosition)); hex.has_value()) {
+        object->setHexPosition(hex->get());
+    }
+
+    spdlog::debug("EditorWidget: Successfully placed object at hex {} (pro_pid: {})",
+        hexPosition, mapObject->pro_pid);
+    registerObjectPlacement(mapObject, object);
+    return true;
+}
+
+void EditorWidget::reportDragError(const std::string& message) {
+    Q_EMIT statusMessageRequested(QString::fromUtf8(message.data(), static_cast<qsizetype>(message.size())));
 }
 
 void EditorWidget::startDragPreview(int objectIndex, int categoryInt, sf::Vector2f worldPos) {

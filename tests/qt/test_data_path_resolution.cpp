@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 
 #include <filesystem>
+#include <string>
 
 #include "resource/DataFileSystem.h"
 
@@ -21,6 +22,14 @@ void touchFile(const QTemporaryDir& root, const QString& relativePath) {
     QDir().mkpath(QFileInfo(fullPath).path());
     QFile file(fullPath);
     file.open(QIODevice::WriteOnly);
+}
+
+void writeFile(const QTemporaryDir& root, const QString& relativePath, const QByteArray& bytes) {
+    const QString fullPath = root.filePath(relativePath);
+    QDir().mkpath(QFileInfo(fullPath).path());
+    QFile file(fullPath);
+    REQUIRE(file.open(QIODevice::WriteOnly));
+    REQUIRE(file.write(bytes) == bytes.size());
 }
 
 /// Build a standard Fallout 2 data directory layout at the given root-relative path.
@@ -56,6 +65,57 @@ TEST_CASE("DataFileSystem mounts a standard directory and can list files", "[pat
     dfs.addDataPath(rootPath(root));
 
     REQUIRE(dfs.exists("data/maps/arvillag.map"));
+}
+
+TEST_CASE("DataFileSystem opens and lists mounted files without assuming directory casing", "[paths][dfs]") {
+    QTemporaryDir root;
+    REQUIRE(root.isValid());
+
+    writeFile(root, "proto/ITEMS/items.lst", "00000001.pro\n");
+    writeFile(root, "proto/ITEMS/00000001.pro", "prototype bytes");
+    writeFile(root, "art/ITEMS/RARE.frm", "frm bytes");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(root));
+
+    CHECK(dfs.exists("proto/items/items.lst"));
+    const auto listBytes = dfs.readRawBytes("proto/items/items.lst");
+    REQUIRE(listBytes.has_value());
+    CHECK(std::string(listBytes->begin(), listBytes->end()) == "00000001.pro\n");
+
+    const auto proBytes = dfs.readRawBytes("proto/items/00000001.pro");
+    REQUIRE(proBytes.has_value());
+    CHECK(std::string(proBytes->begin(), proBytes->end()) == "prototype bytes");
+
+    const auto source = dfs.sourceInfo("proto/items/00000001.pro");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath == rootPath(root));
+
+    const auto artFiles = dfs.list("art/items/*.frm");
+    REQUIRE(artFiles.size() == 1);
+    CHECK(artFiles.front().filename() == "RARE.frm");
+}
+
+TEST_CASE("DataFileSystem preserves mount priority across differently cased paths", "[paths][dfs]") {
+    QTemporaryDir lowerPriority;
+    QTemporaryDir higherPriority;
+    REQUIRE(lowerPriority.isValid());
+    REQUIRE(higherPriority.isValid());
+
+    writeFile(lowerPriority, "proto/items/items.lst", "lower\n");
+    writeFile(higherPriority, "PROTO/ITEMS/items.lst", "higher\n");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(lowerPriority));
+    dfs.addDataPath(rootPath(higherPriority));
+
+    const auto bytes = dfs.readRawBytes("proto/items/items.lst");
+    REQUIRE(bytes.has_value());
+    CHECK(std::string(bytes->begin(), bytes->end()) == "higher\n");
+
+    const auto source = dfs.sourceInfo("proto/items/items.lst");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath == rootPath(higherPriority));
 }
 
 TEST_CASE("DataFileSystem mounts a .dat file path", "[paths][dfs]") {

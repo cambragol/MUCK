@@ -174,6 +174,8 @@ signals:
     void executeScriptRequested(const QString& source);
     /// A resource was copied into the active project; consumers can invalidate parsed data and refresh.
     void projectResourceImported(const QString& projectRelativePath);
+    /// A folder or DAT archive was added as an independent read-only reference mount.
+    void externalResourceMounted(const QString& sourcePath);
 
 public slots:
     void onSearchTextChanged(const QString& text);

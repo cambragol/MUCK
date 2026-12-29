@@ -23,6 +23,7 @@
 #include <QDir>
 #include <SFML/Graphics.hpp>
 #include <spdlog/spdlog.h>
+#include <QStandardItemModel>
 
 #include <set>
 #include <string_view>
@@ -64,6 +65,7 @@ void ObjectPalettePanel::setupUI() {
     _mainLayout->setSpacing(ui::constants::SPACING_TIGHT);
     _mainLayout->setContentsMargins(ui::constants::COMPACT_MARGIN, ui::constants::COMPACT_MARGIN, ui::constants::COMPACT_MARGIN, ui::constants::COMPACT_MARGIN);
 
+    setupSourceScopePicker();
     setupCategoryTabs();
     setupSearchControls();
     setupObjectView();
@@ -73,6 +75,67 @@ void ObjectPalettePanel::setupUI() {
     _mainLayout->addWidget(_statusLabel);
 
     _mainLayout->addStretch();
+}
+
+
+void ObjectPalettePanel::setupSourceScopePicker() {
+    auto* row = new QHBoxLayout();
+    row->addWidget(new QLabel("Source:", this));
+    _sourceScopeCombo = new QComboBox(this);
+    _sourceScopeCombo->setObjectName(QStringLiteral("sourceScopePicker"));
+    _sourceScopeCombo->addItem("All Mounted Resources", QStringLiteral("all"));
+    _sourceScopeCombo->addItem("Project", QStringLiteral("project"));
+    _sourceScopeCombo->addItem("Target & Dependencies", QStringLiteral("target"));
+    _sourceScopeCombo->setToolTip(
+        "Choose whether the palette shows all mounted resources, only this project, or the active target and its dependencies.");
+    connect(_sourceScopeCombo, &QComboBox::currentIndexChanged,
+        this, &ObjectPalettePanel::onSourceScopeChanged);
+    row->addWidget(_sourceScopeCombo, 1);
+    _mainLayout->addLayout(row);
+}
+
+void ObjectPalettePanel::onSourceScopeChanged(int index) {
+    if (!_sourceScopeCombo || index < 0) {
+        return;
+    }
+    const QString scope = _sourceScopeCombo->itemData(index).toString();
+    if (scope == _sourceScope) {
+        return;
+    }
+    if (scope == QLatin1String("project") && _projectRoot.empty()) {
+        const QSignalBlocker blocker(_sourceScopeCombo);
+        _sourceScopeCombo->setCurrentIndex(_sourceScopeCombo->findData(_sourceScope));
+        return;
+    }
+
+    _sourceScope = scope;
+    _objectsByCategory.clear();
+    clearObjectSelection();
+    loadObjects();
+}
+
+void ObjectPalettePanel::rebuildTargetResources() {
+    _targetResources = std::make_unique<resource::GameResources>();
+    const auto normalized = [](const std::filesystem::path& path) {
+        std::error_code ec;
+        auto result = std::filesystem::weakly_canonical(path, ec);
+        return ec ? std::filesystem::absolute(path).lexically_normal() : result;
+    };
+    const auto projectRoot = _projectRoot.empty() ? std::filesystem::path{} : normalized(_projectRoot);
+    for (const auto& mount : _resources.files().mounts()) {
+        if (!_projectRoot.empty() && mount.kind == resource::MountedSourceInfo::Kind::Directory
+            && normalized(mount.sourcePath) == projectRoot) {
+            continue;
+        }
+        _targetResources->files().addDataPath(mount.sourcePath);
+    }
+}
+
+resource::GameResources& ObjectPalettePanel::activeResources() const {
+    if (_sourceScope == QLatin1String("target") && _targetResources) {
+        return *_targetResources;
+    }
+    return _resources;
 }
 
 bool ObjectPalettePanel::isProjectOwnedPath(const std::filesystem::path& path) const {
@@ -98,7 +161,8 @@ void ObjectPalettePanel::populateObjectSource(
     const std::filesystem::path& vfsPath) const
 {
     const auto source = resources.files().sourceInfo(vfsPath);
-    objectInfo.projectOwned = isProjectOwnedPath(vfsPath);
+    objectInfo.sourceVfsPath = vfsPath;
+    objectInfo.projectOwned = (&resources == &_resources) && isProjectOwnedPath(vfsPath);
     if (!source) {
         objectInfo.sourcePath = QString::fromStdString(vfsPath.generic_string());
         return;
@@ -250,6 +314,12 @@ void ObjectPalettePanel::loadObjects() {
     rebuildItems();
 }
 
+void ObjectPalettePanel::refreshObjects() {
+    _objectsByCategory.clear();
+    clearObjectSelection();
+    loadObjects();
+}
+
 void ObjectPalettePanel::setProjectContext(const std::filesystem::path& projectRoot, const QString& fissionModName) {
     const bool changed = _projectRoot != projectRoot || _fissionProjectModName != fissionModName;
     if (!changed) {
@@ -257,10 +327,60 @@ void ObjectPalettePanel::setProjectContext(const std::filesystem::path& projectR
     }
     _projectRoot = projectRoot;
     _fissionProjectModName = fissionModName;
+    rebuildTargetResources();
+    if (_sourceScope == QLatin1String("project") && _projectRoot.empty()) {
+        _sourceScope = QStringLiteral("all");
+        const QSignalBlocker blocker(_sourceScopeCombo);
+        _sourceScopeCombo->setCurrentIndex(_sourceScopeCombo->findData(_sourceScope));
+    }
+    if (_sourceScopeCombo) {
+        const QSignalBlocker blocker(_sourceScopeCombo);
+        const int projectIndex = _sourceScopeCombo->findData(QStringLiteral("project"));
+        if (auto* model = qobject_cast<QStandardItemModel*>(_sourceScopeCombo->model())) {
+            if (auto* item = model->item(projectIndex)) {
+                item->setEnabled(!_projectRoot.empty());
+            }
+        }
+    }
 
     _objectsByCategory.clear();
     clearObjectSelection();
     loadObjects();
+}
+
+bool ObjectPalettePanel::addExternalReferenceMount(const std::filesystem::path& sourcePath, QString* error) {
+    std::error_code ec;
+    const auto normalized = std::filesystem::weakly_canonical(sourcePath, ec);
+    const auto key = ec ? std::filesystem::absolute(sourcePath).lexically_normal() : normalized;
+    if (_externalReferenceResources.contains(key)) {
+        if (error) error->clear();
+        return true;
+    }
+
+    auto resources = std::make_unique<resource::GameResources>();
+    try {
+        resources->files().addDataPath(key);
+        if (resources->files().mounts().empty()) {
+            if (error) *error = QStringLiteral("MUCK could not mount this folder or archive as a resource source.");
+            return false;
+        }
+        (void)resources->rebuildFissionProtoRegistry();
+        (void)resources->rebuildFissionArtRegistry();
+        (void)resources->rebuildFissionMessageRegistry();
+    } catch (const std::exception& e) {
+        if (error) *error = QString::fromUtf8(e.what());
+        return false;
+    }
+
+    _externalReferenceResources.emplace(key, std::move(resources));
+    spdlog::info("ObjectPalettePanel: added read-only external reference mount '{}'", key.string());
+    if (_sourceScope == QLatin1String("all")) {
+        _objectsByCategory.clear();
+        clearObjectSelection();
+        loadObjects();
+    }
+    if (error) error->clear();
+    return true;
 }
 
 void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
@@ -272,17 +392,21 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
 
     auto& targetList = getObjectList(category);
     targetList.clear();
-    resource::GameResources& resources = _resources;
+    resource::GameResources& resources = activeResources();
+    const bool projectOnly = _sourceScope == QLatin1String("project");
 
     try {
-        const auto* lst = resources.repository().find<Lst>(lstPath.toStdString());
-        if (!lst) {
-            lst = resources.repository().load<Lst>(lstPath.toStdString());
+        const Lst* lst = nullptr;
+        if (!projectOnly) {
+            lst = resources.repository().find<Lst>(lstPath.toStdString());
+            if (!lst) {
+                lst = resources.repository().load<Lst>(lstPath.toStdString());
+            }
         }
 
-        if (!lst || lst->list().empty()) {
+        if (!projectOnly && (!lst || lst->list().empty())) {
             spdlog::debug("ObjectPalettePanel: No base-game objects found in {}", lstPath.toStdString());
-        } else {
+        } else if (!projectOnly) {
             const auto& proFiles = lst->list();
             int loadedCount = 0;
 
@@ -295,6 +419,8 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
                     objectInfo->resources = &resources;
                     const std::string proFilePath = categoryPath.toStdString() + "/" + proFileName;
                     populateObjectSource(*objectInfo, resources, proFilePath);
+                    // These entries come from the active target/dependency resource set.
+                    // They remain target resources; only independent reference mounts are adopted.
                     objectInfo->pro = resources.repository().load<Pro>(proFilePath);
 
                     if (objectInfo->pro) {
@@ -326,7 +452,12 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
             getCategoryDisplayName(category).toStdString(), e.what());
     }
 
-    appendProjectObjects(category, targetList, resources);
+    if (_sourceScope != QLatin1String("target")) {
+        appendProjectObjects(category, targetList, _resources);
+    }
+    if (_sourceScope == QLatin1String("all")) {
+        appendExternalReferenceObjects(category, targetList);
+    }
 }
 
 void ObjectPalettePanel::appendProjectObjects(
@@ -398,43 +529,214 @@ void ObjectPalettePanel::appendProjectObjects(
 
     // Also expose project-owned PRO files that are not represented by a FISSION registry
     // (for example, objects in a total-conversion workspace or imported project resources).
+    // Enumerate the workspace directory directly: DataFileSystem::list() returns VFS-rooted
+    // paths, while its wildcard matcher is a whole-path match and a category-relative pattern
+    // can therefore miss every entry. The prototype itself is still loaded through the VFS so
+    // the same resource resolution and cache rules apply as in the other palette scopes.
     const QString categoryPath = getCategoryPath(category);
-    for (const auto& path : resources.files().list(categoryPath.toStdString() + "/*.pro")) {
-        if (!isProjectOwnedPath(path)) {
+    const std::filesystem::path projectCategoryPath = _projectRoot / categoryPath.toStdString();
+    std::error_code directoryError;
+    if (std::filesystem::is_directory(projectCategoryPath, directoryError) && !directoryError) {
+        std::filesystem::directory_iterator it(projectCategoryPath, directoryError);
+        const std::filesystem::directory_iterator end;
+        while (!directoryError && it != end) {
+            const std::filesystem::path diskPath = it->path();
+            std::error_code fileError;
+            const bool regularFile = it->is_regular_file(fileError);
+            const bool isPrototype = QString::fromStdString(diskPath.extension().string())
+                .compare(QStringLiteral(".pro"), Qt::CaseInsensitive) == 0;
+            if (!fileError && regularFile && isPrototype) {
+                const std::filesystem::path vfsPath =
+                    (std::filesystem::path(categoryPath.toStdString()) / diskPath.filename()).lexically_normal();
+                if (isProjectOwnedPath(vfsPath)) {
+                    const QString fileName = QString::fromStdString(diskPath.filename().string());
+                    if (!seenNames.contains(fileName.toLower())) {
+                        try {
+                            Pro* pro = resources.repository().load<Pro>(vfsPath.generic_string());
+                            if (pro != nullptr) {
+                                auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
+                                objectInfo->resources = &resources;
+                                populateObjectSource(*objectInfo, resources, vfsPath);
+                                objectInfo->pro = pro;
+                                objectInfo->displayName = protoDisplayName(*pro, fileName);
+                                try {
+                                    objectInfo->frmPath = QString::fromStdString(resources.frmResolver().resolve(pro->header.FID));
+                                } catch (const std::exception& e) {
+                                    spdlog::debug("ObjectPalettePanel: Could not resolve project artwork for {}: {}", fileName.toStdString(), e.what());
+                                    objectInfo->frmPath.clear();
+                                }
+                                seenNames.insert(fileName.toLower());
+                                targetList.push_back(std::move(objectInfo));
+                            }
+                        } catch (const std::exception& e) {
+                            spdlog::warn("ObjectPalettePanel: Could not load project PRO {}: {}", vfsPath.string(), e.what());
+                        }
+                    }
+                }
+            }
+            it.increment(directoryError);
+        }
+    } else if (directoryError) {
+        spdlog::warn("ObjectPalettePanel: Could not enumerate project prototype directory '{}': {}",
+            projectCategoryPath.string(), directoryError.message());
+    }
+}
+
+void ObjectPalettePanel::appendExternalReferenceObjects(
+    ObjectCategory category,
+    std::vector<std::unique_ptr<ObjectInfo>>& targetList)
+{
+    Pro::OBJECT_TYPE expectedType;
+    switch (category) {
+        case ObjectCategory::ITEMS: expectedType = Pro::OBJECT_TYPE::ITEM; break;
+        case ObjectCategory::SCENERY: expectedType = Pro::OBJECT_TYPE::SCENERY; break;
+        case ObjectCategory::CRITTERS: expectedType = Pro::OBJECT_TYPE::CRITTER; break;
+        case ObjectCategory::WALLS: expectedType = Pro::OBJECT_TYPE::WALL; break;
+        case ObjectCategory::MISC: expectedType = Pro::OBJECT_TYPE::MISC; break;
+        default: return;
+    }
+
+    for (auto& [mountPath, resourceSet] : _externalReferenceResources) {
+        if (!resourceSet) {
             continue;
         }
-        const QString fileName = QString::fromStdString(path.filename().string());
-        if (seenNames.contains(fileName.toLower())) {
-            continue;
-        }
+        resource::GameResources& sourceResources = *resourceSet;
+        const QString categoryPath = getCategoryPath(category);
+        const QString lstPath = QStringLiteral("%1/%2.lst").arg(categoryPath, getCategoryDisplayName(category).toLower());
+        std::set<QString> seenNames;
+
         try {
-            Pro* pro = resources.repository().load<Pro>(path.generic_string());
-            if (pro == nullptr) {
-                continue;
+            // NativeFileSystem indexes the path with its on-disk casing, while the palette's
+            // category names are canonical lowercase. Resolve requested paths against that index
+            // so folders such as Sonora's proto/ITEMS remain readable on case-sensitive VFSes.
+            const auto indexedFiles = sourceResources.files().list("*");
+            const auto resolveIndexedPath = [&indexedFiles](const std::filesystem::path& requestedPath) {
+                std::string requested = requestedPath.lexically_normal().generic_string();
+                if (requested.empty()) {
+                    return std::filesystem::path{};
+                }
+                if (requested.front() != '/') {
+                    requested.insert(requested.begin(), '/');
+                }
+                const QString expectedPath = QString::fromStdString(requested);
+                for (const auto& indexedPath : indexedFiles) {
+                    const QString candidatePath = QString::fromStdString(indexedPath.generic_string());
+                    if (QString::compare(candidatePath, expectedPath, Qt::CaseInsensitive) == 0) {
+                        return indexedPath;
+                    }
+                }
+                return std::filesystem::path{};
+            };
+
+            const std::filesystem::path indexedLstPath = resolveIndexedPath(lstPath.toStdString());
+            if (!indexedLstPath.empty()) {
+                const std::filesystem::path sourceLstPath = indexedLstPath.is_absolute()
+                    ? indexedLstPath.relative_path() : indexedLstPath;
+                const std::string sourceLstPathString = sourceLstPath.generic_string();
+                spdlog::info("ObjectPalettePanel: external mount '{}' resolved category list '{}' to '{}'",
+                    mountPath.string(), lstPath.toStdString(), sourceLstPathString);
+
+                const Lst* lst = sourceResources.repository().find<Lst>(sourceLstPathString);
+                if (!lst) {
+                    lst = sourceResources.repository().load<Lst>(sourceLstPathString);
+                }
+                if (lst) {
+                    spdlog::info("ObjectPalettePanel: external mount '{}' category '{}' has {} LST entr(y/ies)",
+                        mountPath.string(), sourceLstPathString, lst->list().size());
+                    int externalLoadedCount = 0;
+                    for (const std::string& listedName : lst->list()) {
+                        const QString fileName = QString::fromStdString(listedName);
+                        const std::filesystem::path requestedProtoPath = sourceLstPath.parent_path() / listedName;
+                        const std::filesystem::path indexedProtoPath = resolveIndexedPath(requestedProtoPath);
+                        if (indexedProtoPath.empty()) {
+                            spdlog::debug("ObjectPalettePanel: external LST entry '{}' was not found in the mounted source '{}'",
+                                requestedProtoPath.generic_string(), mountPath.string());
+                            continue;
+                        }
+                        const std::filesystem::path sourceProtoPath = indexedProtoPath.is_absolute()
+                            ? indexedProtoPath.relative_path() : indexedProtoPath;
+                        const std::string vfsPath = sourceProtoPath.generic_string();
+                        try {
+                            // Use the exact indexed path for both the prototype and its source metadata.
+                            // The LST may live under a differently-cased directory than getCategoryPath().
+                            Pro* pro = sourceResources.repository().load<Pro>(vfsPath);
+                            if (!pro || pro->type() != expectedType) {
+                                continue;
+                            }
+                            auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
+                            objectInfo->resources = &sourceResources;
+                            objectInfo->externalReference = true;
+                            objectInfo->requiresProjectAdoption = true;
+                            objectInfo->externalMountPath = mountPath;
+                            populateObjectSource(*objectInfo, sourceResources, sourceProtoPath);
+                            objectInfo->displayName = protoDisplayName(*pro, fileName, &sourceResources);
+                            objectInfo->pro = pro;
+                            try {
+                                objectInfo->frmPath = QString::fromStdString(sourceResources.frmResolver().resolve(
+                                    static_cast<uint32_t>(pro->header.FID)));
+                            } catch (const std::exception& e) {
+                                spdlog::debug("ObjectPalettePanel: no external thumbnail for {}: {}", vfsPath, e.what());
+                            }
+                            targetList.push_back(std::move(objectInfo));
+                            seenNames.insert(fileName.toLower());
+                            ++externalLoadedCount;
+                        } catch (const std::exception& e) {
+                            spdlog::warn("ObjectPalettePanel: could not load external proto {}: {}", vfsPath, e.what());
+                        }
+                    }
+                    spdlog::info("ObjectPalettePanel: loaded {} external {} prototype(s) from '{}'",
+                        externalLoadedCount, getCategoryDisplayName(category).toStdString(), mountPath.string());
+                }
+            } else {
+                spdlog::debug("ObjectPalettePanel: external mount '{}' has no indexed category list matching '{}'",
+                    mountPath.string(), lstPath.toStdString());
             }
-            auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
-            objectInfo->resources = &resources;
-            populateObjectSource(*objectInfo, resources, path);
-            objectInfo->pro = pro;
-            objectInfo->displayName = protoDisplayName(*pro, fileName);
-            try {
-                objectInfo->frmPath = QString::fromStdString(resources.frmResolver().resolve(pro->header.FID));
-            } catch (const std::exception& e) {
-                spdlog::debug("ObjectPalettePanel: Could not resolve project artwork for {}: {}", fileName.toStdString(), e.what());
-                objectInfo->frmPath.clear();
+
+            // Mod-defined prototypes are not necessarily present in the vanilla category LST.
+            for (const fission::FissionProtoEntry& entry : sourceResources.fissionPrototypes()) {
+                if (entry.type != expectedType) {
+                    continue;
+                }
+                const QString fileName = QString::fromStdString(entry.protoName) + QStringLiteral(".pro");
+                if (seenNames.contains(fileName.toLower())) {
+                    continue;
+                }
+                try {
+                    Pro* pro = sourceResources.loadPro(entry.pid);
+                    if (!pro) {
+                        continue;
+                    }
+                    auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
+                    objectInfo->resources = &sourceResources;
+                    objectInfo->externalReference = true;
+                    objectInfo->requiresProjectAdoption = true;
+                    objectInfo->externalMountPath = mountPath;
+                    populateObjectSource(*objectInfo, sourceResources, entry.protoPath);
+                    objectInfo->displayName = protoDisplayName(*pro, fileName, &sourceResources);
+                    objectInfo->pro = pro;
+                    try {
+                        objectInfo->frmPath = QString::fromStdString(sourceResources.frmResolver().resolve(
+                            static_cast<uint32_t>(pro->header.FID)));
+                    } catch (const std::exception& e) {
+                        spdlog::debug("ObjectPalettePanel: no external FISSION thumbnail for {}: {}", entry.protoName, e.what());
+                    }
+                    targetList.push_back(std::move(objectInfo));
+                    seenNames.insert(fileName.toLower());
+                } catch (const std::exception& e) {
+                    spdlog::debug("ObjectPalettePanel: could not load external FISSION proto {}: {}", entry.protoName, e.what());
+                }
             }
-            seenNames.insert(fileName.toLower());
-            targetList.push_back(std::move(objectInfo));
         } catch (const std::exception& e) {
-            spdlog::warn("ObjectPalettePanel: Could not load project PRO {}: {}", path.string(), e.what());
+            spdlog::warn("ObjectPalettePanel: could not enumerate external objects from '{}': {}", mountPath.string(), e.what());
         }
     }
 }
 
-QString ObjectPalettePanel::protoDisplayName(const Pro& pro, const QString& proFileName) const {
+QString ObjectPalettePanel::protoDisplayName(const Pro& pro, const QString& proFileName, resource::GameResources* sourceResources) const {
+    resource::GameResources& messagesResources = sourceResources ? *sourceResources : _resources;
     try {
         if (fission::isModProtoPid(static_cast<uint32_t>(pro.header.PID))) {
-            if (const auto message = _resources.fissionProtoMessage(
+            if (const auto message = messagesResources.fissionProtoMessage(
                     pro.type(), static_cast<int>(pro.header.message_id));
                 message && !message->text.empty()) {
                 return QString::fromStdString(message->text);
@@ -443,7 +745,7 @@ QString ObjectPalettePanel::protoDisplayName(const Pro& pro, const QString& proF
 
         // getMessages().find(), not Msg::message(): that one is a map operator[] and inserts a blank
         // entry for a missing id, mutating the shared cached Msg.
-        if (const Msg* msg = ProHelper::msgFile(_resources, pro.type()); msg != nullptr) {
+        if (const Msg* msg = ProHelper::msgFile(messagesResources, pro.type()); msg != nullptr) {
             const auto& messages = msg->getMessages();
             const auto found = messages.find(static_cast<int>(pro.header.message_id));
             if (found != messages.end() && !found->second.text.empty()) {
@@ -473,7 +775,8 @@ void ObjectPalettePanel::rebuildItems() {
             continue;
         }
         const QString name = info->displayName.isEmpty() ? info->proFileName : info->displayName;
-        const QString label = info->projectOwned ? QStringLiteral("* ") + name : name;
+        const QString label = info->projectOwned ? QStringLiteral("* ") + name
+            : info->externalReference ? QStringLiteral("[External] ") + name : name;
         QString tooltip = label == info->proFileName ? label : label + "\n" + info->proFileName;
         if (!info->sourcePath.isEmpty()) {
             tooltip += "\nSource: " + info->sourcePath;

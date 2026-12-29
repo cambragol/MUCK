@@ -27,6 +27,7 @@ class QJsonObject;
 #include <string>
 #include <filesystem>
 #include <utility>
+#include <vector>
 #include <SFML/Window/Event.hpp>
 
 #include "EditorMode.h"
@@ -60,6 +61,7 @@ class MapInfoPanel;
 class ScriptsPanel;
 class TilePalettePanel;
 class ObjectPalettePanel;
+struct ObjectInfo;
 class FileBrowserPanel;
 class ScriptConsoleWidget;
 class SpatialScriptDialog;
@@ -104,6 +106,8 @@ public:
     /// deploy would add) is mounted on top of the data for this session. Its PID in the mod, or
     /// nothing after saying why not.
     std::optional<uint32_t> bringInFromOtherGame(const QString& source, uint32_t sourcePid);
+    /// Adopt a non-project object from All Mounted Resources and its required art into the project.
+    std::optional<uint32_t> adoptPaletteObject(const ObjectInfo& objectInfo);
     /// Copy a stamp in another game's numbers into the user's stamps, converted by the mod tools
     /// (gecko_assets.py stamp-convert), and mount what that brought in; the converted copy's path,
     /// or nothing after saying why not.
@@ -315,6 +319,7 @@ private:
     void applyDefaultDockPlacements();
     void applyDefaultPanelDockLayout();
     void connectFileBrowserSignals();
+    void addExternalReferenceMount(const QString& sourcePath);
     void connectPanelSignals();
     // Open the (non-modal) Spatial Script dialog: editSid empty = add a new script, set = edit that
     // one pre-filled. On accept it applies an undoable add/edit. Shared by the Add button, the
@@ -478,6 +483,7 @@ private:
     TilePalettePanel* _tilePalettePanel;
     ObjectPalettePanel* _objectPalettePanel;
     FileBrowserPanel* _fileBrowserPanel;
+    std::vector<std::filesystem::path> _externalResourceMounts;
 
     // Panel menu actions
     QAction* _mapInfoPanelAction;

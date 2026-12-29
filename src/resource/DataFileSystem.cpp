@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <iterator>
 #include <regex>
 #include <spdlog/spdlog.h>
@@ -21,6 +22,8 @@ DataFileSystem::DataFileSystem()
 void DataFileSystem::clear() {
     const std::scoped_lock lock(_mutex);
     _vfs = std::make_shared<vfspp::VirtualFileSystem<vfspp::MultiThreadedPolicy>>();
+    _caseInsensitivePathIndex.clear();
+    _caseInsensitivePathIndexDirty = true;
 }
 
 namespace {
@@ -94,6 +97,7 @@ void DataFileSystem::addDataPath(const std::filesystem::path& path) {
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - mountStart).count());
 
     _vfs->AddFileSystem("/", fileSystem);
+    _caseInsensitivePathIndexDirty = true;
 }
 
 std::optional<std::vector<uint8_t>> DataFileSystem::readRawBytes(const std::filesystem::path& path) const {
@@ -103,8 +107,13 @@ std::optional<std::vector<uint8_t>> DataFileSystem::readRawBytes(const std::file
     }
 
     const std::filesystem::path vfsPath = normalizeVfsPath(path);
+    const std::string requestedPath = PathUtils::toVfsPath(vfsPath);
+    const std::string resolvedPath = resolveIndexedPathCaseInsensitive(requestedPath).value_or(requestedPath);
     try {
-        vfspp::IFilePtr file = _vfs->OpenFile(PathUtils::toVfsPath(vfsPath), vfspp::IFile::FileMode::Read);
+        vfspp::IFilePtr file = _vfs->OpenFile(resolvedPath, vfspp::IFile::FileMode::Read);
+        if ((!file || !file->IsOpened()) && resolvedPath != requestedPath) {
+            file = _vfs->OpenFile(requestedPath, vfspp::IFile::FileMode::Read);
+        }
         if (!file || !file->IsOpened()) {
             return std::nullopt;
         }
@@ -131,7 +140,12 @@ bool DataFileSystem::exists(const std::filesystem::path& path) const {
     }
 
     const std::filesystem::path vfsPath = normalizeVfsPath(path);
-    vfspp::IFilePtr file = _vfs->OpenFile(PathUtils::toVfsPath(vfsPath), vfspp::IFile::FileMode::Read);
+    const std::string requestedPath = PathUtils::toVfsPath(vfsPath);
+    const std::string resolvedPath = resolveIndexedPathCaseInsensitive(requestedPath).value_or(requestedPath);
+    vfspp::IFilePtr file = _vfs->OpenFile(resolvedPath, vfspp::IFile::FileMode::Read);
+    if (!file && resolvedPath != requestedPath) {
+        file = _vfs->OpenFile(requestedPath, vfspp::IFile::FileMode::Read);
+    }
     return file != nullptr;
 }
 
@@ -148,7 +162,11 @@ std::vector<std::filesystem::path> DataFileSystem::list(const std::string& patte
         return files;
     }
 
-    const std::regex regex(globToRegexPattern(pattern));
+    std::string normalizedPattern = pattern;
+    if (normalizedPattern.empty() || normalizedPattern.front() != '/') {
+        normalizedPattern.insert(normalizedPattern.begin(), '/');
+    }
+    const std::regex regex(globToRegexPattern(normalizedPattern), std::regex_constants::icase);
     std::vector<std::filesystem::path> filtered;
     std::copy_if(files.begin(), files.end(), std::back_inserter(filtered),
         [&regex](const std::filesystem::path& file) {
@@ -191,6 +209,7 @@ void DataFileSystem::refresh() {
             _vfs->AddFileSystem("/", fileSystem); // keep the old mount rather than dropping the path
         }
     }
+    _caseInsensitivePathIndexDirty = true;
 }
 
 namespace {
@@ -226,7 +245,8 @@ std::optional<MountedSourceInfo> DataFileSystem::sourceInfo(const std::filesyste
         return std::nullopt;
     }
 
-    const std::string fullVfsPath = normalizeVfsPath(path).generic_string();
+    const std::string requestedPath = normalizeVfsPath(path).generic_string();
+    const std::string fullVfsPath = resolveIndexedPathCaseInsensitive(requestedPath).value_or(requestedPath);
 
     // Every mount is registered under the "/" alias and keys entries by virtual path, so the full VFS
     // path is the lookup key for DAT and native filesystems alike.
@@ -250,6 +270,59 @@ std::optional<MountedSourceInfo> DataFileSystem::sourceInfo(const std::filesyste
     }
 
     return std::nullopt;
+}
+
+std::optional<std::string> DataFileSystem::resolveIndexedPathCaseInsensitive(const std::string& virtualPath) const {
+    if (_caseInsensitivePathIndexDirty) {
+        rebuildCaseInsensitivePathIndex();
+    }
+
+    std::string key = normalizeVfsPath(std::filesystem::path(virtualPath)).generic_string();
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+
+    const auto found = _caseInsensitivePathIndex.find(key);
+    if (found == _caseInsensitivePathIndex.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
+void DataFileSystem::rebuildCaseInsensitivePathIndex() const {
+    _caseInsensitivePathIndex.clear();
+    if (!_vfs) {
+        _caseInsensitivePathIndexDirty = false;
+        return;
+    }
+
+    const auto fileSystemsOpt = _vfs->GetFilesystems("/");
+    if (!fileSystemsOpt) {
+        _caseInsensitivePathIndexDirty = false;
+        return;
+    }
+
+    // Match the VFS's last-mounted-wins lookup order. If two sources contain the same
+    // virtual path with different casing, the spelling from the highest-priority source
+    // must be used when opening it through vfspp's case-sensitive native index.
+    const auto& fileSystems = fileSystemsOpt->get();
+    for (auto fileSystem = fileSystems.rbegin(); fileSystem != fileSystems.rend(); ++fileSystem) {
+        if (!*fileSystem || !(*fileSystem)->IsInitialized()) {
+            continue;
+        }
+
+        const auto indexedFiles = (*fileSystem)->GetFilesList();
+        for (const auto& fileInfo : indexedFiles) {
+            const std::string actualPath = normalizeVfsPath(std::filesystem::path(fileInfo.VirtualPath())).generic_string();
+            std::string key = actualPath;
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+            _caseInsensitivePathIndex.try_emplace(std::move(key), actualPath);
+        }
+    }
+
+    _caseInsensitivePathIndexDirty = false;
 }
 
 std::vector<MountedSourceInfo> DataFileSystem::mounts() const {

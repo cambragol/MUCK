@@ -13,6 +13,7 @@
 #include "ui/panels/ObjectPalettePanel.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <stdexcept>
 
 namespace geck {
 
@@ -243,44 +244,53 @@ void DragDropManager::startDragPreview(int objectIndex, int categoryInt, sf::Vec
         _previewObjectInfo = _lookupObjectInfo(objectIndex, static_cast<ObjectCategory>(categoryInt));
 
         if (_previewObjectInfo) {
+            const std::string objectName = _previewObjectInfo->displayName.toUtf8().toStdString();
+            const std::string frmPath = _previewObjectInfo->frmPath.toStdString();
             try {
                 // The entry's own game draws the ghost: a piece from another game in the palette's
                 // Game list has its art there, not in the map's data (it is brought in on the drop).
                 auto& resources = _previewObjectInfo->resources ? *_previewObjectInfo->resources : _context.resources();
-                std::string frmPath = _previewObjectInfo->frmPath.toStdString();
+                if (frmPath.empty()) {
+                    throw std::runtime_error("the prototype's FID did not resolve to an artwork file");
+                }
+
                 auto frm = resources.repository().find<Frm>(frmPath);
                 if (!frm) {
                     frm = resources.repository().load<Frm>(frmPath);
                 }
-
-                if (frm) {
-                    _dragPreviewObject = std::make_shared<Object>(frm);
-                    sf::Sprite previewSprite{ resources.textures().get(frmPath) };
-                    _dragPreviewObject->setSprite(std::move(previewSprite));
-                    _dragPreviewObject->setDirection(ObjectDirection(0)); // Single frame for preview
-                    // Semi-transparent so the underlying map stays visible
-                    auto& spriteRef = _dragPreviewObject->getSprite();
-                    spriteRef.setColor(sf::Color(255, 255, 255, ui::constants::sfml::DRAG_PREVIEW_ALPHA));
-
-                    spdlog::debug("DragDropManager: Created drag preview for object {}", objectIndex);
-                    return;
+                if (!frm) {
+                    throw std::runtime_error("the required FRM could not be read");
                 }
-                spdlog::warn("DragDropManager: Failed to load FRM for drag preview");
-                cancelDragPreview();
+
+                _dragPreviewObject = std::make_shared<Object>(frm);
+                sf::Sprite previewSprite{ resources.textures().get(frmPath) };
+                _dragPreviewObject->setSprite(std::move(previewSprite));
+                _dragPreviewObject->setDirection(ObjectDirection(0)); // Single frame for preview
+                // Semi-transparent so the underlying map stays visible
+                auto& spriteRef = _dragPreviewObject->getSprite();
+                spriteRef.setColor(sf::Color(255, 255, 255, ui::constants::sfml::DRAG_PREVIEW_ALPHA));
+
+                spdlog::debug("DragDropManager: Created drag preview for object {}", objectIndex);
                 return;
             } catch (const std::exception& e) {
-                spdlog::warn("DragDropManager: Failed to load FRM {}: {}", _previewObjectInfo->frmPath.toStdString(), e.what());
+                const std::string message = "Cannot place '" + objectName + "': required artwork '"
+                    + (frmPath.empty() ? std::string("(unresolved FID)") : frmPath)
+                    + "' could not be loaded. " + e.what();
+                spdlog::warn("DragDropManager: {}", message);
+                _context.reportDragError(message);
                 cancelDragPreview();
                 return;
             }
         }
-        spdlog::warn("DragDropManager: No ObjectInfo available for drag preview");
+        const std::string message = "Cannot place palette object: its prototype data could not be loaded.";
+        spdlog::warn("DragDropManager: {}", message);
+        _context.reportDragError(message);
         cancelDragPreview();
 
-        updateDragPreview(worldPos);
-
     } catch (const std::exception& e) {
-        spdlog::warn("DragDropManager: Failed to create drag preview: {}", e.what());
+        const std::string message = std::string("Cannot start palette placement: ") + e.what();
+        spdlog::warn("DragDropManager: {}", message);
+        _context.reportDragError(message);
         cancelDragPreview();
     }
 }
