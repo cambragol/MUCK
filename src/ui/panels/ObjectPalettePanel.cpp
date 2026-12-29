@@ -15,7 +15,6 @@
 #include "ui/QtDialogs.h"
 
 #include <QPainter>
-#include <QStandardItemModel>
 #include <QMouseEvent>
 #include <QApplication>
 #include <QByteArray>
@@ -65,7 +64,6 @@ void ObjectPalettePanel::setupUI() {
     _mainLayout->setSpacing(ui::constants::SPACING_TIGHT);
     _mainLayout->setContentsMargins(ui::constants::COMPACT_MARGIN, ui::constants::COMPACT_MARGIN, ui::constants::COMPACT_MARGIN, ui::constants::COMPACT_MARGIN);
 
-    setupGamePicker();
     setupCategoryTabs();
     setupSearchControls();
     setupObjectView();
@@ -75,59 +73,6 @@ void ObjectPalettePanel::setupUI() {
     _mainLayout->addWidget(_statusLabel);
 
     _mainLayout->addStretch();
-}
-
-void ObjectPalettePanel::setupGamePicker() {
-    auto* row = new QHBoxLayout();
-    row->addWidget(new QLabel("Source:", this));
-    _gameCombo = new QComboBox(this);
-    _gameCombo->setObjectName("sourceScopePicker");
-    _gameCombo->addItem("All Mounted Resources", "all");
-    _gameCombo->addItem("Project", "project");
-    _gameCombo->addItem("Target & Dependencies", "target");
-    if (auto* model = qobject_cast<QStandardItemModel*>(_gameCombo->model())) {
-        model->item(1)->setEnabled(false);
-    }
-    _gameCombo->setToolTip("Choose which mounted resource scope supplies objects, matching the Resource Browser.");
-    connect(_gameCombo, &QComboBox::currentIndexChanged, this, &ObjectPalettePanel::onSourceChanged);
-    row->addWidget(_gameCombo, 1);
-    _mainLayout->addLayout(row);
-
-    _gameNote = new QLabel(this);
-    _gameNote->setWordWrap(true);
-    _gameNote->setStyleSheet(ui::theme::styles::italicSecondaryText());
-    _gameNote->setVisible(false);
-    _mainLayout->addWidget(_gameNote);
-}
-
-void ObjectPalettePanel::onSourceChanged(int index) {
-    if (!_gameCombo || index < 0) {
-        return;
-    }
-    const QString scope = _gameCombo->itemData(index).toString();
-    if (scope == _sourceScope) {
-        return;
-    }
-    if (scope == QLatin1String("project") && _projectRoot.empty()) {
-        const QSignalBlocker blocker(_gameCombo);
-        _gameCombo->setCurrentIndex(_gameCombo->findData(_sourceScope));
-        return;
-    }
-
-    _sourceScope = scope;
-    if (scope == QLatin1String("project")) {
-        _gameNote->setText("Objects owned by this project. Reference resources are not shown here.");
-        _gameNote->setVisible(true);
-    } else if (scope == QLatin1String("target")) {
-        _gameNote->setText("Target-game resources and mounted dependencies. Project-owned objects are excluded.");
-        _gameNote->setVisible(true);
-    } else {
-        _gameNote->setVisible(false);
-    }
-
-    clearObjectSelection();
-    _objectsByCategory.clear();
-    loadObjects();
 }
 
 bool ObjectPalettePanel::isProjectOwnedPath(const std::filesystem::path& path) const {
@@ -147,28 +92,25 @@ bool ObjectPalettePanel::isProjectOwnedPath(const std::filesystem::path& path) c
     return root == mountedRoot;
 }
 
-void ObjectPalettePanel::rebuildTargetResources() {
-    _targetResources.reset();
-    if (_projectRoot.empty()) {
+void ObjectPalettePanel::populateObjectSource(
+    ObjectInfo& objectInfo,
+    resource::GameResources& resources,
+    const std::filesystem::path& vfsPath) const
+{
+    const auto source = resources.files().sourceInfo(vfsPath);
+    objectInfo.projectOwned = isProjectOwnedPath(vfsPath);
+    if (!source) {
+        objectInfo.sourcePath = QString::fromStdString(vfsPath.generic_string());
         return;
     }
 
-    const auto normalizedPath = [](const std::filesystem::path& path) {
-        std::error_code ec;
-        auto normalized = std::filesystem::weakly_canonical(path, ec);
-        return ec ? std::filesystem::absolute(path).lexically_normal() : normalized;
-    };
-    const auto projectRoot = normalizedPath(_projectRoot);
-
-    auto target = std::make_unique<resource::GameResources>();
-    for (const auto& mount : _resources.files().mounts()) {
-        if (mount.kind == resource::MountedSourceInfo::Kind::Directory
-            && normalizedPath(mount.sourcePath) == projectRoot) {
-            continue;
-        }
-        target->files().addDataPath(mount.sourcePath);
+    std::string resolvedPath;
+    if (source->kind == resource::MountedSourceInfo::Kind::Directory) {
+        resolvedPath = (source->sourcePath / vfsPath).lexically_normal().string();
+    } else {
+        resolvedPath = source->sourcePath.string() + " :: " + vfsPath.generic_string();
     }
-    _targetResources = std::move(target);
+    objectInfo.sourcePath = QString::fromStdString(resolvedPath);
 }
 
 void ObjectPalettePanel::setOtherGameLayersProvider(GameLayersProvider layers) {
@@ -222,13 +164,6 @@ std::vector<std::filesystem::path> ObjectPalettePanel::otherGameLayers(const QSt
     return found != _otherGameLayers.end() ? found->second : std::vector<std::filesystem::path>{};
 }
 
-resource::GameResources& ObjectPalettePanel::activeResources() const {
-    if (_sourceScope == QLatin1String("target") && _targetResources) {
-        return *_targetResources;
-    }
-    return _resources;
-}
-
 void ObjectPalettePanel::releaseOtherGames() {
     for (auto& [id, game] : _otherGames) {
         game->clearCaches(); // textures go while the GL context is still there
@@ -268,6 +203,7 @@ void ObjectPalettePanel::setupSearchControls() {
 
 void ObjectPalettePanel::setupObjectView() {
     _model = new ui::PaletteModel(this);
+    _model->setObjectName(QStringLiteral("objectPaletteModel"));
     _model->setIconProvider([this](const ui::PaletteItem& item) {
         const ObjectInfo* info = getObjectInfo(item.engineIndex, _currentCategory);
         return info ? createObjectThumbnail(info, _currentCategory) : QPixmap();
@@ -321,19 +257,6 @@ void ObjectPalettePanel::setProjectContext(const std::filesystem::path& projectR
     }
     _projectRoot = projectRoot;
     _fissionProjectModName = fissionModName;
-    rebuildTargetResources();
-
-    if (_gameCombo) {
-        const int projectIndex = _gameCombo->findData(QStringLiteral("project"));
-        if (auto* model = qobject_cast<QStandardItemModel*>(_gameCombo->model()); model && projectIndex >= 0) {
-            model->item(projectIndex)->setEnabled(!_projectRoot.empty());
-        }
-        if (_projectRoot.empty() && _sourceScope == QLatin1String("project")) {
-            const QSignalBlocker blocker(_gameCombo);
-            _sourceScope = QStringLiteral("all");
-            _gameCombo->setCurrentIndex(_gameCombo->findData(_sourceScope));
-        }
-    }
 
     _objectsByCategory.clear();
     clearObjectSelection();
@@ -349,7 +272,7 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
 
     auto& targetList = getObjectList(category);
     targetList.clear();
-    resource::GameResources& resources = activeResources();
+    resource::GameResources& resources = _resources;
 
     try {
         const auto* lst = resources.repository().find<Lst>(lstPath.toStdString());
@@ -371,9 +294,7 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
                     auto objectInfo = std::make_unique<ObjectInfo>(qProFileName, i);
                     objectInfo->resources = &resources;
                     const std::string proFilePath = categoryPath.toStdString() + "/" + proFileName;
-                    if (_sourceScope == QLatin1String("project") && !isProjectOwnedPath(proFilePath)) {
-                        continue;
-                    }
+                    populateObjectSource(*objectInfo, resources, proFilePath);
                     objectInfo->pro = resources.repository().load<Pro>(proFilePath);
 
                     if (objectInfo->pro) {
@@ -413,7 +334,7 @@ void ObjectPalettePanel::appendProjectObjects(
     std::vector<std::unique_ptr<ObjectInfo>>& targetList,
     resource::GameResources& resources)
 {
-    if (_projectRoot.empty() || _sourceScope == QLatin1String("target")) {
+    if (_projectRoot.empty()) {
         return;
     }
 
@@ -448,6 +369,9 @@ void ObjectPalettePanel::appendProjectObjects(
                     continue;
                 }
                 const QString fileName = QString::fromStdString(entry.protoName) + QStringLiteral(".pro");
+                if (seenNames.contains(fileName.toLower())) {
+                    continue; // already present through the effective category LST
+                }
                 Pro* pro = resources.loadPro(entry.pid);
                 if (pro == nullptr) {
                     continue;
@@ -456,6 +380,7 @@ void ObjectPalettePanel::appendProjectObjects(
 
                 auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
                 objectInfo->resources = &resources;
+                populateObjectSource(*objectInfo, resources, protoPath);
                 objectInfo->pro = pro;
                 objectInfo->displayName = protoDisplayName(*pro, fileName);
                 try {
@@ -489,6 +414,7 @@ void ObjectPalettePanel::appendProjectObjects(
             }
             auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
             objectInfo->resources = &resources;
+            populateObjectSource(*objectInfo, resources, path);
             objectInfo->pro = pro;
             objectInfo->displayName = protoDisplayName(*pro, fileName);
             try {
@@ -508,7 +434,7 @@ void ObjectPalettePanel::appendProjectObjects(
 QString ObjectPalettePanel::protoDisplayName(const Pro& pro, const QString& proFileName) const {
     try {
         if (fission::isModProtoPid(static_cast<uint32_t>(pro.header.PID))) {
-            if (const auto message = activeResources().fissionProtoMessage(
+            if (const auto message = _resources.fissionProtoMessage(
                     pro.type(), static_cast<int>(pro.header.message_id));
                 message && !message->text.empty()) {
                 return QString::fromStdString(message->text);
@@ -517,7 +443,7 @@ QString ObjectPalettePanel::protoDisplayName(const Pro& pro, const QString& proF
 
         // getMessages().find(), not Msg::message(): that one is a map operator[] and inserts a blank
         // entry for a missing id, mutating the shared cached Msg.
-        if (const Msg* msg = ProHelper::msgFile(activeResources(), pro.type()); msg != nullptr) {
+        if (const Msg* msg = ProHelper::msgFile(_resources, pro.type()); msg != nullptr) {
             const auto& messages = msg->getMessages();
             const auto found = messages.find(static_cast<int>(pro.header.message_id));
             if (found != messages.end() && !found->second.text.empty()) {
@@ -546,8 +472,12 @@ void ObjectPalettePanel::rebuildItems() {
         if (!info) {
             continue;
         }
-        const QString label = info->displayName.isEmpty() ? info->proFileName : info->displayName;
-        const QString tooltip = label == info->proFileName ? label : label + "\n" + info->proFileName;
+        const QString name = info->displayName.isEmpty() ? info->proFileName : info->displayName;
+        const QString label = info->projectOwned ? QStringLiteral("* ") + name : name;
+        QString tooltip = label == info->proFileName ? label : label + "\n" + info->proFileName;
+        if (!info->sourcePath.isEmpty()) {
+            tooltip += "\nSource: " + info->sourcePath;
+        }
         items.push_back({ position, label, tooltip });
     }
 
@@ -721,10 +651,6 @@ void ObjectPalettePanel::clearObjectSelection() {
 }
 
 std::optional<std::pair<int, ObjectCategory>> ObjectPalettePanel::revealProto(uint32_t pid) {
-    // A map object's PID resolves through the active runtime mounts, not a filtered source scope.
-    if (_gameCombo && _sourceScope != QLatin1String("all")) {
-        _gameCombo->setCurrentIndex(_gameCombo->findData(QStringLiteral("all")));
-    }
     ObjectCategory category;
     switch (Pro::typeOfPid(pid)) {
         case Pro::OBJECT_TYPE::ITEM:

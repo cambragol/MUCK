@@ -26,7 +26,6 @@
 #include <QTimer>
 
 #include <QApplication>
-#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileSystemModel>
@@ -177,15 +176,11 @@ TEST_CASE("README pictures", "[.readme]") {
         save(welcome, "welcome.png");
     }
 
-    SECTION("object palette source scopes") {
+    SECTION("object palette") {
         geck::ObjectPalettePanel palette(*resources);
         palette.loadObjects();
-        auto* picker = palette.findChild<QComboBox*>("sourceScopePicker");
-        REQUIRE(picker != nullptr);
-        picker->showPopup();
-        picker->hidePopup();
         palette.resize(430, 860);
-        save(palette, "game-list.png");
+        save(palette, "object-palette.png");
     }
 
     SECTION("pattern library") {

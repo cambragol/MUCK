@@ -146,6 +146,8 @@ TEST_CASE("Object palette includes objects authored by the active FISSION projec
     CHECK(object->displayName == QStringLiteral("Test Plasma Rifle"));
     CHECK(static_cast<uint32_t>(object->pro->header.PID) == pid);
     CHECK(object->resources == &resources);
+    CHECK(object->projectOwned);
+    CHECK(object->sourcePath.contains(QString::fromStdString(root.string())));
 
     const auto revealed = palette.revealProto(pid);
     REQUIRE(revealed.has_value());

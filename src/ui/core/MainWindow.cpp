@@ -2507,10 +2507,16 @@ void MainWindow::connectPanelSignals() {
     if (_objectPalettePanel) {
         // picking another piece while the spray runs sprays that one
         connect(_objectPalettePanel, &ObjectPalettePanel::objectSelected, this, [this](int objectIndex, ObjectCategory category) {
+            const ObjectInfo* info = _objectPalettePanel->getObjectInfo(objectIndex, category);
+            if (info) {
+                const QString objectName = info->displayName.isEmpty() ? info->proFileName : info->displayName;
+                const QString marker = info->projectOwned ? QStringLiteral("* ") : QString();
+                const QString source = info->sourcePath.isEmpty() ? info->proFileName : info->sourcePath;
+                showStatusMessage(QString("%1%2 | Source: %3").arg(marker, objectName, source));
+            }
             if (!_currentEditorWidget || _currentEditorWidget->activeToolId() != SprayTool::ID) {
                 return;
             }
-            const ObjectInfo* info = _objectPalettePanel->getObjectInfo(objectIndex, category);
             if (info && info->pro && info->sourceGame.isEmpty()) {
                 _currentEditorWidget->activateSprayTool(static_cast<uint32_t>(info->pro->header.PID));
             }

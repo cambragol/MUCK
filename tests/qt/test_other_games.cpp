@@ -652,21 +652,25 @@ TEST_CASE("The working copy's data paths follow the game's load order, as foc.py
     CHECK(geck::ModToolsRunner::workingCopyDataPaths(kit) == named);
 }
 
-TEST_CASE("Object palette source scopes mirror the Resource Browser", "[qt][palette][project]") {
+TEST_CASE("Object palette combines target and project prototypes and identifies project ownership", "[qt][palette][project]") {
     QTemporaryDir temp;
     REQUIRE(temp.isValid());
     const std::filesystem::path root(temp.path().toStdU16String());
     const auto target = makeGame(root / "target");
     const auto project = root / "project";
 
-    // The project overrides the category list and supplies its own object. The target keeps
-    // its independent vanilla list and object.
+    // The project overrides one target PRO, adds another, and inherits a target PRO unchanged.
     std::filesystem::create_directories(project / "proto" / "items");
     std::filesystem::copy_file(geck::test::dataPath("color.pal"), project / "color.pal");
     std::filesystem::copy_file(geck::test::dataPath("test_item_drug_radx.pro"),
+        target / "proto" / "items" / "00000002.pro");
+    std::filesystem::copy_file(geck::test::dataPath("test_item_drug_radx.pro"),
+        project / "proto" / "items" / "00000001.pro");
+    std::filesystem::copy_file(geck::test::dataPath("test_item_drug_radx.pro"),
         project / "proto" / "items" / "project_item.pro");
-    write(project / "proto" / "items" / "items.lst", "project_item.pro\r\n");
-    write(target / "proto" / "items" / "items.lst", "00000001.pro\r\n");
+    write(target / "proto" / "items" / "items.lst", "00000001.pro\r\n00000002.pro\r\n");
+    write(project / "proto" / "items" / "items.lst",
+        "00000001.pro\r\n00000002.pro\r\nproject_item.pro\r\n");
 
     geck::resource::GameResources resources;
     resources.files().addDataPath(target);
@@ -676,29 +680,31 @@ TEST_CASE("Object palette source scopes mirror the Resource Browser", "[qt][pale
     palette.setProjectContext(project, {});
     palette.loadObjects();
 
-    auto* picker = palette.findChild<QComboBox*>("sourceScopePicker");
-    REQUIRE(picker != nullptr);
-    REQUIRE(picker->count() == 3);
-    CHECK(picker->itemText(0) == "All Mounted Resources");
-    CHECK(picker->itemText(1) == "Project");
-    CHECK(picker->itemText(2) == "Target & Dependencies");
-    REQUIRE(picker->model()->flags(picker->model()->index(1, 0)).testFlag(Qt::ItemIsEnabled));
+    CHECK(palette.findChild<QComboBox*>("sourceScopePicker") == nullptr);
 
-    const auto* allMounted = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
-    REQUIRE(allMounted != nullptr);
-    CHECK(allMounted->proFileName == "project_item.pro");
+    const auto* overridden = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
+    REQUIRE(overridden != nullptr);
+    CHECK(overridden->proFileName == "00000001.pro");
+    CHECK(overridden->projectOwned);
+    CHECK(overridden->sourcePath.contains(QString::fromStdString(project.string())));
 
-    picker->setCurrentIndex(picker->findData("project"));
-    const auto* projectObject = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
-    REQUIRE(projectObject != nullptr);
-    CHECK(projectObject->proFileName == "project_item.pro");
-    CHECK(projectObject->resources == &resources);
+    const auto* inherited = palette.getObjectInfo(1, geck::ObjectCategory::ITEMS);
+    REQUIRE(inherited != nullptr);
+    CHECK(inherited->proFileName == "00000002.pro");
+    CHECK_FALSE(inherited->projectOwned);
+    CHECK(inherited->sourcePath.contains(QString::fromStdString(target.string())));
 
-    picker->setCurrentIndex(picker->findData("target"));
-    const auto* targetObject = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
-    REQUIRE(targetObject != nullptr);
-    CHECK(targetObject->proFileName == "00000001.pro");
-    CHECK(targetObject->resources != &resources);
+    const auto* added = palette.getObjectInfo(2, geck::ObjectCategory::ITEMS);
+    REQUIRE(added != nullptr);
+    CHECK(added->proFileName == "project_item.pro");
+    CHECK(added->projectOwned);
+
+    auto* model = palette.findChild<geck::ui::PaletteModel*>("objectPaletteModel");
+    REQUIRE(model != nullptr);
+    CHECK(model->data(model->index(0, 0), Qt::DisplayRole).toString().startsWith("* "));
+    CHECK_FALSE(model->data(model->index(1, 0), Qt::DisplayRole).toString().startsWith("* "));
+    CHECK(model->data(model->index(2, 0), Qt::DisplayRole).toString().startsWith("* "));
+    CHECK(model->data(model->index(0, 0), Qt::ToolTipRole).toString().contains("Source:"));
 }
 
 TEST_CASE("Make Tiles from Picture asks the tools for what its settings say", "[qt][othergames]") {
