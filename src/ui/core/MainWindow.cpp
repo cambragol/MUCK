@@ -99,6 +99,7 @@
 #include <QMenuBar>
 #include <QToolBar>
 #include <QDockWidget>
+#include <QTabBar>
 #include <QLabel>
 #include <QCloseEvent>
 #include <QMessageBox>
@@ -515,7 +516,13 @@ QAction* MainWindow::addPanelToggleAction(const QString& label, QDockWidget* doc
         // A genuine user show/hide persists the dock layout immediately, so it survives a non-clean exit.
         // saveDockWidgetState() is a no-op during programmatic relayout or with no map open.
         if (!_suppressDockStateSave) {
-            saveDockWidgetState();
+            if (_currentEditorWidget && _currentEditorWidget->getMap()) {
+                saveDockWidgetState();
+            } else {
+                // The welcome screen temporarily hides most docks. Keep the user's latest
+                // visibility choices in the snapshot that is restored when a map opens.
+                _restoredDockState = saveState();
+            }
         }
     });
 
@@ -1819,6 +1826,11 @@ void MainWindow::setupDockWidgets() {
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
     _fileBrowserDock = createDock("Virtual File System Browser", "FileBrowserDock", _fileBrowserPanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
+    // The VFB is tabified with the palettes. Do not let its wide filter controls impose
+    // their size hint on the entire shared dock group.
+    _fileBrowserPanel->setMinimumWidth(0);
+    _fileBrowserPanel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    _fileBrowserDock->setMinimumWidth(190);
     connectFileBrowserSignals();
     connectPanelSignals();
 
@@ -1924,6 +1936,31 @@ void MainWindow::setupDockWidgets() {
     });
 
     applyDefaultPanelDockLayout();
+
+    // Give the shared dock tabs some breathing room. Restrict this to tab bars whose
+    // labels belong to managed docks so embedded tabs (for example palette categories)
+    // keep their own compact styling.
+    for (QTabBar* tabBar : findChildren<QTabBar*>()) {
+        bool isDockTabBar = false;
+        for (QDockWidget* dock : managedDocks()) {
+            if (!dock) {
+                continue;
+            }
+            for (int i = 0; i < tabBar->count(); ++i) {
+                if (tabBar->tabText(i) == dock->windowTitle()) {
+                    isDockTabBar = true;
+                    break;
+                }
+            }
+            if (isDockTabBar) {
+                break;
+            }
+        }
+        if (isDockTabBar) {
+            tabBar->setStyleSheet(QStringLiteral(
+                "QTabBar::tab { margin: 7px 0px; padding: 5px 12px; }"));
+        }
+    }
 
     // Let Qt handle initial dock sizing; explicit resizeDocks() calls would interfere with user resizes
     spdlog::debug("Dock widget setup completed with flexible sizing and state monitoring");

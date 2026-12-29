@@ -445,6 +445,8 @@ void FileBrowserPanel::setupUI() {
     setupStatusBar();
 
     setLayout(_mainLayout);
+    setMinimumWidth(0);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 }
 
 void FileBrowserPanel::setupFilterControls() {
@@ -457,8 +459,10 @@ void FileBrowserPanel::setupFilterControls() {
     _searchLineEdit = new QLineEdit(this);
     _searchLineEdit->setPlaceholderText("Type to search in all files instantly...");
     _searchLineEdit->setClearButtonEnabled(true);
+    _searchLineEdit->setMinimumWidth(0);
+    _searchLineEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     connect(_searchLineEdit, &QLineEdit::textChanged, this, &FileBrowserPanel::onSearchTextChanged);
-    searchLayout->addWidget(_searchLineEdit);
+    searchLayout->addWidget(_searchLineEdit, 1);
 
     filterGroupLayout->addLayout(searchLayout);
 
@@ -467,6 +471,8 @@ void FileBrowserPanel::setupFilterControls() {
 
     _fileTypeComboBox = new QComboBox(this);
     _fileTypeComboBox->addItem("All Files");
+    _fileTypeComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    _fileTypeComboBox->setMinimumContentsLength(8);
     connect(_fileTypeComboBox, QOverload<const QString&>::of(&QComboBox::currentTextChanged),
         this, &FileBrowserPanel::onFileTypeChanged);
     typeLayout->addWidget(_fileTypeComboBox, 1);
@@ -484,6 +490,8 @@ void FileBrowserPanel::setupFilterControls() {
     _sourceScopeComboBox->addItem("All Mounted Resources", "all");
     _sourceScopeComboBox->addItem("Project", "project");
     _sourceScopeComboBox->addItem("Target & Dependencies", "target");
+    _sourceScopeComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    _sourceScopeComboBox->setMinimumContentsLength(10);
     _sourceScopeComboBox->setItemData(2,
         "Shows target-game resources and dependency archives that are currently mounted by MUCK.",
         Qt::ToolTipRole);
@@ -500,15 +508,23 @@ void FileBrowserPanel::setupFilterControls() {
     connect(browseFolderAction, &QAction::triggered, this, &FileBrowserPanel::onBrowseExternalClicked);
     connect(browseArchiveAction, &QAction::triggered, this, &FileBrowserPanel::onBrowseExternalArchiveClicked);
     _browseExternalButton->setMenu(browseMenu);
-    sourceLayout->addWidget(_browseExternalButton);
+    _browseExternalButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     _importButton = new QPushButton("Import into Project", this);
     _importButton->setIcon(createIcon(":/icons/actions/save.svg"));
     _importButton->setToolTip("Copy the selected reference resource into the active project.");
     _importButton->setEnabled(false);
+    _importButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     connect(_importButton, &QPushButton::clicked, this, &FileBrowserPanel::importSelectedResource);
-    sourceLayout->addWidget(_importButton);
     filterGroupLayout->addLayout(sourceLayout);
+
+    // Keep the action buttons in their own vertical stack. This lets the VFB become
+    // substantially narrower without forcing every tabified palette to the same width.
+    QVBoxLayout* resourceActionsLayout = new QVBoxLayout();
+    resourceActionsLayout->setSpacing(ui::constants::SPACING_TIGHT);
+    resourceActionsLayout->addWidget(_browseExternalButton);
+    resourceActionsLayout->addWidget(_importButton);
+    filterGroupLayout->addLayout(resourceActionsLayout);
 
     _projectOnlyCheckBox = new QCheckBox("Only show files owned by this project", this);
     _projectOnlyCheckBox->setChecked(QSettings().value("fileBrowser/projectOnly", false).toBool());
@@ -542,6 +558,8 @@ void FileBrowserPanel::setupTreeView() {
     connect(_treeView->selectionModel(), &QItemSelectionModel::currentChanged, this,
         [this] { updateImportButton(); });
 
+    _treeView->setMinimumWidth(0);
+    _treeView->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     _treeView->setUniformRowHeights(true);
     _treeView->setAnimated(false);
 
@@ -572,6 +590,8 @@ void FileBrowserPanel::setupStatusBar() {
 
     _statusLabel = new QLabel("Ready", this);
     _statusLabel->setStyleSheet(ui::theme::styles::smallLabel());
+    _statusLabel->setMinimumWidth(0);
+    _statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusLayout->addWidget(_statusLabel, 1);
 
     _progressBar = new QProgressBar(this);
