@@ -14,7 +14,6 @@
 #include "ui/theme/ThemeManager.h"
 #include "ui/QtDialogs.h"
 
-#include <QCheckBox>
 #include <QPainter>
 #include <QStandardItemModel>
 #include <QMouseEvent>
@@ -26,28 +25,11 @@
 #include <SFML/Graphics.hpp>
 #include <spdlog/spdlog.h>
 
+#include <set>
 #include <string_view>
 
 namespace geck {
 
-namespace {
-
-    // Lists the other games the first time it opens: asking the mod tools takes a moment, so it is
-    // not done for everyone who never looks.
-    class GamePickerCombo final : public QComboBox {
-    public:
-        using QComboBox::QComboBox;
-        std::function<void()> beforePopup;
-
-        void showPopup() override {
-            if (beforePopup) {
-                beforePopup();
-            }
-            QComboBox::showPopup();
-        }
-    };
-
-} // namespace
 
 ObjectPalettePanel::ObjectPalettePanel(resource::GameResources& resources, QWidget* parent)
     : BasePanel("Objects", parent)
@@ -97,34 +79,19 @@ void ObjectPalettePanel::setupUI() {
 
 void ObjectPalettePanel::setupGamePicker() {
     auto* row = new QHBoxLayout();
-    row->addWidget(new QLabel("Game:", this));
-    auto* combo = new GamePickerCombo(this);
-    combo->setObjectName("gamePicker");
-    combo->addItem("This game", QString());
-    combo->setToolTip("Show another game's pieces, or only your mod's own (Custom). Dropping another game's "
-                      "piece on the map brings it into your mod first, with new numbers, so it works in your game.");
-    combo->beforePopup = [this]() {
-        if (!_gamesListed) {
-            listOtherGames();
-        }
-    };
-    _gameCombo = combo;
-    connect(_gameCombo, &QComboBox::currentIndexChanged, this, &ObjectPalettePanel::onGameChanged);
+    row->addWidget(new QLabel("Source:", this));
+    _gameCombo = new QComboBox(this);
+    _gameCombo->setObjectName("sourceScopePicker");
+    _gameCombo->addItem("All Mounted Resources", "all");
+    _gameCombo->addItem("Project", "project");
+    _gameCombo->addItem("Target & Dependencies", "target");
+    if (auto* model = qobject_cast<QStandardItemModel*>(_gameCombo->model())) {
+        model->item(1)->setEnabled(false);
+    }
+    _gameCombo->setToolTip("Choose which mounted resource scope supplies objects, matching the Resource Browser.");
+    connect(_gameCombo, &QComboBox::currentIndexChanged, this, &ObjectPalettePanel::onSourceChanged);
     row->addWidget(_gameCombo, 1);
     _mainLayout->addLayout(row);
-
-    _onlyNewCheck = new QCheckBox("Only pieces Fallout 2 doesn't have", this);
-    _onlyNewCheck->setObjectName("onlyNewPieces");
-    _onlyNewCheck->setChecked(true);
-    _onlyNewCheck->setToolTip("Leave out the pieces whose picture your own game already has: the Fallout 2 "
-                              "pieces every total conversion carries.");
-    _onlyNewCheck->setVisible(false);
-    connect(_onlyNewCheck, &QCheckBox::toggled, this, [this]() {
-        clearObjectSelection();
-        loadCategoryObjects(_currentCategory);
-        rebuildItems();
-    });
-    _mainLayout->addWidget(_onlyNewCheck);
 
     _gameNote = new QLabel(this);
     _gameNote->setWordWrap(true);
@@ -133,129 +100,88 @@ void ObjectPalettePanel::setupGamePicker() {
     _mainLayout->addWidget(_gameNote);
 }
 
-void ObjectPalettePanel::setOtherGameProviders(GameListProvider list, GameLayersProvider layers) {
-    _gameListProvider = std::move(list);
-    _gameLayersProvider = std::move(layers);
-    _gamesListed = false;
-}
-
-void ObjectPalettePanel::setOwnPiecesProvider(OwnPiecesProvider provider) {
-    _ownPiecesProvider = std::move(provider);
-    if (_gameCombo == nullptr) {
+void ObjectPalettePanel::onSourceChanged(int index) {
+    if (!_gameCombo || index < 0) {
         return;
     }
-    const QSignalBlocker block(_gameCombo);
-    const int row = _gameCombo->findData(ownPiecesId());
-    if (_ownPiecesProvider && row < 0) {
-        _gameCombo->insertItem(1, "Custom: your mod's own pieces", ownPiecesId());
-    } else if (!_ownPiecesProvider && row >= 0) {
-        if (_showingOwn) {
-            _gameCombo->setCurrentIndex(0);
-            _showingOwn = false;
-            _objectsByCategory.clear();
-        }
-        _gameCombo->removeItem(row);
+    const QString scope = _gameCombo->itemData(index).toString();
+    if (scope == _sourceScope) {
+        return;
     }
-}
-
-void ObjectPalettePanel::listOtherGames() {
-    QString note;
-    QList<OtherGame> games;
-    if (_gameListProvider) {
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        games = _gameListProvider(&note);
-        QApplication::restoreOverrideCursor();
-    } else {
-        note = "Other games come from a mod's tools; there are none here.";
+    if (scope == QLatin1String("project") && _projectRoot.empty()) {
+        const QSignalBlocker blocker(_gameCombo);
+        _gameCombo->setCurrentIndex(_gameCombo->findData(_sourceScope));
+        return;
     }
 
-    const QSignalBlocker block(_gameCombo);
-    const int keep = _gameCombo->findData(ownPiecesId()) >= 0 ? 2 : 1; // this game, and Custom
-    while (_gameCombo->count() > keep) {
-        _gameCombo->removeItem(_gameCombo->count() - 1);
-    }
-    for (const auto& game : games) {
-        _gameCombo->addItem(game.label, game.id);
-    }
-    if (games.isEmpty()) {
-        _gameCombo->addItem(note.isEmpty() ? QString("No other games") : note, QString());
-        if (auto* model = qobject_cast<QStandardItemModel*>(_gameCombo->model())) {
-            model->item(_gameCombo->count() - 1)->setEnabled(false);
-        }
-    }
-    _gamesListed = !games.isEmpty();
-}
-
-void ObjectPalettePanel::restoreGameRow() {
-    const int previous = _gameCombo->findData(_showingOwn ? ownPiecesId() : _activeGame);
-    const QSignalBlocker block(_gameCombo);
-    _gameCombo->setCurrentIndex(previous < 0 ? 0 : previous);
-}
-
-void ObjectPalettePanel::onGameChanged(int index) {
-    const QString id = _gameCombo->itemData(index).toString();
-    const QString label = _gameCombo->itemText(index);
-
-    if (id == ownPiecesId()) {
-        // The map's own game, only the pieces the mod's tools gave out: read again each time, so a
-        // piece Apply New Art has just put in shows.
-        QString error;
-        std::optional<std::map<QString, std::set<int>>> lines;
-        if (_ownPiecesProvider) {
-            QApplication::setOverrideCursor(Qt::WaitCursor);
-            lines = _ownPiecesProvider(&error);
-            QApplication::restoreOverrideCursor();
-        }
-        if (!lines) {
-            QtDialogs::showWarning(this, "Custom",
-                error.isEmpty() ? QString("Your mod's tools didn't say which pieces are its own.") : error);
-            restoreGameRow();
-            return;
-        }
-        _ownLines = std::move(*lines);
-        _showingOwn = true;
-        _activeGame.clear();
-        _gameNote->setText("Your mod's own pieces. One made with the Tools menu or brought in from another game "
-                           "shows here once Tools > Apply New Art has put it in the game.");
+    _sourceScope = scope;
+    if (scope == QLatin1String("project")) {
+        _gameNote->setText("Objects owned by this project. Reference resources are not shown here.");
         _gameNote->setVisible(true);
-        _onlyNewCheck->setVisible(false);
-        clearObjectSelection();
-        _objectsByCategory.clear();
-        loadCategoryObjects(_currentCategory);
-        rebuildItems();
-        return;
+    } else if (scope == QLatin1String("target")) {
+        _gameNote->setText("Target-game resources and mounted dependencies. Project-owned objects are excluded.");
+        _gameNote->setVisible(true);
+    } else {
+        _gameNote->setVisible(false);
     }
-
-    if (!id.isEmpty() && !_otherGames.contains(id) && !loadOtherGame(id, label)) {
-        restoreGameRow(); // stay on what was showing
-        return;
-    }
-
-    _showingOwn = false;
-    _activeGame = id;
-    _gameNote->setText(QString("Pieces from %1. Drop one on the map to bring it into your mod: it gets new "
-                               "numbers, and Tools > Apply New Art puts it in the game.")
-                           .arg(label));
-    _gameNote->setVisible(!id.isEmpty());
-    _onlyNewCheck->setVisible(!id.isEmpty() && _newPieces.contains(id));
 
     clearObjectSelection();
     _objectsByCategory.clear();
-    loadCategoryObjects(_currentCategory);
-    rebuildItems();
+    loadObjects();
+}
+
+bool ObjectPalettePanel::isProjectOwnedPath(const std::filesystem::path& path) const {
+    if (_projectRoot.empty()) {
+        return false;
+    }
+    const auto source = _resources.files().sourceInfo(path);
+    if (!source || source->kind != resource::MountedSourceInfo::Kind::Directory) {
+        return false;
+    }
+    std::error_code leftError;
+    std::error_code rightError;
+    auto root = std::filesystem::weakly_canonical(_projectRoot, leftError);
+    auto mountedRoot = std::filesystem::weakly_canonical(source->sourcePath, rightError);
+    if (leftError) root = std::filesystem::absolute(_projectRoot).lexically_normal();
+    if (rightError) mountedRoot = std::filesystem::absolute(source->sourcePath).lexically_normal();
+    return root == mountedRoot;
+}
+
+void ObjectPalettePanel::rebuildTargetResources() {
+    _targetResources.reset();
+    if (_projectRoot.empty()) {
+        return;
+    }
+
+    const auto normalizedPath = [](const std::filesystem::path& path) {
+        std::error_code ec;
+        auto normalized = std::filesystem::weakly_canonical(path, ec);
+        return ec ? std::filesystem::absolute(path).lexically_normal() : normalized;
+    };
+    const auto projectRoot = normalizedPath(_projectRoot);
+
+    auto target = std::make_unique<resource::GameResources>();
+    for (const auto& mount : _resources.files().mounts()) {
+        if (mount.kind == resource::MountedSourceInfo::Kind::Directory
+            && normalizedPath(mount.sourcePath) == projectRoot) {
+            continue;
+        }
+        target->files().addDataPath(mount.sourcePath);
+    }
+    _targetResources = std::move(target);
+}
+
+void ObjectPalettePanel::setOtherGameLayersProvider(GameLayersProvider layers) {
+    _gameLayersProvider = std::move(layers);
 }
 
 bool ObjectPalettePanel::loadOtherGame(const QString& id, const QString& label) {
     QString error;
     std::vector<std::filesystem::path> layers;
-    std::optional<std::map<QString, std::set<int>>> newPieces;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     if (_gameLayersProvider) {
         if (auto gameData = _gameLayersProvider(id, &error)) {
             layers = std::move(gameData->layers);
-            if (!gameData->newPieces.empty()) {
-                newPieces = std::move(gameData->newPieces);
-            }
         }
     }
     auto game = std::make_unique<resource::GameResources>();
@@ -278,12 +204,9 @@ bool ObjectPalettePanel::loadOtherGame(const QString& id, const QString& label) 
         QtDialogs::showWarning(this, "Other Game", error);
         return false;
     }
-    spdlog::info("ObjectPalettePanel: loaded {} ({} data paths) for the Game picker", label.toStdString(), layers.size());
+    spdlog::info("ObjectPalettePanel: loaded {} ({} data paths) for the other-game resource browser", label.toStdString(), layers.size());
     _otherGames[id] = std::move(game);
     _otherGameLayers[id] = std::move(layers);
-    if (newPieces) {
-        _newPieces[id] = std::move(*newPieces);
-    }
     return true;
 }
 
@@ -300,40 +223,18 @@ std::vector<std::filesystem::path> ObjectPalettePanel::otherGameLayers(const QSt
 }
 
 resource::GameResources& ObjectPalettePanel::activeResources() const {
-    if (!_activeGame.isEmpty()) {
-        if (const auto found = _otherGames.find(_activeGame); found != _otherGames.end()) {
-            return *found->second;
-        }
+    if (_sourceScope == QLatin1String("target") && _targetResources) {
+        return *_targetResources;
     }
     return _resources;
 }
 
 void ObjectPalettePanel::releaseOtherGames() {
-    clearObjectSelection();
-    if (!_activeGame.isEmpty() || _showingOwn) {
-        _objectsByCategory.clear();
-        if (_model) {
-            _model->setItems({});
-        }
-        _activeGame.clear();
-        _showingOwn = false;
-        if (_gameCombo) {
-            const QSignalBlocker block(_gameCombo);
-            _gameCombo->setCurrentIndex(0);
-        }
-        if (_gameNote) {
-            _gameNote->setVisible(false);
-        }
-    }
     for (auto& [id, game] : _otherGames) {
         game->clearCaches(); // textures go while the GL context is still there
     }
     _otherGames.clear();
     _otherGameLayers.clear();
-    _newPieces.clear();
-    if (_onlyNewCheck) {
-        _onlyNewCheck->setVisible(false);
-    }
 }
 
 void ObjectPalettePanel::setupCategoryTabs() {
@@ -413,11 +314,27 @@ void ObjectPalettePanel::loadObjects() {
     rebuildItems();
 }
 
-void ObjectPalettePanel::setFissionProjectModName(const QString& modName) {
-    if (_fissionProjectModName == modName) {
+void ObjectPalettePanel::setProjectContext(const std::filesystem::path& projectRoot, const QString& fissionModName) {
+    const bool changed = _projectRoot != projectRoot || _fissionProjectModName != fissionModName;
+    if (!changed) {
         return;
     }
-    _fissionProjectModName = modName;
+    _projectRoot = projectRoot;
+    _fissionProjectModName = fissionModName;
+    rebuildTargetResources();
+
+    if (_gameCombo) {
+        const int projectIndex = _gameCombo->findData(QStringLiteral("project"));
+        if (auto* model = qobject_cast<QStandardItemModel*>(_gameCombo->model()); model && projectIndex >= 0) {
+            model->item(projectIndex)->setEnabled(!_projectRoot.empty());
+        }
+        if (_projectRoot.empty() && _sourceScope == QLatin1String("project")) {
+            const QSignalBlocker blocker(_gameCombo);
+            _sourceScope = QStringLiteral("all");
+            _gameCombo->setCurrentIndex(_gameCombo->findData(_sourceScope));
+        }
+    }
+
     _objectsByCategory.clear();
     clearObjectSelection();
     loadObjects();
@@ -446,34 +363,17 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
             const auto& proFiles = lst->list();
             int loadedCount = 0;
 
-            // Another game, with "Only pieces Fallout 2 doesn't have", or Custom (the mod's own pieces): just the
-            // lines the mod tools named. A folder Custom has no lines for shows nothing.
-            static const std::set<int> noLines;
-            const std::set<int>* onlyLines = nullptr;
-            if (_showingOwn) {
-                const auto lines = _ownLines.find(getCategoryDisplayName(category).toLower());
-                onlyLines = lines != _ownLines.end() ? &lines->second : &noLines;
-            } else if (!_activeGame.isEmpty() && _onlyNewCheck && _onlyNewCheck->isChecked()) {
-                if (const auto game = _newPieces.find(_activeGame); game != _newPieces.end()) {
-                    if (const auto lines = game->second.find(getCategoryDisplayName(category).toLower());
-                        lines != game->second.end()) {
-                        onlyLines = &lines->second;
-                    }
-                }
-            }
-
             const int totalObjects = static_cast<int>(proFiles.size());
             for (int i = 0; i < totalObjects; ++i) {
-                if (onlyLines && !onlyLines->contains(i + 1)) {
-                    continue;
-                }
                 try {
                     const std::string& proFileName = proFiles[static_cast<std::size_t>(i)];
                     const QString qProFileName = QString::fromStdString(proFileName);
                     auto objectInfo = std::make_unique<ObjectInfo>(qProFileName, i);
                     objectInfo->resources = &resources;
-                    objectInfo->sourceGame = _activeGame;
                     const std::string proFilePath = categoryPath.toStdString() + "/" + proFileName;
+                    if (_sourceScope == QLatin1String("project") && !isProjectOwnedPath(proFilePath)) {
+                        continue;
+                    }
                     objectInfo->pro = resources.repository().load<Pro>(proFilePath);
 
                     if (objectInfo->pro) {
@@ -505,17 +405,21 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
             getCategoryDisplayName(category).toStdString(), e.what());
     }
 
-    appendProjectFissionObjects(category, targetList, resources);
+    appendProjectObjects(category, targetList, resources);
 }
 
-void ObjectPalettePanel::appendProjectFissionObjects(
+void ObjectPalettePanel::appendProjectObjects(
     ObjectCategory category,
     std::vector<std::unique_ptr<ObjectInfo>>& targetList,
     resource::GameResources& resources)
 {
-    // Other-game and tool-provided "Custom" views deliberately keep their existing meaning.
-    if (_fissionProjectModName.isEmpty() || !_activeGame.isEmpty() || _showingOwn) {
+    if (_projectRoot.empty() || _sourceScope == QLatin1String("target")) {
         return;
+    }
+
+    std::set<QString> seenNames;
+    for (const auto& object : targetList) {
+        seenNames.insert(object->proFileName.toLower());
     }
 
     Pro::OBJECT_TYPE expectedType;
@@ -528,20 +432,61 @@ void ObjectPalettePanel::appendProjectFissionObjects(
         default: return;
     }
 
-    const QByteArray modNameUtf8 = _fissionProjectModName.toUtf8();
-    const auto entries = resources.fissionPrototypes(
-        std::string_view(modNameUtf8.constData(), static_cast<std::size_t>(modNameUtf8.size())));
-    for (const fission::FissionProtoEntry& entry : entries) {
-        if (entry.type != expectedType) {
+    // FISSION project prototypes need loadPro(): it applies the registry's generated PID and
+    // per-list overrides. Their files are also found by the scan below, so remember their names.
+    if (!_fissionProjectModName.isEmpty()) {
+        const QByteArray modNameUtf8 = _fissionProjectModName.toUtf8();
+        const auto entries = resources.fissionPrototypes(
+            std::string_view(modNameUtf8.constData(), static_cast<std::size_t>(modNameUtf8.size())));
+        for (const fission::FissionProtoEntry& entry : entries) {
+            if (entry.type != expectedType) {
+                continue;
+            }
+            try {
+                const auto protoPath = resources.protoPath(entry.pid);
+                if (!isProjectOwnedPath(protoPath)) {
+                    continue;
+                }
+                const QString fileName = QString::fromStdString(entry.protoName) + QStringLiteral(".pro");
+                Pro* pro = resources.loadPro(entry.pid);
+                if (pro == nullptr) {
+                    continue;
+                }
+                seenNames.insert(fileName.toLower());
+
+                auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
+                objectInfo->resources = &resources;
+                objectInfo->pro = pro;
+                objectInfo->displayName = protoDisplayName(*pro, fileName);
+                try {
+                    objectInfo->frmPath = QString::fromStdString(resources.frmResolver().resolve(pro->header.FID));
+                } catch (const std::exception& e) {
+                    spdlog::debug("ObjectPalettePanel: Could not resolve FISSION artwork for {}: {}", entry.protoName, e.what());
+                    objectInfo->frmPath.clear();
+                }
+                targetList.push_back(std::move(objectInfo));
+            } catch (const std::exception& e) {
+                spdlog::warn("ObjectPalettePanel: Could not load project object {}: {}", entry.protoName, e.what());
+            }
+        }
+    }
+
+    // Also expose project-owned PRO files that are not represented by a FISSION registry
+    // (for example, objects in a total-conversion workspace or imported project resources).
+    const QString categoryPath = getCategoryPath(category);
+    for (const auto& path : resources.files().list(categoryPath.toStdString() + "/*.pro")) {
+        if (!isProjectOwnedPath(path)) {
+            continue;
+        }
+        const QString fileName = QString::fromStdString(path.filename().string());
+        if (seenNames.contains(fileName.toLower())) {
             continue;
         }
         try {
-            Pro* pro = resources.loadPro(entry.pid);
+            Pro* pro = resources.repository().load<Pro>(path.generic_string());
             if (pro == nullptr) {
                 continue;
             }
-
-            const QString fileName = QString::fromStdString(entry.protoName) + QStringLiteral(".pro");
             auto objectInfo = std::make_unique<ObjectInfo>(fileName, static_cast<int>(targetList.size()));
             objectInfo->resources = &resources;
             objectInfo->pro = pro;
@@ -549,12 +494,13 @@ void ObjectPalettePanel::appendProjectFissionObjects(
             try {
                 objectInfo->frmPath = QString::fromStdString(resources.frmResolver().resolve(pro->header.FID));
             } catch (const std::exception& e) {
-                spdlog::debug("ObjectPalettePanel: Could not resolve FISSION artwork for {}: {}", entry.protoName, e.what());
+                spdlog::debug("ObjectPalettePanel: Could not resolve project artwork for {}: {}", fileName.toStdString(), e.what());
                 objectInfo->frmPath.clear();
             }
+            seenNames.insert(fileName.toLower());
             targetList.push_back(std::move(objectInfo));
         } catch (const std::exception& e) {
-            spdlog::warn("ObjectPalettePanel: Could not load project object {}: {}", entry.protoName, e.what());
+            spdlog::warn("ObjectPalettePanel: Could not load project PRO {}: {}", path.string(), e.what());
         }
     }
 }
@@ -775,11 +721,10 @@ void ObjectPalettePanel::clearObjectSelection() {
 }
 
 std::optional<std::pair<int, ObjectCategory>> ObjectPalettePanel::revealProto(uint32_t pid) {
-    // A map object's PID is the map's own game's: show all of that game before looking it up.
-    if ((showingOtherGame() || _showingOwn) && _gameCombo) {
-        _gameCombo->setCurrentIndex(0);
+    // A map object's PID resolves through the active runtime mounts, not a filtered source scope.
+    if (_gameCombo && _sourceScope != QLatin1String("all")) {
+        _gameCombo->setCurrentIndex(_gameCombo->findData(QStringLiteral("all")));
     }
-
     ObjectCategory category;
     switch (Pro::typeOfPid(pid)) {
         case Pro::OBJECT_TYPE::ITEM:

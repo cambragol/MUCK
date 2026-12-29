@@ -94,6 +94,7 @@ private:
     std::filesystem::path _projectSavePath;
     QString _projectDisplayName;
     QString _projectDescription;
+    bool _projectObjectMode = false;
 };
 
 } // namespace geck

@@ -1754,6 +1754,8 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
                 return entry.path == filePath && entry.sourcePath == sourcePath;
             }), _externalEntries.end());
     }
+    _resourcesShared->files().refresh();
+    Q_EMIT projectResourceImported(QString::fromStdString(relative.generic_string()));
     if (refreshBrowser) {
         refreshFileList();
     }

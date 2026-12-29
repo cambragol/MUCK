@@ -136,7 +136,7 @@ TEST_CASE("Object palette includes objects authored by the active FISSION projec
     mountMaterialMessages(resources, root);
 
     ObjectPalettePanel palette(resources);
-    palette.setFissionProjectModName(QStringLiteral("object_test"));
+    palette.setProjectContext(root, QStringLiteral("object_test"));
     palette.loadObjects();
 
     const ObjectInfo* object = palette.getObjectInfo(0, ObjectCategory::ITEMS);

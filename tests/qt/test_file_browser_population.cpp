@@ -186,10 +186,15 @@ TEST_CASE("FileBrowserPanel imports mounted reference resources into the project
     panel.onTreeItemDoubleClicked(resourceIndex);
     CHECK_FALSE(openedReference);
 
+    QString importedRelativePath;
+    QObject::connect(&panel, &FileBrowserPanel::projectResourceImported, &panel,
+        [&importedRelativePath](const QString& path) { importedRelativePath = path; });
+
     tree->setCurrentIndex(resourceIndex);
     CHECK(importButton->isEnabled());
     importButton->click();
 
+    CHECK(importedRelativePath == relativePath);
     const QString importedPath = QDir(projectDirectory.path()).filePath(relativePath);
     CHECK(QFileInfo::exists(importedPath));
     CHECK(QFileInfo(importedPath).size() > 0);

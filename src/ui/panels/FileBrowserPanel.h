@@ -172,6 +172,8 @@ signals:
     void fileExportRequested(const QString& filePath);
     /// Carries a Luau script's *source* (read from the VFS), to be loaded into the Script Console.
     void executeScriptRequested(const QString& source);
+    /// A resource was copied into the active project; consumers can invalidate parsed data and refresh.
+    void projectResourceImported(const QString& projectRelativePath);
 
 public slots:
     void onSearchTextChanged(const QString& text);

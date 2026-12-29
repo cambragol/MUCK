@@ -145,58 +145,7 @@ TEST_CASE("forget makes a list read again and keeps the old copy alive", "[qt][o
     CHECK(before->list().size() == 1); // the old copy is still readable
 }
 
-TEST_CASE("The object palette shows another game's pieces and goes back to its own", "[qt][othergames]") {
-    QTemporaryDir tmp;
-    REQUIRE(tmp.isValid());
-    const std::filesystem::path base(tmp.path().toStdU16String());
-    const auto other = makeGame(base / "other");
-
-    geck::resource::GameResources own; // the map's own game: nothing mounted
-    geck::ObjectPalettePanel palette(own);
-    int listed = 0;
-    palette.setOtherGameProviders(
-        [&listed](QString*) {
-            ++listed;
-            return QList<geck::ObjectPalettePanel::OtherGame>{ { "other", "Other Game" } };
-        },
-        [&other](const QString& id, QString* error) -> std::optional<geck::ObjectPalettePanel::OtherGameData> {
-            if (id != "other") {
-                *error = "unknown";
-                return std::nullopt;
-            }
-            geck::ObjectPalettePanel::OtherGameData data;
-            data.layers = { other };
-            data.newPieces["items"] = { 1 }; // its one item is new to the map's game
-            return data;
-        });
-    palette.loadObjects();
-    CHECK(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS) == nullptr);
-
-    auto* picker = palette.findChild<QComboBox*>("gamePicker");
-    REQUIRE(picker != nullptr);
-    REQUIRE(picker->count() == 1); // the other games are listed when the list first opens
-    picker->showPopup();
-    picker->hidePopup();
-    REQUIRE(picker->count() == 2);
-    picker->showPopup(); // asked once, not every time
-    picker->hidePopup();
-    CHECK(listed == 1);
-
-    picker->setCurrentIndex(1);
-    CHECK(palette.showingOtherGame());
-    const geck::ObjectInfo* info = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
-    REQUIRE(info != nullptr);
-    REQUIRE(info->pro != nullptr);
-    CHECK(info->sourceGame == "other");
-    CHECK(info->resources != nullptr);
-    CHECK(info->resources != &own);
-
-    picker->setCurrentIndex(0);
-    CHECK_FALSE(palette.showingOtherGame());
-    CHECK(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS) == nullptr);
-}
-
-TEST_CASE("The object palette shows only another game's new pieces until told otherwise", "[qt][othergames]") {
+TEST_CASE("The object palette releases cached other-game resources", "[qt][othergames]") {
     QTemporaryDir tmp;
     REQUIRE(tmp.isValid());
     const std::filesystem::path base(tmp.path().toStdU16String());
@@ -204,60 +153,18 @@ TEST_CASE("The object palette shows only another game's new pieces until told ot
 
     geck::resource::GameResources own;
     geck::ObjectPalettePanel palette(own);
-    palette.setOtherGameProviders(
-        [](QString*) { return QList<geck::ObjectPalettePanel::OtherGame>{ { "other", "Other Game" } }; },
-        [&other](const QString&, QString*) -> std::optional<geck::ObjectPalettePanel::OtherGameData> {
-            geck::ObjectPalettePanel::OtherGameData data;
-            data.layers = { other };
-            data.newPieces["items"] = {}; // its one item is a picture the map's game already has
-            return data;
-        });
-    palette.loadObjects();
-    auto* picker = palette.findChild<QComboBox*>("gamePicker");
-    auto* onlyNew = palette.findChild<QCheckBox*>("onlyNewPieces");
-    REQUIRE(picker != nullptr);
-    REQUIRE(onlyNew != nullptr);
-    picker->showPopup();
-    picker->hidePopup();
-    picker->setCurrentIndex(1);
-
-    CHECK(onlyNew->isChecked());
-    CHECK(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS) == nullptr); // left out
-    onlyNew->setChecked(false);
-    const geck::ObjectInfo* info = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
-    REQUIRE(info != nullptr);
-    CHECK(info->listIndex == 0);
-    onlyNew->setChecked(true);
-    CHECK(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS) == nullptr);
-}
-
-TEST_CASE("Releasing the other games puts the palette back on its own game", "[qt][othergames]") {
-    QTemporaryDir tmp;
-    REQUIRE(tmp.isValid());
-    const std::filesystem::path base(tmp.path().toStdU16String());
-    const auto other = makeGame(base / "other");
-
-    geck::resource::GameResources own;
-    geck::ObjectPalettePanel palette(own);
-    palette.setOtherGameProviders(
-        [](QString*) { return QList<geck::ObjectPalettePanel::OtherGame>{ { "other", "Other Game" } }; },
+    palette.setOtherGameLayersProvider(
         [&other](const QString&, QString*) -> std::optional<geck::ObjectPalettePanel::OtherGameData> {
             geck::ObjectPalettePanel::OtherGameData data;
             data.layers = { other };
             return data;
         });
-    palette.loadObjects();
-    auto* picker = palette.findChild<QComboBox*>("gamePicker");
-    REQUIRE(picker != nullptr);
-    picker->showPopup();
-    picker->hidePopup();
 
-    picker->setCurrentIndex(1);
-    REQUIRE(palette.showingOtherGame());
+    auto* loaded = palette.otherGameResources("other", "Other Game");
+    REQUIRE(loaded != nullptr);
+    CHECK(loaded->files().exists("proto/items/items.lst"));
     palette.releaseOtherGames();
-    CHECK_FALSE(palette.showingOtherGame());
-    CHECK(picker->currentIndex() == 0);
-    CHECK(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS) == nullptr);
+    CHECK(palette.otherGameResources("other", "Other Game") != nullptr);
 }
 
 TEST_CASE("The Pattern Library lists the stamps that came with gecko under the user's own", "[qt][othergames]") {
@@ -745,70 +652,53 @@ TEST_CASE("The working copy's data paths follow the game's load order, as foc.py
     CHECK(geck::ModToolsRunner::workingCopyDataPaths(kit) == named);
 }
 
-TEST_CASE("The Game list's Custom entry shows only the mod's own pieces of the map's game", "[qt][othergames]") {
-    QTemporaryDir tmp;
-    REQUIRE(tmp.isValid());
-    const std::filesystem::path base(tmp.path().toStdU16String());
-    // the map's own game: a base piece on line 1 and the mod's own on line 2
-    const auto game = makeGame(base / "game");
-    std::filesystem::copy_file(geck::test::dataPath("test_item_drug_radx.pro"), game / "proto" / "items" / "00000002.pro");
-    write(game / "proto" / "items" / "items.lst", "00000001.pro\r\n00000002.pro\r\n");
-    const auto other = makeGame(base / "other");
+TEST_CASE("Object palette source scopes mirror the Resource Browser", "[qt][palette][project]") {
+    QTemporaryDir temp;
+    REQUIRE(temp.isValid());
+    const std::filesystem::path root(temp.path().toStdU16String());
+    const auto target = makeGame(root / "target");
+    const auto project = root / "project";
 
-    geck::resource::GameResources own;
-    own.files().addDataPath(game);
-    geck::ObjectPalettePanel palette(own);
-    palette.setOtherGameProviders(
-        [](QString*) { return QList<geck::ObjectPalettePanel::OtherGame>{ { "other", "Other Game" } }; },
-        [&other](const QString&, QString*) -> std::optional<geck::ObjectPalettePanel::OtherGameData> {
-            geck::ObjectPalettePanel::OtherGameData data;
-            data.layers = { other };
-            return data;
-        });
-    int asked = 0;
-    palette.setOwnPiecesProvider([&asked](QString*) -> std::optional<std::map<QString, std::set<int>>> {
-        ++asked;
-        return std::map<QString, std::set<int>>{ { "items", { 2, 9 } }, { "scenery", {} } }; // 9: not put in yet
-    });
+    // The project overrides the category list and supplies its own object. The target keeps
+    // its independent vanilla list and object.
+    std::filesystem::create_directories(project / "proto" / "items");
+    std::filesystem::copy_file(geck::test::dataPath("color.pal"), project / "color.pal");
+    std::filesystem::copy_file(geck::test::dataPath("test_item_drug_radx.pro"),
+        project / "proto" / "items" / "project_item.pro");
+    write(project / "proto" / "items" / "items.lst", "project_item.pro\r\n");
+    write(target / "proto" / "items" / "items.lst", "00000001.pro\r\n");
+
+    geck::resource::GameResources resources;
+    resources.files().addDataPath(target);
+    resources.files().addDataPath(project);
+
+    geck::ObjectPalettePanel palette(resources);
+    palette.setProjectContext(project, {});
     palette.loadObjects();
-    REQUIRE(palette.getObjectInfo(1, geck::ObjectCategory::ITEMS) != nullptr); // this game: both
 
-    auto* picker = palette.findChild<QComboBox*>("gamePicker");
+    auto* picker = palette.findChild<QComboBox*>("sourceScopePicker");
     REQUIRE(picker != nullptr);
-    REQUIRE(picker->count() == 2);
-    CHECK(picker->itemData(1).toString() == geck::ObjectPalettePanel::ownPiecesId());
-    picker->showPopup(); // the other games go after it
-    picker->hidePopup();
     REQUIRE(picker->count() == 3);
-    CHECK(picker->itemData(1).toString() == geck::ObjectPalettePanel::ownPiecesId());
-    CHECK(picker->itemData(2).toString() == "other");
+    CHECK(picker->itemText(0) == "All Mounted Resources");
+    CHECK(picker->itemText(1) == "Project");
+    CHECK(picker->itemText(2) == "Target & Dependencies");
+    REQUIRE(picker->model()->flags(picker->model()->index(1, 0)).testFlag(Qt::ItemIsEnabled));
 
-    picker->setCurrentIndex(1);
-    CHECK(palette.showingOwnPieces());
-    CHECK_FALSE(palette.showingOtherGame()); // placed as they are, not brought in
-    const geck::ObjectInfo* info = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
-    REQUIRE(info != nullptr);
-    CHECK(info->proFileName == "00000002.pro");
-    CHECK(info->resources == &own);
-    CHECK(info->sourceGame.isEmpty());
-    CHECK(palette.getObjectInfo(1, geck::ObjectCategory::ITEMS) == nullptr);
+    const auto* allMounted = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
+    REQUIRE(allMounted != nullptr);
+    CHECK(allMounted->proFileName == "project_item.pro");
 
-    // another game from Custom, then back: asked again, so a piece just put in would show
-    picker->setCurrentIndex(2);
-    CHECK_FALSE(palette.showingOwnPieces());
-    CHECK(palette.showingOtherGame());
-    picker->setCurrentIndex(1);
-    CHECK(palette.showingOwnPieces());
-    CHECK(asked == 2);
+    picker->setCurrentIndex(picker->findData("project"));
+    const auto* projectObject = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
+    REQUIRE(projectObject != nullptr);
+    CHECK(projectObject->proFileName == "project_item.pro");
+    CHECK(projectObject->resources == &resources);
 
-    // the eyedropper looks a map object up in all of the map's game
-    const auto revealed = palette.revealProto(0x00000001);
-    REQUIRE(revealed.has_value());
-    CHECK(picker->currentIndex() == 0);
-    CHECK_FALSE(palette.showingOwnPieces());
-
-    palette.setOwnPiecesProvider({}); // no tools: no entry
-    CHECK(picker->findData(geck::ObjectPalettePanel::ownPiecesId()) < 0);
+    picker->setCurrentIndex(picker->findData("target"));
+    const auto* targetObject = palette.getObjectInfo(0, geck::ObjectCategory::ITEMS);
+    REQUIRE(targetObject != nullptr);
+    CHECK(targetObject->proFileName == "00000001.pro");
+    CHECK(targetObject->resources != &resources);
 }
 
 TEST_CASE("Make Tiles from Picture asks the tools for what its settings say", "[qt][othergames]") {

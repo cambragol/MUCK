@@ -19,18 +19,160 @@
 #include <algorithm>
 #include <utility>
 #include <system_error>
+#include <optional>
 #include <spdlog/spdlog.h>
 
 #include "writer/pro/ProWriter.h"
 #include "resource/GameResources.h"
+#include "project/FissionProtoProjectStore.h"
 #include "FrmSelectorDialog.h"
 
 #include <util/ProHelper.h>
 
 namespace geck {
 
+namespace {
+
+struct ProjectProContext {
+    std::filesystem::path savePath;
+    QString displayName;
+    QString description;
+    bool registeredProjectObject = false;
+};
+
+std::optional<ProjectProContext> resolveProjectProContext(
+    resource::GameResources& resources, const std::shared_ptr<Pro>& pro)
+{
+    if (!pro || pro->path().empty()) {
+        return std::nullopt;
+    }
+
+    const auto source = resources.files().sourceInfo(pro->path());
+    if (!source || source->kind != resource::MountedSourceInfo::Kind::Directory) {
+        return std::nullopt;
+    }
+
+    const std::filesystem::path projectRoot = source->sourcePath.lexically_normal();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(projectRoot / "project.muck", ec) || ec) {
+        return std::nullopt;
+    }
+
+    std::filesystem::path relativePath = pro->path();
+    if (relativePath.is_absolute()) {
+        relativePath = relativePath.relative_path();
+    }
+    relativePath = relativePath.lexically_normal();
+    if (relativePath.empty() || relativePath.is_absolute()) {
+        return std::nullopt;
+    }
+    for (const auto& component : relativePath) {
+        if (component == "..") {
+            return std::nullopt;
+        }
+    }
+
+    const std::filesystem::path savePath = (projectRoot / relativePath).lexically_normal();
+    const std::filesystem::path containedPath = savePath.lexically_relative(projectRoot);
+    if (containedPath.empty() || containedPath.is_absolute()) {
+        return std::nullopt;
+    }
+    for (const auto& component : containedPath) {
+        if (component == "..") {
+            return std::nullopt;
+        }
+    }
+    if (!std::filesystem::is_regular_file(savePath, ec) || ec
+        || savePath.extension() != ".pro") {
+        return std::nullopt;
+    }
+
+    // Do not let a symlink inside the project redirect an automatic save outside it.
+    ec.clear();
+    const std::filesystem::path canonicalRoot = std::filesystem::weakly_canonical(projectRoot, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    ec.clear();
+    const std::filesystem::path canonicalSavePath = std::filesystem::weakly_canonical(savePath, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    const std::filesystem::path canonicalRelative = canonicalSavePath.lexically_relative(canonicalRoot);
+    if (canonicalRelative.empty() || canonicalRelative.is_absolute()) {
+        return std::nullopt;
+    }
+    for (const auto& component : canonicalRelative) {
+        if (component == "..") {
+            return std::nullopt;
+        }
+    }
+
+    ProjectProContext context;
+    context.savePath = savePath;
+
+    // Project-managed prototypes keep their display text and generated identity in the
+    // project model. Reuse that metadata so this entry point has the same protected fields
+    // as Project > Objects.
+    std::string error;
+    const auto project = project::Project::open(projectRoot, &error);
+    if (!project) {
+        spdlog::warn("ProEditorDialog: Could not load project metadata for '{}': {}",
+            savePath.string(), error);
+        return context;
+    }
+
+    const auto protoProject = project::FissionProtoProjectStore::load(*project, &error);
+    if (!protoProject) {
+        spdlog::warn("ProEditorDialog: Could not load project prototypes for '{}': {}",
+            savePath.string(), error);
+        return context;
+    }
+
+    for (const project::FissionProtoDefinition& definition : protoProject->prototypes) {
+        const auto projectRelativePath = project::fissionProtoRelativePath(
+            definition.type, definition.protoName);
+        if (!projectRelativePath
+            || (projectRoot / *projectRelativePath).lexically_normal() != savePath) {
+            continue;
+        }
+
+        context.displayName = QString::fromStdString(definition.displayName);
+        context.description = QString::fromStdString(definition.description);
+        context.registeredProjectObject = true;
+        break;
+    }
+
+    return context;
+}
+
+} // namespace
+
 ProEditorDialog::ProEditorDialog(resource::GameResources& resources, std::shared_ptr<Pro> pro, QWidget* parent)
-    : ProEditorDialog(resources, std::move(pro), {}, {}, {}, parent) {
+    : ProEditorDialog(resources, std::move(pro), {}, {}, {}, parent)
+{
+    const auto projectContext = resolveProjectProContext(_resources, _pro);
+    if (!projectContext) {
+        return;
+    }
+
+    // A PRO loaded from the active project's own mount is already at its canonical
+    // destination. Saving it should never fall back to a filename picker.
+    _projectSavePath = projectContext->savePath;
+    spdlog::debug("ProEditorDialog: Project-owned PRO will save directly to '{}'",
+        _projectSavePath.string());
+    if (projectContext->registeredProjectObject) {
+        _projectObjectMode = true;
+        _projectDisplayName = projectContext->displayName;
+        _projectDescription = projectContext->description;
+        if (_infoPanelWidget) {
+            _infoPanelWidget->setProjectObjectMode(true);
+        }
+        if (auto* tileWidget = qobject_cast<ProTileWidget*>(_typeSpecificWidget)) {
+            tileWidget->setFissionProjectMode(true);
+        }
+        refreshInfoPanel();
+    }
 }
 
 ProEditorDialog::ProEditorDialog(
@@ -55,7 +197,8 @@ ProEditorDialog::ProEditorDialog(
     , _resources(resources)
     , _projectSavePath(projectSavePath)
     , _projectDisplayName(projectDisplayName)
-    , _projectDescription(projectDescription) {
+    , _projectDescription(projectDescription)
+    , _projectObjectMode(!_projectSavePath.empty()) {
 
     setWindowTitle(_projectSavePath.empty() ? tr("PRO Editor") : tr("Object Properties"));
     setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
@@ -79,7 +222,7 @@ void ProEditorDialog::setupUI() {
     // === LEFT PANEL: Image + Name + Description + Common Fields ===
     _infoPanelWidget = new ProInfoPanelWidget(this);
     _infoPanelWidget->setFixedWidth(ui::constants::sizes::WIDTH_INFO_PANEL);
-    if (!_projectSavePath.empty()) {
+    if (_projectObjectMode) {
         // Project objects use stable generated IDs and project-managed text. Keep those
         // implementation details out of the normal object-properties interface.
         _infoPanelWidget->setProjectObjectMode(true);
@@ -150,7 +293,7 @@ void ProEditorDialog::setupTypeSpecificTabs() {
     _typeSpecificWidget = createTypeSpecificWidget();
     if (_typeSpecificWidget) {
         if (auto* tileWidget = qobject_cast<ProTileWidget*>(_typeSpecificWidget)) {
-            tileWidget->setFissionProjectMode(!_projectSavePath.empty());
+            tileWidget->setFissionProjectMode(_projectObjectMode);
         }
         registerTypeSpecificWidget(_typeSpecificWidget);
         _tabWidget->addTab(_typeSpecificWidget, _typeSpecificWidget->getTabLabel());
@@ -444,7 +587,7 @@ void ProEditorDialog::refreshInfoPanel() {
         return;
     }
 
-    if (!_projectSavePath.empty()) {
+    if (_projectObjectMode) {
         _infoPanelWidget->setPid(_pro->header.PID);
         _infoPanelWidget->setNameAndDescription(_projectDisplayName, _projectDescription);
         _infoPanelWidget->setFilenameText(QString::fromStdString(_projectSavePath.filename().string()));

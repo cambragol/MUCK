@@ -1811,7 +1811,8 @@ void MainWindow::setupDockWidgets() {
     _tilePaletteDock = createDock("Tile Palette", "TilePaletteDock", _tilePalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
 
     _objectPalettePanel = new ObjectPalettePanel(*_resourcesShared);
-    _objectPalettePanel->setFissionProjectModName(
+    _objectPalettePanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject && _activeProject->isFissionMod()
             ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
     _objectPaletteDock = createDock("Object Palette", "ObjectPaletteDock", _objectPalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
@@ -1938,6 +1939,24 @@ void MainWindow::connectFileBrowserSignals() {
 
     connect(_fileBrowserPanel, &FileBrowserPanel::statusMessageRequested,
         this, [this](const QString& location) { showStatusMessage(location); });
+    connect(_fileBrowserPanel, &FileBrowserPanel::projectResourceImported, this,
+        [this](const QString& relativePath) {
+            if (_resourcesShared) {
+                _resourcesShared->repository().forget(relativePath.toStdString());
+                if (relativePath.endsWith(QStringLiteral(".lst"), Qt::CaseInsensitive)
+                    || relativePath.endsWith(QStringLiteral(".pro"), Qt::CaseInsensitive)) {
+                    (void)_resourcesShared->rebuildFissionProtoRegistry();
+                } else if (relativePath.endsWith(QStringLiteral(".msg"), Qt::CaseInsensitive)) {
+                    (void)_resourcesShared->rebuildFissionMessageRegistry();
+                } else if (relativePath.endsWith(QStringLiteral(".frm"), Qt::CaseInsensitive)
+                    || relativePath.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) {
+                    (void)_resourcesShared->rebuildFissionArtRegistry();
+                }
+            }
+            if (_objectPalettePanel) {
+                _objectPalettePanel->loadObjects();
+            }
+        });
 
     connect(_fileBrowserPanel, &FileBrowserPanel::fileDoubleClicked, this, [this](const QString& filePath) {
         if (filePath.endsWith(".map", Qt::CaseInsensitive)) {
@@ -1999,7 +2018,8 @@ void MainWindow::rebuildResourcePanels() {
     replaceDockPanelWidget(_tilePaletteDock, _tilePalettePanel, QSizePolicy::Expanding);
 
     _objectPalettePanel = new ObjectPalettePanel(*_resourcesShared);
-    _objectPalettePanel->setFissionProjectModName(
+    _objectPalettePanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject && _activeProject->isFissionMod()
             ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
     replaceDockPanelWidget(_objectPaletteDock, _objectPalettePanel, QSizePolicy::Expanding);
@@ -3381,13 +3401,20 @@ QIcon MainWindow::themedIcon(const QString& iconPath) const {
 }
 
 void MainWindow::refreshFileBrowser() {
-    if (_fileBrowserPanel) {
-        std::filesystem::path projectRoot;
-        std::vector<std::string> dependencies;
-        if (_activeProject) {
-            projectRoot = _activeProject->workspace().rootPath();
-            dependencies = _activeProject->descriptor().dependencies;
+    std::filesystem::path projectRoot;
+    std::vector<std::string> dependencies;
+    QString fissionModName;
+    if (_activeProject) {
+        projectRoot = _activeProject->workspace().rootPath();
+        dependencies = _activeProject->descriptor().dependencies;
+        if (_activeProject->isFissionMod()) {
+            fissionModName = QString::fromStdString(_activeProject->descriptor().internalName);
         }
+    }
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setProjectContext(projectRoot, fissionModName);
+    }
+    if (_fileBrowserPanel) {
         _fileBrowserPanel->setProjectContext(projectRoot, dependencies);
         spdlog::debug("Refreshing file browser after data loading");
         _fileBrowserPanel->refreshFileList();
@@ -3846,6 +3873,7 @@ void MainWindow::showProjectPropertiesDialog() {
         updateProjectActions();
         updateWindowTitle();
         recordLastProject(*_activeProject);
+        refreshFileBrowser();
         showStatusMessage(tr("Saved properties for project '%1'.")
             .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
     } catch (const std::exception& exception) {
@@ -4378,17 +4406,9 @@ void MainWindow::connectOtherGames() {
     if (!_objectPalettePanel) {
         return;
     }
-    _objectPalettePanel->setOtherGameProviders(
-        [this](QString* note) {
-            QList<ObjectPalettePanel::OtherGame> games;
-            for (const auto& [id, label] : listOtherGames(note)) {
-                games.push_back({ id, label });
-            }
-            return games;
-        },
+    _objectPalettePanel->setOtherGameLayersProvider(
         [this](const QString& id, QString* error) -> std::optional<ObjectPalettePanel::OtherGameData> {
-            showStatusMessage("Reading the other game. The first time, finding the pieces Fallout 2 doesn't "
-                              "have takes a few seconds, up to a minute for a big game.");
+            showStatusMessage("Reading the other game's resource paths...");
             ModToolsRunner runner(ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->getPythonExecutable());
             const ModToolResult result = runner.runAndWait({ "source", id, "--new" });
             clearStatusMessage();
@@ -4400,41 +4420,9 @@ void MainWindow::connectOtherGames() {
             for (const auto& value : result.json.value("paths").toArray()) {
                 data.layers.emplace_back(value.toString().toStdU16String());
             }
-            const QJsonObject pieces = result.json.value("new").toObject();
-            for (auto it = pieces.constBegin(); it != pieces.constEnd(); ++it) {
-                auto& lines = data.newPieces[it.key()];
-                for (const auto& line : it.value().toArray()) {
-                    lines.insert(line.toInt());
-                }
-            }
             return data;
         });
-    _objectPalettePanel->setOwnPiecesProvider([this](QString* error) -> std::optional<std::map<QString, std::set<int>>> {
-        if (!modToolsConfigured()) {
-            *error = "Which pieces are your mod's own comes from its tools: set the mod folder in File > Preferences "
-                     "> Mod Tools.";
-            return std::nullopt;
-        }
-        if (_settings->isBrowsingAnotherGame()) {
-            *error = "M.U.C.K. is open on another game, whose lists don't hold your mod's pieces.";
-            return std::nullopt;
-        }
-        ModToolsRunner runner(ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->getPythonExecutable());
-        const ModToolResult result = runner.runAndWait({ "own-pieces" });
-        if (!result.ok) {
-            *error = "Your mod's tools didn't list its own pieces: " + result.error;
-            return std::nullopt;
-        }
-        std::map<QString, std::set<int>> pieces;
-        const QJsonObject folders = result.json.value("pieces").toObject();
-        for (auto it = folders.constBegin(); it != folders.constEnd(); ++it) {
-            auto& lines = pieces[it.key()];
-            for (const auto& line : it.value().toArray()) {
-                lines.insert(line.toInt());
-            }
-        }
-        return pieces;
-    });
+
 }
 
 std::optional<uint32_t> MainWindow::bringInFromOtherGame(const QString& source, uint32_t sourcePid) {
