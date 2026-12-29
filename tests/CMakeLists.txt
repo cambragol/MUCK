@@ -8,6 +8,8 @@ add_executable(general_tests
     general/test_fission_map_project_store.cpp
     general/test_fission_proto_project.cpp
     general/test_fission_proto_project_store.cpp
+    general/test_fission_script_project.cpp
+    general/test_fission_script_project_store.cpp
     general/test_fallout_engine_enums.cpp
     general/test_fission_ids.cpp
     general/test_fission_art_registry.cpp

@@ -1,0 +1,74 @@
+#pragma once
+
+#include "project/ProjectDescriptor.h"
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace geck::project {
+
+/// One project-owned FISSION script registration. The script source is stored
+/// at scripts/<name>.ssl; FISSION loads the compiled scripts/<name>.int file.
+struct FissionScriptDefinition {
+    std::string name;
+    std::string description;
+    int localVarsCount = 0;
+};
+
+/// Ordered scripts authored by one FISSION mod. Order is preserved in the
+/// generated scripts_<mod>.lst file and therefore determines the winner if
+/// two entries inside that file hash to the same runtime slot.
+struct FissionScriptProject {
+    std::vector<FissionScriptDefinition> scripts;
+};
+
+struct FissionScriptProjectIssue {
+    enum class Severity {
+        Error,
+        Warning,
+    };
+
+    Severity severity = Severity::Error;
+    std::string field;
+    std::string message;
+};
+
+struct FissionScriptProjectFile {
+    std::string relativePath;
+    std::string contents;
+};
+
+struct FissionScriptProjectFiles {
+    std::vector<FissionScriptProjectFile> files;
+};
+
+/// Validate script definitions and, when the target's vanilla scripts.lst
+/// line count is known, detect the same hashed-slot collisions as FISSION.
+/// Pass nullopt when validating project data without mounted target resources.
+[[nodiscard]] std::vector<FissionScriptProjectIssue> validateFissionScriptProject(
+    const ProjectDescriptor& descriptor,
+    const FissionScriptProject& scriptProject,
+    std::optional<int> vanillaScriptCount = std::nullopt);
+
+/// Resolve a mod script's runtime program index using FISSION's own algorithm.
+/// Returns nullopt for an invalid name or an unavailable vanilla slot count.
+[[nodiscard]] std::optional<int> fissionScriptIndex(
+    std::string_view scriptName,
+    int vanillaScriptCount) noexcept;
+
+/// Generate the mod's scripts/scripts_<internalName>.lst registration file.
+/// Source and compiled program files are intentionally not generated here.
+[[nodiscard]] std::optional<FissionScriptProjectFiles> serializeFissionScriptProject(
+    const ProjectDescriptor& descriptor,
+    const FissionScriptProject& scriptProject,
+    std::string* error = nullptr);
+
+/// Canonical project-relative paths for a script source, compiled program,
+/// and the mod's generated registration list.
+[[nodiscard]] std::optional<std::string> fissionScriptSourceRelativePath(std::string_view scriptName);
+[[nodiscard]] std::optional<std::string> fissionScriptProgramRelativePath(std::string_view scriptName);
+[[nodiscard]] std::optional<std::string> fissionScriptListRelativePath(std::string_view modName);
+
+} // namespace geck::project

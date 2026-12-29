@@ -518,6 +518,19 @@ PRIVATE
 )
 
 ###################################
+# FISSION identifier algorithms (Qt-free)
+###################################
+# Keep the identifier rules independently linkable by the Qt-free project model
+# without pulling in the resource/VFS layer.
+add_library(gecko_fission_ids STATIC
+    fission/FissionIds.h
+    fission/FissionIds.cpp
+)
+target_include_directories(gecko_fission_ids PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+###################################
 # GECK Resource layer (Qt-free)
 ###################################
 # DAT/VFS, the resource repository, FRM resolution and texture loading. Depends
@@ -526,9 +539,6 @@ PRIVATE
 add_library(gecko_resource STATIC
     vfs/Dat2File.hpp
     vfs/Dat2FileSystem.hpp
-
-    fission/FissionIds.h
-    fission/FissionIds.cpp
     fission/FissionRegistryUtils.h
     fission/FissionRegistryUtils.cpp
     fission/FissionProtoRegistry.h
@@ -608,6 +618,10 @@ add_library(gecko_project STATIC
     project/FissionProtoProject.cpp
     project/FissionProtoProjectStore.h
     project/FissionProtoProjectStore.cpp
+    project/FissionScriptProject.h
+    project/FissionScriptProject.cpp
+    project/FissionScriptProjectStore.h
+    project/FissionScriptProjectStore.cpp
     project/ProjectDescriptor.h
     project/ProjectDescriptor.cpp
     project/ProjectDescriptorStore.h
@@ -621,7 +635,7 @@ add_library(gecko::project ALIAS gecko_project)
 target_include_directories(gecko_project PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
-target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json gecko_fission_ids)
 
 add_library(gecko::resource ALIAS gecko_resource)
 
@@ -632,6 +646,7 @@ target_include_directories(gecko_resource PUBLIC
 target_link_libraries(gecko_resource PUBLIC
     SFML::System SFML::Graphics SFML::Window
     gecko::spdlog
+    gecko_fission_ids
     vfspp
     vault
 )
