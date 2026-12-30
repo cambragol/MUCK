@@ -147,7 +147,9 @@ TEST_CASE("Object palette includes objects authored by the active FISSION projec
     CHECK(static_cast<uint32_t>(object->pro->header.PID) == pid);
     CHECK(object->resources == &resources);
     CHECK(object->projectOwned);
-    CHECK(object->sourcePath.contains(QString::fromStdString(root.string())));
+    const std::filesystem::path reportedSourcePath(object->sourcePath.toStdString());
+    std::error_code sourcePathError;
+    CHECK(std::filesystem::equivalent(reportedSourcePath, protoPath, sourcePathError));
 
     const auto revealed = palette.revealProto(pid);
     REQUIRE(revealed.has_value());
