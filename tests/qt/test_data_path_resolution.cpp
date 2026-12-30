@@ -4,7 +4,10 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
+#include <string>
 
 #include "resource/DataFileSystem.h"
 
@@ -21,6 +24,14 @@ void touchFile(const QTemporaryDir& root, const QString& relativePath) {
     QDir().mkpath(QFileInfo(fullPath).path());
     QFile file(fullPath);
     file.open(QIODevice::WriteOnly);
+}
+
+void writeFile(const QTemporaryDir& root, const QString& relativePath, const QByteArray& bytes) {
+    const QString fullPath = root.filePath(relativePath);
+    QDir().mkpath(QFileInfo(fullPath).path());
+    QFile file(fullPath);
+    REQUIRE(file.open(QIODevice::WriteOnly));
+    REQUIRE(file.write(bytes) == bytes.size());
 }
 
 /// Build a standard Fallout 2 data directory layout at the given root-relative path.
@@ -56,6 +67,95 @@ TEST_CASE("DataFileSystem mounts a standard directory and can list files", "[pat
     dfs.addDataPath(rootPath(root));
 
     REQUIRE(dfs.exists("data/maps/arvillag.map"));
+}
+
+TEST_CASE("DataFileSystem opens and lists mounted files without assuming directory casing", "[paths][dfs]") {
+    QTemporaryDir root;
+    REQUIRE(root.isValid());
+
+    writeFile(root, "proto/ITEMS/items.lst", "00000001.pro\n");
+    writeFile(root, "proto/ITEMS/00000001.pro", "prototype bytes");
+    writeFile(root, "art/ITEMS/RARE.frm", "frm bytes");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(root));
+
+    CHECK(dfs.exists("proto/items/items.lst"));
+    const auto listBytes = dfs.readRawBytes("proto/items/items.lst");
+    REQUIRE(listBytes.has_value());
+    CHECK(std::string(listBytes->begin(), listBytes->end()) == "00000001.pro\n");
+
+    const auto proBytes = dfs.readRawBytes("proto/items/00000001.pro");
+    REQUIRE(proBytes.has_value());
+    CHECK(std::string(proBytes->begin(), proBytes->end()) == "prototype bytes");
+
+    const auto source = dfs.sourceInfo("proto/items/00000001.pro");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath == rootPath(root));
+
+    const auto artFiles = dfs.list("art/items/*.frm");
+    REQUIRE(artFiles.size() == 1);
+    CHECK(artFiles.front().filename() == "RARE.frm");
+}
+
+TEST_CASE("DataFileSystem preserves mount priority across differently cased paths", "[paths][dfs]") {
+    QTemporaryDir lowerPriority;
+    QTemporaryDir higherPriority;
+    REQUIRE(lowerPriority.isValid());
+    REQUIRE(higherPriority.isValid());
+
+    writeFile(lowerPriority, "proto/items/items.lst", "lower\n");
+    writeFile(higherPriority, "PROTO/ITEMS/items.lst", "higher\n");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(lowerPriority));
+    dfs.addDataPath(rootPath(higherPriority));
+
+    const auto bytes = dfs.readRawBytes("proto/items/items.lst");
+    REQUIRE(bytes.has_value());
+    CHECK(std::string(bytes->begin(), bytes->end()) == "higher\n");
+
+    const auto source = dfs.sourceInfo("proto/items/items.lst");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath == rootPath(higherPriority));
+}
+
+TEST_CASE("DataFileSystem enumeration deduplicates case variants using mount priority", "[paths][dfs]") {
+    QTemporaryDir lowerPriority;
+    QTemporaryDir higherPriority;
+    REQUIRE(lowerPriority.isValid());
+    REQUIRE(higherPriority.isValid());
+
+    writeFile(lowerPriority, "maps/shared.map", "base-map");
+    writeFile(higherPriority, "MAPS/shared.map", "project-map");
+    writeFile(higherPriority, "MAPS/project_only.map", "project-only");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(lowerPriority));
+    dfs.addDataPath(rootPath(higherPriority));
+
+    const auto listedMaps = dfs.list("maps/*.map");
+    std::size_t sharedCount = 0;
+    bool foundProjectSpelling = false;
+    for (const auto& path : listedMaps) {
+        std::string normalized = path.generic_string();
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        if (normalized == "/maps/shared.map") {
+            ++sharedCount;
+            foundProjectSpelling = path.generic_string() == "/MAPS/shared.map";
+        }
+    }
+    CHECK(sharedCount == 1);
+    CHECK(foundProjectSpelling);
+
+    const auto bytes = dfs.readRawBytes("maps/shared.map");
+    REQUIRE(bytes.has_value());
+    CHECK(std::string(bytes->begin(), bytes->end()) == "project-map");
+    const auto source = dfs.sourceInfo("maps/shared.map");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath == rootPath(higherPriority));
 }
 
 TEST_CASE("DataFileSystem mounts a .dat file path", "[paths][dfs]") {
@@ -136,6 +236,40 @@ TEST_CASE("DataFileSystem handles multiple addDataPath calls", "[paths][dfs]") {
 
     REQUIRE(dfs.exists("data/maps/map1.map"));
     REQUIRE(dfs.exists("data/maps/map2.map"));
+}
+
+TEST_CASE("A project workspace mount preserves maps paths and overrides base-game maps", "[paths][dfs][project]") {
+    QTemporaryDir base;
+    QTemporaryDir project;
+    REQUIRE(base.isValid());
+    REQUIRE(project.isValid());
+
+    // A project has the same top-level resource layout as the game, but no engine DATs.
+    createFallout2DataLayout(base, "", true);
+    createFallout2DataLayout(project, "", true);
+    touchFile(base, "maps/shared.map");
+    touchFile(project, "maps/shared.map");
+    touchFile(project, "maps/project_only.map");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(base));
+    dfs.addDataPath(rootPath(project));
+
+    REQUIRE(dfs.exists("maps/shared.map"));
+    const auto source = dfs.sourceInfo("maps/shared.map");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath.lexically_normal() == rootPath(project).lexically_normal());
+
+    const auto maps = dfs.list("*.map");
+    bool hasProjectRelativePath = false;
+    bool hasStrippedPath = false;
+    for (const auto& map : maps) {
+        const auto relative = map.has_root_directory() ? map.relative_path() : map;
+        hasProjectRelativePath = hasProjectRelativePath || relative == "maps/shared.map";
+        hasStrippedPath = hasStrippedPath || relative == "shared.map";
+    }
+    CHECK(hasProjectRelativePath);
+    CHECK_FALSE(hasStrippedPath);
 }
 
 TEST_CASE("DataFileSystem clear removes all mounted paths", "[paths][dfs]") {

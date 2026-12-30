@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <QStandardItem>
 #include <filesystem>
+#include <string>
 #include <vector>
 #include <QMenu>
 #include <QAction>
@@ -34,6 +35,8 @@ namespace geck {
 
 namespace resource {
     class GameResources;
+    class DataFileSystem;
+    class ExternalResourceSourceManager;
 }
 
 class Settings;
@@ -42,11 +45,16 @@ class Settings;
 /// field on its background thread (source labels and PRO names hit the VFS and the proto
 /// repository), so populating the tree on the UI thread is only item construction + appendRow.
 struct FileBrowserEntry {
-    QString path;           //!< raw VFS path, as listed
+    QString path;           //!< unique virtual/display path; external paths include their source namespace
     QString normalizedPath; //!< display path, relative to its providing mount
     QString extension;      //!< lowercase ".ext", empty when the file has none
     QString source;         //!< display label of the mount that provides the file
-    bool fromArchive = false; //!< provided by a .dat (the game's or another mod's), not a loose folder
+    QString sourcePath;     //!< physical directory or archive providing the winning copy
+    bool fromArchive = false; //!< provided by a .dat archive
+    bool fromProject = false; //!< winning source is inside the active project
+    bool external = false; //!< file belongs to an independent reference source
+    QString resourcePath; //!< path inside the owning resource source, without its VFB namespace
+    QString externalSourceId; //!< stable identity of the owning external reference source
 };
 
 /**
@@ -60,6 +68,8 @@ public:
 
     /// Directories the display paths are normalized against; set before the thread starts.
     void setNativeDirectories(std::vector<std::filesystem::path> dirs) { _nativeDirectories = std::move(dirs); }
+    void setProjectRoot(std::filesystem::path root) { _projectRoot = std::move(root); }
+    void setProjectDependencies(std::vector<std::string> dependencies) { _projectDependencies = std::move(dependencies); }
 
     std::atomic<bool> _shouldStop{ false };
 
@@ -82,6 +92,8 @@ private:
 
     std::shared_ptr<resource::GameResources> _resources;
     std::vector<std::filesystem::path> _nativeDirectories;
+    std::filesystem::path _projectRoot;
+    std::vector<std::string> _projectDependencies;
 };
 
 /**
@@ -153,18 +165,30 @@ public:
     // Search and filtering
     void setSearchFilter(const QString& filter);
     void setFileTypeFilter(const QString& fileType);
+    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies, bool fissionModProject = false);
+    /// Use the same project-scoped external sources as the Object Palette.
+    void setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager);
 
 signals:
     void fileSelected(const QString& filePath);
+    void statusMessageRequested(const QString& absolutePath);
     void fileDoubleClicked(const QString& filePath);
     void fileExportRequested(const QString& filePath);
     /// Carries a Luau script's *source* (read from the VFS), to be loaded into the Script Console.
     void executeScriptRequested(const QString& source);
+    /// A resource was copied into the active project; consumers can invalidate parsed data and refresh.
+    void projectResourceImported(const QString& projectRelativePath);
+    /// Request that MainWindow mount a folder or DAT as a project reference source.
+    void externalResourceMountRequested(const QString& sourcePath);
+    /// Request that MainWindow unmount a project reference source by stable identity.
+    void externalResourceUnmountRequested(const QString& sourceId);
 
 public slots:
     void onSearchTextChanged(const QString& text);
     void onFileTypeChanged(const QString& fileType);
     void onRefreshClicked();
+    void onMountExternalFolderClicked();
+    void onMountExternalArchiveClicked();
     void onTreeItemClicked(const QModelIndex& index);
     void onTreeItemDoubleClicked(const QModelIndex& index);
 
@@ -185,6 +209,7 @@ private:
     void setupFilterControls();
     void setupStatusBar();
 
+    std::vector<FileBrowserEntry> filterEntriesForDisplay(const std::vector<FileBrowserEntry>& entries) const;
     void buildFileTree(const std::vector<FileBrowserEntry>& entries);
     void buildFileTreeProgressive(const std::vector<FileBrowserEntry>& entries);
     void startProgressiveTreeBuild(std::vector<FileBrowserEntry> filteredEntries);
@@ -198,7 +223,14 @@ private:
     QString getFileIcon(const QString& extension) const;
     void updateFileCount();
     void updateFileTypeComboBox();
-    void exportFile(const QString& filePath);
+    void exportFile(const QString& filePath, const QString& externalSourceId = QString(),
+        const QString& externalResourcePath = QString());
+    bool importExternalFile(const QString& filePath, const QString& relativePath, bool external,
+        const QString& externalSourceId, bool refreshBrowser = true);
+    void importSelectedResource();
+    void updateImportButton();
+    bool isEditableResource(const QString& filePath) const;
+    bool entryMatchesScope(const FileBrowserEntry& entry) const;
     void executeScript(const QString& filePath);
     void openProEditor(const QString& filePath);
     void resizeNameColumnToContent();
@@ -226,8 +258,15 @@ private:
     QLineEdit* _searchLineEdit = nullptr;
     QComboBox* _fileTypeComboBox = nullptr;
     QPushButton* _refreshButton = nullptr;
-    QCheckBox* _looseOnlyCheckBox = nullptr; //!< hide what the .dat archives provide (the vanilla maps)
-    bool _looseOnly = false;
+    QCheckBox* _projectOnlyCheckBox = nullptr;
+    QComboBox* _sourceScopeComboBox = nullptr;
+    QPushButton* _mountExternalButton = nullptr;
+    QPushButton* _importButton = nullptr;
+    bool _projectOnly = false;
+    resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
+    std::filesystem::path _projectRoot;
+    std::vector<std::string> _projectDependencies;
+    bool _isFissionModProject = false;
 
     // Tree view
     QTreeView* _treeView = nullptr;

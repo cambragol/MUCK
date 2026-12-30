@@ -36,7 +36,10 @@ public:
         TILE,
         MISC,
         INTERFACE,
-        INVENTORY
+        INVENTORY,
+        HEAD,
+        BACKGROUND,
+        SKILLDEX
     };
 
     // TODO: enum for the 6 directions in order: north_east, east, south_east, south_west, west, north_west

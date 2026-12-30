@@ -105,6 +105,18 @@ set(GECK_APP_SOURCES
     ui/dialogs/ItemSelectorDialog.cpp
     ui/dialogs/SettingsDialog.h
     ui/dialogs/SettingsDialog.cpp
+    ui/dialogs/NewProjectDialog.h
+    ui/dialogs/NewProjectDialog.cpp
+    ui/dialogs/NewFissionMapDialog.h
+    ui/dialogs/NewFissionMapDialog.cpp
+    ui/dialogs/FissionMapProjectDialog.h
+    ui/dialogs/FissionMapProjectDialog.cpp
+    ui/dialogs/FissionPrototypeProjectDialog.h
+    ui/dialogs/FissionPrototypeProjectDialog.cpp
+    ui/dialogs/ProjectPropertiesDialog.h
+    ui/dialogs/ProjectPropertiesDialog.cpp
+    ui/widgets/ProjectDependenciesEditor.h
+    ui/widgets/ProjectDependenciesEditor.cpp
     ui/dialogs/ProEditorDialog.h
     ui/dialogs/ProEditorDialog.cpp
     ui/dialogs/InventoryViewerDialog.h
@@ -506,6 +518,19 @@ PRIVATE
 )
 
 ###################################
+# FISSION identifier algorithms (Qt-free)
+###################################
+# Keep the identifier rules independently linkable by the Qt-free project model
+# without pulling in the resource/VFS layer.
+add_library(gecko_fission_ids STATIC
+    fission/FissionIds.h
+    fission/FissionIds.cpp
+)
+target_include_directories(gecko_fission_ids PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+###################################
 # GECK Resource layer (Qt-free)
 ###################################
 # DAT/VFS, the resource repository, FRM resolution and texture loading. Depends
@@ -514,6 +539,39 @@ PRIVATE
 add_library(gecko_resource STATIC
     vfs/Dat2File.hpp
     vfs/Dat2FileSystem.hpp
+    fission/FissionRegistryUtils.h
+    fission/FissionRegistryUtils.cpp
+    fission/FissionProtoRegistry.h
+    fission/FissionProtoRegistry.cpp
+    fission/FissionProtoLoader.h
+    fission/FissionProtoLoader.cpp
+    fission/FissionArtRegistry.h
+    fission/FissionArtRegistry.cpp
+    fission/FissionMessageRegistry.h
+    fission/FissionMessageRegistry.cpp
+    fission/FissionGvarRegistry.h
+    fission/FissionGvarRegistry.cpp
+    fission/FissionAiRegistry.h
+    fission/FissionAiRegistry.cpp
+    fission/FissionElevatorRegistry.h
+    fission/FissionElevatorRegistry.cpp
+    fission/FissionMapRegistry.h
+    fission/FissionMapRegistry.cpp
+    fission/FissionCityRegistry.h
+    fission/FissionCityRegistry.cpp
+    fission/FissionWorldmapRegistry.h
+    fission/FissionWorldmapRegistry.cpp
+    fission/FissionScriptRegistry.h
+    fission/FissionScriptRegistry.cpp
+
+    fission/FissionPipboyRegistry.h
+    fission/FissionPipboyRegistry.cpp
+    fission/FissionPartyRegistry.h
+    fission/FissionPartyRegistry.cpp
+    fission/FissionKarmaRegistry.h
+    fission/FissionKarmaRegistry.cpp
+    fission/FissionEndingRegistry.h
+    fission/FissionEndingRegistry.cpp
 
     resource/PathUtils.h
     resource/CritterFrmResolver.h
@@ -521,6 +579,8 @@ add_library(gecko_resource STATIC
 
     resource/DataFileSystem.h
     resource/DataFileSystem.cpp
+    resource/ExternalResourceSourceManager.h
+    resource/ExternalResourceSourceManager.cpp
     resource/ResourceRepository.h
     resource/ResourceRepository.cpp
     resource/FrmResolver.h
@@ -547,6 +607,42 @@ add_library(gecko_resource STATIC
     resource/ScriptSourceLocator.h
     resource/ScriptSourceLocator.cpp
 )
+# Qt-free project/workspace domain model. Kept independent of game resources and the UI so
+# project descriptors and workspace path rules can be tested and reused by every frontend.
+add_library(gecko_project STATIC
+    project/Project.h
+    project/Project.cpp
+    project/ExternalResourceSourceStore.h
+    project/ExternalResourceSourceStore.cpp
+    project/FissionMapProject.h
+    project/FissionMapProject.cpp
+    project/FissionMapProjectStore.h
+    project/FissionMapProjectStore.cpp
+    project/FissionProtoProject.h
+    project/FissionProtoProject.cpp
+    project/FissionProtoProjectStore.h
+    project/FissionProtoProjectStore.cpp
+    project/FissionProjectResourcePolicy.h
+    project/FissionProjectResourcePolicy.cpp
+    project/FissionScriptProject.h
+    project/FissionScriptProject.cpp
+    project/FissionScriptProjectStore.h
+    project/FissionScriptProjectStore.cpp
+    project/ProjectDescriptor.h
+    project/ProjectDescriptor.cpp
+    project/ProjectDescriptorStore.h
+    project/ProjectDescriptorStore.cpp
+    project/ProjectTarget.h
+    project/ProjectTarget.cpp
+    project/ProjectWorkspace.h
+    project/ProjectWorkspace.cpp
+)
+add_library(gecko::project ALIAS gecko_project)
+target_include_directories(gecko_project PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json gecko_fission_ids)
+
 add_library(gecko::resource ALIAS gecko_resource)
 
 target_include_directories(gecko_resource PUBLIC
@@ -556,6 +652,7 @@ target_include_directories(gecko_resource PUBLIC
 target_link_libraries(gecko_resource PUBLIC
     SFML::System SFML::Graphics SFML::Window
     gecko::spdlog
+    gecko_fission_ids
     vfspp
     vault
 )
@@ -721,6 +818,7 @@ target_link_libraries(gecko_app PUBLIC
     vault
     gecko_resource
     gecko_editing
+    gecko::project
 )
 
 # Headless gecko-cli (no Qt). The analyze/generate/render logic lives in the gecko_cli library so

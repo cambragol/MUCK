@@ -388,7 +388,7 @@ void Settings::fromJson(const QJsonObject& json) {
 QJsonArray Settings::pathVectorToJsonArray(const std::vector<std::filesystem::path>& paths) const {
     QJsonArray array;
     for (const auto& path : paths) {
-        array.append(QString::fromStdString(path.string()));
+        array.append(QString::fromStdU16String(path.u16string()));
     }
     return array;
 }
@@ -397,7 +397,7 @@ std::vector<std::filesystem::path> Settings::jsonArrayToPathVector(const QJsonAr
     std::vector<std::filesystem::path> paths;
     for (const auto& value : array) {
         if (value.isString()) {
-            paths.emplace_back(value.toString().toStdString());
+            paths.emplace_back(value.toString().toStdU16String());
         }
     }
     return paths;

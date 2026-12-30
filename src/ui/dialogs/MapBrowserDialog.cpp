@@ -28,6 +28,7 @@
 #include <QVBoxLayout>
 
 #include "editor/HexagonGrid.h"
+#include "resource/DataFileSystem.h"
 #include "resource/GameResources.h"
 #include "resource/MapNameResolver.h"
 #include "ui/rendering/MapThumbnail.h"
@@ -218,9 +219,80 @@ MapBrowserDialog::~MapBrowserDialog() {
 void MapBrowserDialog::populate() {
     _grid->clear();
 
-    std::vector<QString> mapPaths;
+    struct MapPathCandidate {
+        QString path;
+        std::filesystem::path sourcePath;
+        resource::MountedSourceInfo::Kind sourceKind = resource::MountedSourceInfo::Kind::Directory;
+        int mountPriority = -1;
+        bool canonicalMapsDirectory = false;
+    };
+
+    const auto mounts = _resources.files().mounts();
+    const auto mountPriority = [this, &mounts](const std::filesystem::path& path) {
+        const auto source = _resources.files().sourceInfo(path);
+        if (!source) {
+            return -1;
+        }
+        for (int i = static_cast<int>(mounts.size()) - 1; i >= 0; --i) {
+            if (mounts[static_cast<std::size_t>(i)].sourcePath.lexically_normal()
+                == source->sourcePath.lexically_normal()) {
+                return i;
+            }
+        }
+        return -1;
+    };
+
+    // ListAllFiles includes every mount, not just the winning copy. Normalize the VFS root
+    // marker, then collapse repeated paths and case variants that are the same effective file.
+    std::vector<MapPathCandidate> uniquePaths;
     for (const auto& path : _resources.files().list("*.map")) {
-        mapPaths.push_back(QString::fromStdString(path.generic_string()));
+        const std::filesystem::path vfsPath = (path.has_root_directory() ? path.relative_path() : path).lexically_normal();
+        const QString displayPath = QString::fromStdString(vfsPath.generic_string());
+        const std::string key = displayPath.toCaseFolded().toStdString();
+        const auto first = vfsPath.begin();
+        const bool canonicalMapsDirectory = first != vfsPath.end()
+            && QString::fromStdString(first->string()).compare(QStringLiteral("MAPS"), Qt::CaseInsensitive) == 0;
+        const auto source = _resources.files().sourceInfo(vfsPath);
+        MapPathCandidate candidate;
+        candidate.path = displayPath;
+        candidate.mountPriority = mountPriority(vfsPath);
+        candidate.canonicalMapsDirectory = canonicalMapsDirectory;
+        if (source) {
+            candidate.sourcePath = source->sourcePath.lexically_normal();
+            candidate.sourceKind = source->kind;
+        }
+
+        auto found = std::find_if(uniquePaths.begin(), uniquePaths.end(), [&](const MapPathCandidate& existing) {
+            if (existing.path.toCaseFolded().toStdString() != key) {
+                return false;
+            }
+            if (existing.path == displayPath) {
+                return true; // repeated listing of the same VFS path across mounts
+            }
+            if (existing.sourcePath != candidate.sourcePath) {
+                return true; // paths from different mounts are competing overlay candidates
+            }
+            if (candidate.sourceKind != resource::MountedSourceInfo::Kind::Directory) {
+                return false;
+            }
+            std::error_code equivalentError;
+            const std::filesystem::path existingFile = existing.sourcePath
+                / std::filesystem::path(existing.path.toStdString()).relative_path();
+            const std::filesystem::path candidateFile = candidate.sourcePath / vfsPath;
+            return std::filesystem::equivalent(existingFile, candidateFile, equivalentError) && !equivalentError;
+        });
+        if (found == uniquePaths.end()) {
+            uniquePaths.push_back(std::move(candidate));
+        } else if (candidate.mountPriority > found->mountPriority
+            || (candidate.mountPriority == found->mountPriority
+                && candidate.canonicalMapsDirectory && !found->canonicalMapsDirectory)) {
+            *found = std::move(candidate);
+        }
+    }
+    std::vector<QString> mapPaths;
+    mapPaths.reserve(uniquePaths.size());
+    for (const auto& candidate : uniquePaths) {
+        mapPaths.push_back(candidate.path);
     }
     std::ranges::sort(mapPaths,
         [](const QString& a, const QString& b) { return a.compare(b, Qt::CaseInsensitive) < 0; });
@@ -237,9 +309,13 @@ void MapBrowserDialog::populate() {
             resolver.lookupNameOf(QFileInfo(path).fileName().toStdString()));
         if (!lookupName.isEmpty()) {
             item->setData(LOOKUP_NAME_ROLE, lookupName);
-            item->setToolTip(lookupName + "\n" + path); // lookup name + path on hover
+            item->setToolTip(lookupName + "\n" + path);
         } else {
             item->setToolTip(path);
+        }
+        if (const auto source = _resources.files().sourceInfo(path.toStdString())) {
+            item->setToolTip(item->toolTip() + "\nSource: "
+                + QString::fromStdString(source->sourcePath.string()));
         }
         item->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
     }

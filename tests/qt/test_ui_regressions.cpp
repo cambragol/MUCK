@@ -34,6 +34,9 @@
 #include "ui/dialogs/CritterPropertiesDialog.h"
 #include "ui/dialogs/ExitGridPropertiesDialog.h"
 #include "ui/dialogs/InventoryViewerDialog.h"
+#include "ui/dialogs/NewProjectDialog.h"
+#include "ui/dialogs/ProjectPropertiesDialog.h"
+#include "ui/widgets/ProjectDependenciesEditor.h"
 #include "ui/dialogs/ItemSelectorDialog.h"
 #include "ui/dialogs/ScriptSelectorDialog.h"
 #include "ui/widgets/DataPathsWidget.h"
@@ -59,6 +62,7 @@
 #include "format/map/MapScript.h"
 #include <QAbstractButton>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
@@ -814,6 +818,94 @@ TEST_CASE("File menu offers Close Map, and closing with no map open is a safe no
     CHECK(window.findChildren<geck::EditorWidget*>().isEmpty());
 }
 
+TEST_CASE("File menu offers the original Open Project command and Open Last Project", "[qt][mainwindow]") {
+    removeTestSettings();
+
+    auto resources = std::make_shared<geck::resource::GameResources>();
+    geck::MainWindow window(resources, std::make_shared<geck::Settings>());
+
+    QAction* openProject = findAction(window, "Open Project...");
+    QAction* openLastProject = findAction(window, "Open Last Project");
+    QAction* recentProjects = findAction(window, "Recent Projects");
+    QAction* closeProject = findAction(window, "Close Project");
+    QAction* projectProperties = findAction(window, "Properties...");
+    QAction* projectObjects = findAction(window, "Objects...");
+    REQUIRE(openProject != nullptr);
+    REQUIRE(openLastProject != nullptr);
+    REQUIRE(closeProject != nullptr);
+    REQUIRE(projectProperties != nullptr);
+    REQUIRE(projectObjects != nullptr);
+    CHECK(openProject->shortcut() == QKeySequence("Ctrl+Shift+O"));
+    CHECK(recentProjects == nullptr);
+    CHECK_FALSE(openLastProject->isEnabled());
+    CHECK_FALSE(closeProject->isEnabled());
+    CHECK_FALSE(projectProperties->isEnabled());
+    CHECK_FALSE(projectObjects->isEnabled());
+}
+
+TEST_CASE("Project Properties dialog loads the active project's dependency names", "[qt][project][dependencies]") {
+    geck::project::ProjectDescriptor descriptor;
+    descriptor.projectId = "123e4567-e89b-42d3-a456-426614174000";
+    descriptor.displayName = "My Project";
+    descriptor.internalName = "my_project";
+    descriptor.version = "1.0.0";
+    descriptor.target = geck::project::TargetProfileId::FissionFallout2;
+    descriptor.dependencies = { "basecontent", "utility_lib" };
+
+    geck::ProjectPropertiesDialog dialog(descriptor);
+    auto* dependencies = dialog.findChild<geck::ProjectDependenciesEditor*>();
+    REQUIRE(dependencies != nullptr);
+    CHECK(dependencies->dependencies() == std::vector<std::string>{ "basecontent", "utility_lib" });
+}
+
+TEST_CASE("New Project dialog shows dependencies only for FISSION targets", "[qt][project][dependencies]") {
+    geck::NewProjectDialog dialog;
+    auto* targetCombo = dialog.findChild<QComboBox*>();
+    auto* dependencies = dialog.findChild<QWidget*>("projectDependenciesSection");
+    REQUIRE(targetCombo != nullptr);
+    REQUIRE(dependencies != nullptr);
+
+    CHECK_FALSE(dependencies->isHidden());
+    targetCombo->setCurrentIndex(targetCombo->findData(
+        static_cast<int>(geck::project::TargetProfileId::Fallout2)));
+    CHECK(dependencies->isHidden());
+    targetCombo->setCurrentIndex(targetCombo->findData(
+        static_cast<int>(geck::project::TargetProfileId::FissionFallout2)));
+    CHECK_FALSE(dependencies->isHidden());
+}
+
+TEST_CASE("ProjectDependenciesEditor adds, rejects and removes FISSION mod names", "[qt][project][dependencies]") {
+    geck::ProjectDependenciesEditor editor;
+    editor.setProjectInternalName("my_mod");
+
+    auto* nameEdit = editor.findChild<QLineEdit*>("projectDependencyName");
+    auto* addButton = editor.findChild<QPushButton*>("addProjectDependency");
+    auto* removeButton = editor.findChild<QPushButton*>("removeProjectDependency");
+    auto* list = editor.findChild<QListWidget*>("projectDependenciesList");
+    REQUIRE(nameEdit != nullptr);
+    REQUIRE(addButton != nullptr);
+    REQUIRE(removeButton != nullptr);
+    REQUIRE(list != nullptr);
+
+    nameEdit->setText("basecontent");
+    addButton->click();
+    REQUIRE(list->count() == 1);
+    CHECK(editor.dependencies() == std::vector<std::string>{ "basecontent" });
+
+    nameEdit->setText("bad-name");
+    addButton->click();
+    CHECK(list->count() == 1);
+
+    nameEdit->setText("MY_MOD");
+    addButton->click();
+    CHECK(list->count() == 1);
+
+    list->setCurrentRow(0);
+    CHECK(removeButton->isEnabled());
+    removeButton->click();
+    CHECK(list->count() == 0);
+}
+
 TEST_CASE("DataPathsWidget shows highest priority on top and preserves stored order", "[qt][datapaths]") {
     auto settings = std::make_shared<geck::Settings>();
     geck::DataPathsWidget widget(settings);
@@ -1553,24 +1645,40 @@ TEST_CASE("Exit-grid stroke creates on the non-overlapping hexes (partial overla
     CHECK(ExitGridPlacementManager::freshHexesForLine({}, { 1 }).empty());
 }
 
-// The no-map welcome screen offers New Map / Browse Maps / Preferences buttons; each must emit the
-// matching request signal (MainWindow wires these to the File-menu handlers) so the screen is
-// actionable.
-TEST_CASE("Welcome screen buttons request New Map, Browse Maps and Preferences", "[qt][welcome]") {
+// The no-map welcome screen exposes project and map actions; each button must emit its matching
+// request signal so the screen remains actionable without opening a map first.
+TEST_CASE("Welcome screen buttons request project and map actions", "[qt][welcome]") {
     geck::WelcomeWidget welcome;
 
-    QSignalSpy newSpy(&welcome, &geck::WelcomeWidget::newMapRequested);
+    QSignalSpy newProjectSpy(&welcome, &geck::WelcomeWidget::newProjectRequested);
+    QSignalSpy openProjectSpy(&welcome, &geck::WelcomeWidget::openProjectRequested);
+    QSignalSpy lastProjectSpy(&welcome, &geck::WelcomeWidget::lastProjectRequested);
+    QSignalSpy newMapSpy(&welcome, &geck::WelcomeWidget::newMapRequested);
     QSignalSpy browseSpy(&welcome, &geck::WelcomeWidget::browseMapsRequested);
     QSignalSpy preferencesSpy(&welcome, &geck::WelcomeWidget::preferencesRequested);
-    REQUIRE(newSpy.isValid());
+    REQUIRE(newProjectSpy.isValid());
+    REQUIRE(openProjectSpy.isValid());
+    REQUIRE(lastProjectSpy.isValid());
+    REQUIRE(newMapSpy.isValid());
     REQUIRE(browseSpy.isValid());
     REQUIRE(preferencesSpy.isValid());
 
+    QPushButton* newProjectButton = nullptr;
+    QPushButton* openProjectButton = nullptr;
+    QPushButton* openLastProjectButton = nullptr;
     QPushButton* newMapButton = nullptr;
     QPushButton* browseButton = nullptr;
     QPushButton* preferencesButton = nullptr;
     for (QPushButton* button : welcome.findChildren<QPushButton*>()) {
-        if (button->text().contains("New")) {
+        if (button->text().contains("New Project")) {
+            newProjectButton = button;
+        } else if (button->text() == "Open Project...") {
+            openProjectButton = button;
+        } else if (button->text() == "Open Last Project") {
+            openLastProjectButton = button;
+        } else if (button->text() == "Recent Projects") {
+            FAIL("Welcome screen should not show a Recent Projects control");
+        } else if (button->text() == "New Map") {
             newMapButton = button;
         } else if (button->text().contains("Browse")) {
             browseButton = button;
@@ -1578,20 +1686,27 @@ TEST_CASE("Welcome screen buttons request New Map, Browse Maps and Preferences",
             preferencesButton = button;
         }
     }
+    REQUIRE(newProjectButton != nullptr);
+    REQUIRE(openProjectButton != nullptr);
+    REQUIRE(openLastProjectButton != nullptr);
     REQUIRE(newMapButton != nullptr);
     REQUIRE(browseButton != nullptr);
     REQUIRE(preferencesButton != nullptr);
 
+    newProjectButton->click();
+    openProjectButton->click();
+    CHECK_FALSE(openLastProjectButton->isEnabled());
+    welcome.setLastProject(QStringLiteral("Test Project"), true);
+    CHECK(openLastProjectButton->isEnabled());
+    openLastProjectButton->click();
     newMapButton->click();
-    CHECK(newSpy.count() == 1);
-    CHECK(browseSpy.count() == 0);
-
     browseButton->click();
-    CHECK(browseSpy.count() == 1);
-    CHECK(newSpy.count() == 1); // the New Map click above, unchanged
-
     preferencesButton->click();
-    CHECK(preferencesSpy.count() == 1);
-    CHECK(newSpy.count() == 1);
+
+    CHECK(newProjectSpy.count() == 1);
+    CHECK(openProjectSpy.count() == 1);
+    CHECK(lastProjectSpy.count() == 1);
+    CHECK(newMapSpy.count() == 1);
     CHECK(browseSpy.count() == 1);
+    CHECK(preferencesSpy.count() == 1);
 }

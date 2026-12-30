@@ -27,9 +27,12 @@ class QJsonObject;
 #include <string>
 #include <filesystem>
 #include <utility>
+#include <vector>
 #include <SFML/Window/Event.hpp>
 
 #include "EditorMode.h"
+#include "project/Project.h"
+#include "project/ExternalResourceSourceStore.h"
 #include "editor/helper/MapClipboard.h"
 
 QT_BEGIN_NAMESPACE
@@ -41,6 +44,7 @@ namespace geck {
 
 namespace resource {
     class GameResources;
+    class ExternalResourceSourceManager;
     struct MapCompletenessReport;
 }
 
@@ -59,6 +63,7 @@ class MapInfoPanel;
 class ScriptsPanel;
 class TilePalettePanel;
 class ObjectPalettePanel;
+struct ObjectInfo;
 class FileBrowserPanel;
 class ScriptConsoleWidget;
 class SpatialScriptDialog;
@@ -103,6 +108,8 @@ public:
     /// deploy would add) is mounted on top of the data for this session. Its PID in the mod, or
     /// nothing after saying why not.
     std::optional<uint32_t> bringInFromOtherGame(const QString& source, uint32_t sourcePid);
+    /// Adopt a non-project object from All Mounted Resources and its required art into the project.
+    std::optional<uint32_t> adoptPaletteObject(const ObjectInfo& objectInfo);
     /// Copy a stamp in another game's numbers into the user's stamps, converted by the mod tools
     /// (gecko_assets.py stamp-convert), and mount what that brought in; the converted copy's path,
     /// or nothing after saying why not.
@@ -146,6 +153,7 @@ public:
 
 signals:
     void newMapRequested();
+    void newProjectRequested();
     void openMapRequested();
     void saveMapRequested();
     void saveMapAsRequested();
@@ -180,6 +188,18 @@ private slots:
     void updateHexIndexDisplay(int hexIndex);
     void updateModeDisplay(const QString& modeText, const QString& iconPath);
     void showPreferences();
+    void showNewProjectDialog();
+    void createFissionProjectMap();
+    void showFissionMapProjectDialog();
+    void showFissionPrototypeProjectDialog();
+    void showOpenProjectDialog();
+    void openLastProject();
+    void showProjectPropertiesDialog();
+    void closeActiveProject();
+    void updateProjectActions();
+    void refreshLastProject();
+    void recordLastProject(const project::Project& project);
+    void openProjectAtPath(const QString& selectedPath);
     void showAbout();
 
     // Tools menu: new art through the mod's tools/gecko_assets.py (ui/assets/ModToolsRunner.h).
@@ -320,12 +340,17 @@ private:
     void replaceDockPanelWidget(QDockWidget* dock, QWidget* panel, QSizePolicy::Policy verticalPolicy);
     void rebuildResourcePanels();
     void rebuildGameResourcesFromSettings();
+    void mountExternalResourceSource(const QString& sourcePath);
+    void unmountExternalResourceSource(const QString& sourceId);
+    void restoreExternalResourceSourcesForActiveProject();
+    [[nodiscard]] std::vector<std::filesystem::path> activeProjectResourcePaths() const;
+    bool prepareForProjectSwitch();
+    void updateMapActions();
     // Once the mod tools have made their working copy of the game (under @p root), offer to read the game
     // from it: its data paths become gecko's (what `python foc.py edit` does), now or at the next start.
     void offerToReadWorkingCopy(const std::filesystem::path& root);
 
-    // The writable data path's maps/ folder (created if needed), used as the default save target; empty
-    // when no writable Data Path is configured.
+    // The active project's maps/ folder when a project is open; otherwise the writable data path's maps/.
     std::filesystem::path writableMapsDir() const;
     // Post-save housekeeping shared by Save / Save As: flush map-name edits, clear the modified flag, and
     // refresh the title (which also picks up a Save As rename).
@@ -351,6 +376,9 @@ private:
     QTimer* _gameLoopTimer;
     std::shared_ptr<resource::GameResources> _resourcesShared;
     std::shared_ptr<Settings> _settings;
+    std::shared_ptr<resource::ExternalResourceSourceManager> _externalResourceSources;
+    std::vector<project::ExternalResourceSourceDefinition> _externalResourceSourceDefinitions;
+    std::optional<project::Project> _activeProject;
     std::unique_ptr<GameLauncher> _gameLauncher;
     std::unique_ptr<ExternalEditorLauncher> _externalEditorLauncher;
     std::unique_ptr<ScriptSourceService> _scriptSourceService;
@@ -367,6 +395,17 @@ private:
     // Menu items
     QMenuBar* _menuBar;
     QMenu* _fileMenu;
+    QAction* _openLastProjectAction = nullptr;
+    QString _lastProjectRoot;
+    QString _lastProjectName;
+    QMenu* _projectMenu = nullptr;
+    QAction* _closeProjectAction = nullptr;
+    QAction* _projectPropertiesAction = nullptr;
+    QAction* _fissionMapProjectAction = nullptr;
+    QAction* _fissionProtoProjectAction = nullptr;
+    QAction* _saveMapAction = nullptr;
+    QAction* _saveMapAsAction = nullptr;
+    QAction* _closeMapAction = nullptr;
     QMenu* _editMenu;
     QMenu* _viewMenu;
     QMenu* _panelsMenu;

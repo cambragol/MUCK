@@ -88,6 +88,7 @@ void ProInfoPanelWidget::setupUI() {
     nameLayout->addWidget(_nameLabel);
 
     _editMessageButton = new QPushButton("...", this);
+    _editMessageButton->setObjectName(QStringLiteral("editPrototypeMessageButton"));
     _editMessageButton->setMaximumWidth(ui::constants::sizes::ICON_BUTTON);
     _editMessageButton->setMaximumHeight(ui::constants::sizes::ICON_BUTTON);
     _editMessageButton->setToolTip("Edit object name and description");
@@ -108,8 +109,14 @@ void ProInfoPanelWidget::setupUI() {
     _descriptionEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     _descriptionEdit->setStyleSheet(ui::theme::styles::textAreaReadOnly());
 
+    _identityFieldsWidget = new QWidget(this);
+    _identityFieldsWidget->setObjectName(QStringLiteral("prototypeIdentityFields"));
+    auto* identityLayout = new QVBoxLayout(_identityFieldsWidget);
+    identityLayout->setContentsMargins(0, 0, 0, 0);
+    identityLayout->setSpacing(ui::constants::SPACING_TIGHT);
+
     auto* pidLayout = new QHBoxLayout();
-    pidLayout->addWidget(new QLabel("PID (hex):", this));
+    pidLayout->addWidget(new QLabel("PID (hex):", _identityFieldsWidget));
 
     _pidEdit = new QSpinBox(this);
     _pidEdit->setRange(0, 0x5FFFFFF);
@@ -121,7 +128,7 @@ void ProInfoPanelWidget::setupUI() {
     pidLayout->addWidget(_pidEdit);
 
     auto* filenameLayout = new QHBoxLayout();
-    filenameLayout->addWidget(new QLabel("PID (filename):", this));
+    filenameLayout->addWidget(new QLabel("PID (filename):", _identityFieldsWidget));
 
     _filenameEdit = new QLineEdit(this);
     _filenameEdit->setReadOnly(true);
@@ -130,9 +137,11 @@ void ProInfoPanelWidget::setupUI() {
     _filenameEdit->setMinimumWidth(ui::constants::sizes::WIDTH_PID_FIELD_MIN);
     filenameLayout->addWidget(_filenameEdit);
 
+    identityLayout->addLayout(pidLayout);
+    identityLayout->addLayout(filenameLayout);
+
     _mainLayout->addWidget(_descriptionEdit);
-    _mainLayout->addLayout(pidLayout);
-    _mainLayout->addLayout(filenameLayout);
+    _mainLayout->addWidget(_identityFieldsWidget);
     _mainLayout->addStretch();
 }
 
@@ -201,12 +210,26 @@ void ProInfoPanelWidget::refreshFromPro(resource::GameResources& resources, cons
     setNameAndDescription(name, description);
 
     try {
-        const std::string proPath = ProHelper::basePath(resources, currentPid);
-        const std::string filename = std::filesystem::path(proPath).filename().string();
-        setFilenameText(QString::fromStdString(filename));
+        const std::string filename = resources.protoPath(currentPid).filename().string();
+        if (filename.empty()) {
+            setFilenameText("(Unknown)");
+        } else {
+            setFilenameText(QString::fromStdString(filename));
+        }
     } catch (const std::exception& e) {
-        setFilenameText("(Unknown)");
-        spdlog::warn("ProInfoPanelWidget::refreshFromPro() - Filename error: {}", e.what());
+        // A PRO can still be shown when its PID isn't in the mounted lists. In that case
+        // keep the filename from the file we actually opened.
+        try {
+            const std::string filename = pro->path().filename().string();
+            if (filename.empty()) {
+                setFilenameText("(Unknown)");
+            } else {
+                setFilenameText(QString::fromStdString(filename));
+            }
+        } catch (const std::exception&) {
+            setFilenameText("(Unknown)");
+        }
+        spdlog::warn("ProInfoPanelWidget::refreshFromPro() - PID filename error: {}", e.what());
     }
 
     _windowTitleText = QString("%1 (%2) - PRO editor").arg(name, objectTypeLabel(*pro));
@@ -238,6 +261,29 @@ void ProInfoPanelWidget::setPid(int pid) {
         QSignalBlocker blocker(_pidEdit);
         _pidEdit->setValue(pid);
     }
+}
+
+void ProInfoPanelWidget::setPidEditable(bool editable) {
+    if (_pidEdit) {
+        _pidEdit->setEnabled(editable);
+        _pidEdit->setToolTip(editable
+            ? tr("Object ID and type (combined 32-bit value)")
+            : tr("MUCK assigns this ID for the FISSION project."));
+    }
+}
+
+void ProInfoPanelWidget::setMessageEditingEnabled(bool enabled) {
+    if (_editMessageButton) {
+        _editMessageButton->setVisible(enabled);
+    }
+}
+
+void ProInfoPanelWidget::setProjectObjectMode(bool enabled) {
+    if (_identityFieldsWidget) {
+        _identityFieldsWidget->setVisible(!enabled);
+    }
+    setMessageEditingEnabled(!enabled);
+    setPidEditable(!enabled);
 }
 
 int ProInfoPanelWidget::pid() const {

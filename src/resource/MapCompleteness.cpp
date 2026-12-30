@@ -1,6 +1,7 @@
 #include "resource/MapCompleteness.h"
 
 #include "format/lst/Lst.h"
+#include "format/frm/Frm.h"
 #include "format/map/Map.h"
 #include "format/map/MapObject.h"
 #include "format/map/MapScript.h"
@@ -8,9 +9,11 @@
 #include "resource/FrmResolver.h"
 #include "resource/GameResources.h"
 #include "resource/ResourcePaths.h"
+#include "util/Constants.h"
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <set>
 
 namespace geck::resource {
@@ -28,7 +31,38 @@ namespace {
         }
     }
 
-    // Tiles: distinct floor/roof ids across every elevation -> tiles.lst filename -> exists?
+    std::optional<std::string> resolveTileArtPath(GameResources& resources, int id, std::string& reason) {
+        if (id >= Tile::EXTENDED_ART_BASE) {
+            if (id >= Tile::EXTENDED_ART_LIMIT) {
+                reason = "FISSION tile art index out of range";
+                return std::nullopt;
+            }
+
+            const uint32_t fid = 0x80000000u
+                | (static_cast<uint32_t>(Frm::FRM_TYPE::TILE) << FileFormat::TYPE_MASK_SHIFT)
+                | static_cast<uint32_t>(id - Tile::EXTENDED_ART_BASE);
+            try {
+                return resources.frmResolver().resolve(fid);
+            } catch (const std::exception& e) {
+                reason = e.what();
+                return std::nullopt;
+            }
+        }
+
+        const Lst* tilesLst = tryLoadLst(resources, ResourcePaths::Lst::TILES);
+        if (tilesLst == nullptr) {
+            reason = "tiles.lst not mounted";
+            return std::nullopt;
+        }
+        const auto& names = tilesLst->list();
+        if (id < 0 || static_cast<std::size_t>(id) >= names.size()) {
+            reason = "tile id out of tiles.lst range";
+            return std::nullopt;
+        }
+        return std::string(ResourcePaths::Directories::TILES) + names[static_cast<std::size_t>(id)];
+    }
+
+    // Tiles: legacy IDs resolve through tiles.lst; FISSION extended IDs resolve through FrmResolver.
     void scanTiles(GameResources& resources, const Map& map, MapCompletenessReport& report) {
         std::set<int> usedTileIds;
         for (const auto& [elevation, tiles] : map.getMapFile().tiles) {
@@ -47,18 +81,14 @@ namespace {
         report.tilesLstMounted = tilesLst != nullptr;
 
         for (int id : usedTileIds) {
-            if (tilesLst == nullptr) {
-                report.missingTiles.push_back({ id, {}, "tiles.lst not mounted" });
+            std::string reason;
+            auto art = resolveTileArtPath(resources, id, reason);
+            if (!art) {
+                report.missingTiles.push_back({ id, {}, std::move(reason) });
                 continue;
             }
-            const auto& names = tilesLst->list();
-            if (id < 0 || static_cast<std::size_t>(id) >= names.size()) {
-                report.missingTiles.push_back({ id, {}, "tile id out of tiles.lst range" });
-                continue;
-            }
-            std::string art = std::string(ResourcePaths::Directories::TILES) + names[static_cast<std::size_t>(id)];
-            if (!resources.files().exists(art)) {
-                report.missingTiles.push_back({ id, std::move(art), "art not in mounted data" });
+            if (!resources.files().exists(*art)) {
+                report.missingTiles.push_back({ id, std::move(*art), "art not in mounted data" });
             }
         }
     }
@@ -129,12 +159,9 @@ namespace {
 } // namespace
 
 bool tileDraws(GameResources& resources, int id) {
-    const Lst* tilesLst = tryLoadLst(resources, ResourcePaths::Lst::TILES);
-    if (tilesLst == nullptr || id < 0 || static_cast<std::size_t>(id) >= tilesLst->list().size()) {
-        return false;
-    }
-    return resources.files().exists(
-        std::string(ResourcePaths::Directories::TILES) + tilesLst->list()[static_cast<std::size_t>(id)]);
+    std::string reason;
+    const auto art = resolveTileArtPath(resources, id, reason);
+    return art.has_value() && resources.files().exists(*art);
 }
 
 bool objectArtDraws(GameResources& resources, std::uint32_t fid) {

@@ -180,12 +180,12 @@ std::unique_ptr<Map> MapReader::read() {
     auto map = std::make_unique<Map>(_path);
     auto map_file = std::make_unique<Map::MapFile>();
 
-    // 19 (Fallout 1) or 20 (Fallout 2). The layout is the same apart from
-    // ladders, which carry one word in version 19 (fallout2-ce proto.cc
-    // objectDataRead reads both).
+    // 19 (Fallout 1), 20 (Fallout 2), or 21 (FISSION extended floor/roof art).
+    // The layout is unchanged; version 19 ladders carry one word while 20/21
+    // ladders carry two (fallout2-ce proto.cc objectDataRead reads both).
     auto version = read_be_u32();
 
-    if (version != 19 && version != 20) {
+    if (version != 19 && version != 20 && version != Map::FISSION_EXTENDED_TILE_MAP_VERSION) {
         throw std::runtime_error{ "Unknown map version " + std::to_string(version) };
     }
     _mapVersion = version;

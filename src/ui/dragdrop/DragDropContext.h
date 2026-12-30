@@ -58,6 +58,7 @@ public:
     virtual void previewTileDrag(sf::Vector2f worldOffset) = 0;
     virtual void endTileDragPreview() = 0;
     virtual void placeObjectAtPosition(sf::Vector2f worldPos) = 0;
+    virtual void reportDragError(const std::string& message) = 0;
     virtual std::vector<std::shared_ptr<Object>> getObjectsAtPosition(sf::Vector2f worldPos) = 0;
     virtual void clearDragSelectionPreview() = 0;
 };

@@ -1,7 +1,36 @@
 # General tests (Catch2) - Pure C++ logic tests
 add_executable(general_tests
     general/test_ammo_caliber_names.cpp
+    general/test_project_model.cpp
+    general/test_utf8_path.cpp
+    general/test_project_descriptor_store.cpp
+    general/test_external_resource_source_manager.cpp
+    general/test_external_resource_source_store.cpp
+    general/test_fission_map_project.cpp
+    general/test_fission_map_project_store.cpp
+    general/test_fission_proto_project.cpp
+    general/test_fission_proto_project_store.cpp
+    general/test_fission_script_project.cpp
+    general/test_fission_script_project_store.cpp
     general/test_fallout_engine_enums.cpp
+    general/test_fission_ids.cpp
+    general/test_fission_art_registry.cpp
+    general/test_fission_message_registry.cpp
+    general/test_fission_gvar_registry.cpp
+    general/test_fission_ai_registry.cpp
+    general/test_fission_elevator_registry.cpp
+    general/test_fission_map_registry.cpp
+    general/test_fission_city_registry.cpp
+    general/test_fission_worldmap_registry.cpp
+    general/test_fission_script_registry.cpp
+    general/test_fission_proto_registry.cpp
+    general/test_fission_proto_loader.cpp
+    general/test_fission_proto_resolution.cpp
+    general/test_fission_extended_tile_words.cpp
+    general/test_fission_pipboy_registry.cpp
+    general/test_fission_party_registry.cpp
+    general/test_fission_karma_registry.cpp
+    general/test_fission_ending_registry.cpp
     general/test_hexagon_grid.cpp
     general/test_message_enum_utils.cpp
     general/test_reading_gam.cpp
@@ -111,6 +140,10 @@ add_executable(qt_tests
     qt/qt_test_main.cpp
     qt/test_data_path_resolution.cpp
     qt/test_ui_regressions.cpp
+    qt/test_fission_map_creation_dialog.cpp
+    qt/test_fission_map_project_dialog.cpp
+    qt/test_fission_prototype_project_dialog.cpp
+    qt/test_critter_art_set_selector.cpp
     qt/test_dat_archive.cpp
     # GameLauncher is an app-layer Qt class, so its ddraw.ini test links gecko::app.
     qt/test_ddraw_ini.cpp
@@ -185,6 +218,7 @@ target_link_libraries(general_tests PRIVATE
     Catch2::Catch2WithMain
     test_support
     gecko::editing
+    gecko::project
 )
 
 target_include_directories(general_tests PRIVATE
@@ -231,7 +265,10 @@ else()
     )
 endif()
 
-add_test(NAME qt_tests COMMAND qt_tests)
+# This cross-library pattern round-trip is order-sensitive in the full Qt suite on Linux.
+# Run it in its own process so it still executes without inheriting state from unrelated UI tests.
+add_test(NAME qt_tests COMMAND qt_tests "~*headless-serialized*")
+add_test(NAME qt_pattern_extract_roundtrip COMMAND qt_tests "*headless-serialized*")
 
 
 # Windows runtime DLLs for the test executables are staged by copy_runtime_dlls (top-level

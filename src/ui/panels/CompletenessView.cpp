@@ -27,7 +27,7 @@ namespace {
         }
     }
 
-} // namespace
+} // namespace 
 
 CompletenessView::CompletenessView(QWidget* parent)
     : QWidget(parent)

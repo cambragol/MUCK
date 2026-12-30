@@ -8,9 +8,11 @@
 namespace geck {
 
 DataPathLoader::DataPathLoader(std::shared_ptr<resource::GameResources> resources,
-    const std::vector<std::filesystem::path>& dataPaths)
+    const std::vector<std::filesystem::path>& dataPaths,
+    const std::vector<std::filesystem::path>& projectPaths)
     : _resources(std::move(resources))
-    , _dataPaths(dataPaths) {
+    , _dataPaths(dataPaths)
+    , _projectPaths(projectPaths) {
 }
 
 DataPathLoader::~DataPathLoader() {
@@ -24,7 +26,7 @@ void DataPathLoader::init() {
 }
 
 void DataPathLoader::load() {
-    if (_dataPaths.empty()) {
+    if (_dataPaths.empty() && _projectPaths.empty()) {
         spdlog::debug("DataPathLoader: No data paths to load");
         _percentDone = 100;
         _done = true;
@@ -35,7 +37,10 @@ void DataPathLoader::load() {
     _percentDone = 0;
     _currentPathIndex = 0;
 
-    for (const auto& path : _dataPaths) {
+    std::vector<std::filesystem::path> paths = _dataPaths;
+    paths.insert(paths.end(), _projectPaths.begin(), _projectPaths.end());
+
+    for (const auto& path : paths) {
         setProgress("Loading: " + path.filename().string());
 
         try {
@@ -43,7 +48,7 @@ void DataPathLoader::load() {
             _resources->files().addDataPath(path);
 
             _currentPathIndex++;
-            _percentDone = static_cast<int>((_currentPathIndex * 80) / _dataPaths.size());
+            _percentDone = static_cast<int>((_currentPathIndex * 80) / paths.size());
 
         } catch (const std::exception& e) {
             spdlog::error("DataPathLoader: Failed to load data path {}: {}", path.string(), e.what());

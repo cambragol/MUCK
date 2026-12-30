@@ -27,6 +27,7 @@ public:
     static constexpr unsigned TILES_TOTAL = TILES_PER_ELEVATION * 2; // roof + floor
 
     static constexpr int EMPTY_TILE = 1;
+    static constexpr unsigned FISSION_EXTENDED_TILE_MAP_VERSION = 21;
     static constexpr int SCRIPT_SECTIONS = 5;
     static constexpr int FILENAME_LENGTH = 16;
 

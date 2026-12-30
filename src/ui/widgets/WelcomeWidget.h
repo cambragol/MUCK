@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QLabel>
 #include <QVBoxLayout>
+#include <QString>
 
 class QSvgRenderer;
 class QPushButton;
@@ -25,6 +26,12 @@ public:
 signals:
     /// The user asked to create a new map from the welcome screen.
     void newMapRequested();
+    /// The user asked to create a new MUCK project from the welcome screen.
+    void newProjectRequested();
+    /// The user asked to open an existing MUCK project from the welcome screen.
+    void openProjectRequested();
+    /// The user asked to reopen the most recently used project.
+    void lastProjectRequested();
     /// The user asked to open the map browser from the welcome screen.
     void browseMapsRequested();
     /// The user asked to open the world map from the welcome screen.
@@ -38,10 +45,19 @@ private:
     void createVersionLabel();
     void createActionButtons();
 
+public:
+    /// Enable or disable the one-click action for the most recently used project.
+    void setLastProject(const QString& projectName, bool available);
+
+private:
+
     QVBoxLayout* _layout;
     QLabel* _imageLabel;
     QLabel* _versionLabel;
     QPushButton* _newMapButton;
+    QPushButton* _newProjectButton;
+    QPushButton* _openProjectButton;
+    QPushButton* _openLastProjectButton;
     QPushButton* _browseButton;
     QPushButton* _worldMapButton;
     QPushButton* _preferencesButton;

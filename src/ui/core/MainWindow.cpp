@@ -5,6 +5,7 @@
 #include "EditorWidget.h"
 #include "format/map/MapScript.h"
 #include "util/GameDataPathResolver.h"
+#include "util/Utf8Path.h"
 #include "ui/widgets/LoadingWidget.h"
 #include "ui/widgets/WelcomeWidget.h"
 #include "ui/worldmap/WorldMapWidget.h"
@@ -18,6 +19,8 @@
 #include "ui/panels/LogPanel.h"
 #include "ui/panels/CompletenessView.h"
 #include "resource/MapCompleteness.h"
+#include "resource/ExternalResourceSourceManager.h"
+#include "project/ExternalResourceSourceStore.h"
 #include "ui/rendering/ThumbnailPrewarmer.h"
 #ifdef GECK_SCRIPTING_ENABLED
 #include "ui/panels/ScriptConsoleWidget.h"
@@ -33,6 +36,11 @@
 #include "ui/tools/SprayTool.h"
 #include "util/Constants.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "ui/dialogs/NewProjectDialog.h"
+#include "ui/dialogs/NewFissionMapDialog.h"
+#include "ui/dialogs/FissionMapProjectDialog.h"
+#include "ui/dialogs/FissionPrototypeProjectDialog.h"
+#include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
 #include "ui/dialogs/SpatialScriptDialog.h"
@@ -49,6 +57,7 @@
 #include "ui/assets/ModAssetAction.h"
 #include "ui/assets/ModToolsRunner.h"
 #include "ui/theme/ThemeManager.h"
+#include "resource/DataFileSystem.h"
 #include "resource/GameResources.h"
 #include "state/loader/MapLoader.h"
 #include "state/loader/DataPathLoader.h"
@@ -59,6 +68,15 @@
 #include "pattern/PatternLibrary.h"
 #include "pattern/PatternSerializer.h"
 #include "format/map/Map.h"
+#include "project/FissionMapProjectStore.h"
+#include "project/FissionProtoProjectStore.h"
+#include "project/FissionProtoProject.h"
+#include "project/FissionProjectResourcePolicy.h"
+#include "fission/FissionIds.h"
+#include "resource/CritterFrmResolver.h"
+#include "writer/pro/ProWriter.h"
+#include "format/frm/Frm.h"
+#include "state/MapSaveService.h"
 #include "util/Types.h"
 #include "ui/Settings.h"
 #include "ui/QtDialogs.h"
@@ -74,9 +92,21 @@
 #include "editor/Object.h"
 #include "ui/IconHelper.h"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <iterator>
+#include <sstream>
+#include <map>
+#include <set>
 #include <functional>
+#include <stdexcept>
+#include <string_view>
 
 #include <QApplication>
 #include <QVBoxLayout>
@@ -84,6 +114,7 @@
 #include <QMenuBar>
 #include <QToolBar>
 #include <QDockWidget>
+#include <QTabBar>
 #include <QLabel>
 #include <QCloseEvent>
 #include <QMessageBox>
@@ -98,14 +129,15 @@
 #include <QSignalBlocker>
 #include <QTabWidget>
 #include <QFileDialog>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QInputDialog>
-#include <algorithm>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -117,6 +149,67 @@
 namespace geck {
 
 namespace {
+    std::string lowerAscii(std::string value) {
+        std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        return value;
+    }
+
+    bool relativePathWithin(const std::filesystem::path& root,
+        const std::filesystem::path& path, std::filesystem::path& relative) {
+        relative = path.lexically_relative(root);
+        if (relative.empty() || relative.is_absolute()) {
+            return false;
+        }
+        for (const auto& part : relative) {
+            if (part == "..") {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::optional<std::filesystem::path> projectRootContainingMap(
+        const std::filesystem::path& mapPath, std::filesystem::path& relativeMapPath) {
+        for (std::filesystem::path directory = mapPath.parent_path(); !directory.empty();) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(directory / "project.muck", ec)) {
+                if (relativePathWithin(directory, mapPath, relativeMapPath)) {
+                    auto first = relativeMapPath.begin();
+                    if (first != relativeMapPath.end() && lowerAscii(first->string()) == "maps") {
+                        return directory;
+                    }
+                }
+                return std::nullopt;
+            }
+            const std::filesystem::path parent = directory.parent_path();
+            if (parent == directory) {
+                break;
+            }
+            directory = parent;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::filesystem::path> mountedVfsPathForFile(
+        const resource::DataFileSystem& files, const std::filesystem::path& filePath) {
+        const auto mounts = files.mounts();
+        for (auto it = mounts.rbegin(); it != mounts.rend(); ++it) {
+            if (it->kind != resource::MountedSourceInfo::Kind::Directory) {
+                continue;
+            }
+            std::filesystem::path relative;
+            if (relativePathWithin(it->sourcePath, filePath, relative)) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(filePath, ec)) {
+                    return relative;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
     // The four operations the unified Add/Remove Blocker toolbar dropdown offers, shared by
     // setupToolModeActions (builds the menu), applyBlockerTool (activates the chosen one) and
     // syncToolModeActions (mirrors the active tool back into the button/menu state).
@@ -144,6 +237,7 @@ MainWindow::MainWindow(std::shared_ptr<resource::GameResources> resources, std::
     , _gameLoopTimer(new QTimer(this))
     , _resourcesShared(std::move(resources))
     , _settings(std::move(settings))
+    , _externalResourceSources(std::make_shared<resource::ExternalResourceSourceManager>())
     , _currentEditorWidget(nullptr)
     , _welcomeWidget(nullptr)
     , _menuBar(nullptr)
@@ -271,6 +365,7 @@ void MainWindow::setEditorWidget(std::unique_ptr<EditorWidget> editorWidget) {
 
     QTimer::singleShot(50, this, &MainWindow::updatePanelMenuActions);
     updateUndoRedoActions();
+    updateMapActions();
     updateFillSelectionAction();
     refreshCompleteness();
 }
@@ -281,6 +376,9 @@ void MainWindow::setupUI() {
 
     // Welcome widget is shown when no map is loaded; its buttons reuse the File-menu handlers.
     _welcomeWidget = new WelcomeWidget(this);
+    connect(_welcomeWidget, &WelcomeWidget::newProjectRequested, this, &MainWindow::newProjectRequested);
+    connect(_welcomeWidget, &WelcomeWidget::openProjectRequested, this, &MainWindow::showOpenProjectDialog);
+    connect(_welcomeWidget, &WelcomeWidget::lastProjectRequested, this, &MainWindow::openLastProject);
     connect(_welcomeWidget, &WelcomeWidget::newMapRequested, this, &MainWindow::newMapRequested);
     connect(_welcomeWidget, &WelcomeWidget::browseMapsRequested, this, &MainWindow::showMapBrowserDialog);
     // Go through the menu action rather than toggleWorldMap() directly, so its checked state keeps
@@ -300,13 +398,19 @@ void MainWindow::setupUI() {
     setupPanelsMenu();
     setupStatusBar();
     connectMenuSignals();
+    refreshLastProject();
 }
 
 void MainWindow::connectMenuSignals() {
     // MainWindow menu signals - these work regardless of EditorWidget state
+    connect(this, &MainWindow::newProjectRequested, this, &MainWindow::showNewProjectDialog);
     connect(this, &MainWindow::newMapRequested, [this]() {
         if (!maybeSaveChanges()) {
             return; // user cancelled — keep the current map
+        }
+        if (_activeProject && _activeProject->isFissionMod()) {
+            createFissionProjectMap();
+            return;
         }
         // Building the editor loads essential art, which is missing when Fallout 2 data isn't configured.
         // Surface that as a "Missing Game Files" dialog rather than letting the exception abort the app.
@@ -319,6 +423,7 @@ void MainWindow::connectMenuSignals() {
                 setEditorWidget(std::move(editorWidget));
                 _currentEditorWidget->createNewMap();
             }
+            updateMapActions();
             // The new map is clean; refresh the title to its name.
             _mapModified = false;
             updateWindowTitle();
@@ -426,7 +531,13 @@ QAction* MainWindow::addPanelToggleAction(const QString& label, QDockWidget* doc
         // A genuine user show/hide persists the dock layout immediately, so it survives a non-clean exit.
         // saveDockWidgetState() is a no-op during programmatic relayout or with no map open.
         if (!_suppressDockStateSave) {
-            saveDockWidgetState();
+            if (_currentEditorWidget && _currentEditorWidget->getMap()) {
+                saveDockWidgetState();
+            } else {
+                // The welcome screen temporarily hides most docks. Keep the user's latest
+                // visibility choices in the snapshot that is restored when a map opens.
+                _restoredDockState = saveState();
+            }
         }
     });
 
@@ -530,18 +641,42 @@ void MainWindow::setupMenuBar() {
     };
 
     _fileMenu = _menuBar->addMenu("&File");
-    addMenuAction(_fileMenu, ":/icons/actions/new.svg", "&New Map", &MainWindow::newMapRequested, QKeySequence::New, "Create a new map");
+    addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Project...", &MainWindow::newProjectRequested, QKeySequence("Ctrl+Shift+N"), "Create a new MUCK project");
+    addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Project...", &MainWindow::showOpenProjectDialog, QKeySequence("Ctrl+Shift+O"), "Open an existing MUCK project");
+    _openLastProjectAction = addMenuAction(_fileMenu, ":/icons/actions/open.svg", "Open Last Project", &MainWindow::openLastProject, QKeySequence(), "Reopen the most recently used project");
+    _closeProjectAction = addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Project", &MainWindow::closeActiveProject, QKeySequence(), "Close the active MUCK project");
+    _closeProjectAction->setEnabled(false);
+    _fileMenu->addSeparator();
+    addMenuAction(_fileMenu, ":/icons/actions/new.svg", "New &Map", &MainWindow::newMapRequested, QKeySequence::New, "Create a new map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Open Map", &MainWindow::openMapRequested, QKeySequence::Open, "Open an existing map");
     addMenuAction(_fileMenu, ":/icons/actions/open.svg", "&Browse Maps...", &MainWindow::showMapBrowserDialog, QKeySequence("Ctrl+B"), "Browse available maps as thumbnails");
-    addMenuAction(_fileMenu, ":/icons/actions/save.svg", "&Save Map", &MainWindow::saveMapRequested, QKeySequence::Save, "Save current map");
-    addMenuAction(_fileMenu, ":/icons/actions/save.svg", "Save Map &As...", &MainWindow::saveMapAsRequested, QKeySequence::SaveAs, "Save the current map to a chosen file");
-    addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Map", &MainWindow::closeMapRequested, QKeySequence::Close, "Close the current map and return to the welcome screen");
+    _saveMapAction = addMenuAction(_fileMenu, ":/icons/actions/save.svg", "&Save Map", &MainWindow::saveMapRequested, QKeySequence::Save, "Save current map");
+    _saveMapAsAction = addMenuAction(_fileMenu, ":/icons/actions/save.svg", "Save Map &As...", &MainWindow::saveMapAsRequested, QKeySequence::SaveAs, "Save the current map to a chosen file");
+    _closeMapAction = addMenuAction(_fileMenu, ":/icons/actions/close.svg", "&Close Map", &MainWindow::closeMapRequested, QKeySequence::Close, "Close the current map and return to the welcome screen");
+    updateMapActions();
 
     _fileMenu->addSeparator();
     addMenuAction(_fileMenu, ":/icons/actions/settings.svg", "&Preferences...", &MainWindow::showPreferences, QKeySequence::Preferences, "Open application preferences");
 
     _fileMenu->addSeparator();
     addMenuAction(_fileMenu, ":/icons/actions/quit.svg", "&Quit", &QWidget::close, QKeySequence::Quit, "Exit the application");
+
+    _projectMenu = _menuBar->addMenu("&Project");
+    _projectPropertiesAction = addMenuAction(
+        _projectMenu, ":/icons/actions/settings.svg", "&Properties...",
+        &MainWindow::showProjectPropertiesDialog, QKeySequence(),
+        "Edit the active project's metadata and FISSION dependencies");
+    _projectPropertiesAction->setEnabled(false);
+    _fissionMapProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/world-map.svg", "&Maps and World Map...",
+        &MainWindow::showFissionMapProjectDialog, QKeySequence(),
+        "View and edit the active FISSION project's maps, world-map areas and entrances");
+    _fissionMapProjectAction->setEnabled(false);
+    _fissionProtoProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Objects...",
+        &MainWindow::showFissionPrototypeProjectDialog, QKeySequence(),
+        "Create and edit the objects used by this FISSION mod");
+    _fissionProtoProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -1250,6 +1385,8 @@ void MainWindow::applyBrushTool(bool checked) {
             : nullptr;
         if (!info || !info->pro) {
             statusBar()->showMessage(QStringLiteral("Spray: pick a piece in the Object Palette first"), 6000);
+        } else if (info->requiresProjectAdoption) {
+            statusBar()->showMessage(QStringLiteral("Spray: drop this piece on the map once to adopt it into the project, then spray the project copy"), 8000);
         } else if (!info->sourceGame.isEmpty()) {
             statusBar()->showMessage(QStringLiteral("Spray: that piece is another game's. Drop one on the map to bring it in, then spray it"), 8000);
         } else {
@@ -1603,6 +1740,8 @@ void MainWindow::startThumbnailPrewarm() {
 
     auto dataPaths = _settings->getDataPaths();
     util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
+    const auto projectPaths = activeProjectResourcePaths();
+    dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
     if (dataPaths.empty()) {
         return;
     }
@@ -1696,10 +1835,25 @@ void MainWindow::setupDockWidgets() {
     _tilePaletteDock = createDock("Tile Palette", "TilePaletteDock", _tilePalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
 
     _objectPalettePanel = new ObjectPalettePanel(*_resourcesShared);
+    _objectPalettePanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject && _activeProject->isFissionMod()
+            ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
+    _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
     _objectPaletteDock = createDock("Object Palette", "ObjectPaletteDock", _objectPalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
+    _fileBrowserPanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
+        _activeProject && _activeProject->isFissionMod());
+    _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     _fileBrowserDock = createDock("Virtual File System Browser", "FileBrowserDock", _fileBrowserPanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
+    // The VFB is tabified with the palettes. Do not let its wide filter controls impose
+    // their size hint on the entire shared dock group.
+    _fileBrowserPanel->setMinimumWidth(0);
+    _fileBrowserPanel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    _fileBrowserDock->setMinimumWidth(190);
     connectFileBrowserSignals();
     connectPanelSignals();
 
@@ -1806,6 +1960,31 @@ void MainWindow::setupDockWidgets() {
 
     applyDefaultPanelDockLayout();
 
+    // Give the shared dock tabs some breathing room. Restrict this to tab bars whose
+    // labels belong to managed docks so embedded tabs (for example palette categories)
+    // keep their own compact styling.
+    for (QTabBar* tabBar : findChildren<QTabBar*>()) {
+        bool isDockTabBar = false;
+        for (QDockWidget* dock : managedDocks()) {
+            if (!dock) {
+                continue;
+            }
+            for (int i = 0; i < tabBar->count(); ++i) {
+                if (tabBar->tabText(i) == dock->windowTitle()) {
+                    isDockTabBar = true;
+                    break;
+                }
+            }
+            if (isDockTabBar) {
+                break;
+            }
+        }
+        if (isDockTabBar) {
+            tabBar->setStyleSheet(QStringLiteral(
+                "QTabBar::tab { margin: 7px 0px; padding: 5px 12px; }"));
+        }
+    }
+
     // Let Qt handle initial dock sizing; explicit resizeDocks() calls would interfere with user resizes
     spdlog::debug("Dock widget setup completed with flexible sizing and state monitoring");
 
@@ -1813,10 +1992,189 @@ void MainWindow::setupDockWidgets() {
     spdlog::debug("Dock widgets configured with proper z-order and panel features");
 }
 
+void MainWindow::mountExternalResourceSource(const QString& sourcePath) {
+    if (sourcePath.isEmpty()) {
+        return;
+    }
+    if (!_activeProject) {
+        QtDialogs::showWarning(this, tr("No Active Project"),
+            tr("Open or create a project before mounting external reference resources."));
+        return;
+    }
+    if (!_externalResourceSources) {
+        _externalResourceSources = std::make_shared<resource::ExternalResourceSourceManager>();
+    }
+
+    const std::filesystem::path selectedPath(sourcePath.toStdU16String());
+    std::string error;
+    const auto mounted = _externalResourceSources->mount(
+        selectedPath, project::generateProjectId(), std::string{}, &error);
+    if (!mounted) {
+        QtDialogs::showWarning(this, tr("External Resources Not Mounted"),
+            tr("MUCK could not mount this folder or DAT archive as an independent reference source:\n%1\n\n%2")
+                .arg(sourcePath, QString::fromStdString(error)));
+        return;
+    }
+
+    const auto samePath = [&mounted](const project::ExternalResourceSourceDefinition& definition) {
+        std::error_code ec;
+        const auto left = std::filesystem::weakly_canonical(definition.path, ec);
+        ec.clear();
+        const auto right = std::filesystem::weakly_canonical(mounted->selectedPath, ec);
+        return !ec && left == right;
+    };
+    const bool alreadyPersisted = std::any_of(
+        _externalResourceSourceDefinitions.begin(), _externalResourceSourceDefinitions.end(), samePath);
+    if (!alreadyPersisted) {
+        auto updatedDefinitions = _externalResourceSourceDefinitions;
+        updatedDefinitions.push_back({ mounted->id, mounted->name, mounted->selectedPath });
+        if (!project::ExternalResourceSourceStore::save(*_activeProject, updatedDefinitions, &error)) {
+            (void)_externalResourceSources->unmount(mounted->id);
+            QtDialogs::showWarning(this, tr("Could Not Save Reference Source"),
+                tr("The source was mounted temporarily, but MUCK could not save its reference in the project.\n\n%1")
+                    .arg(QString::fromStdString(error)));
+            return;
+        }
+        _externalResourceSourceDefinitions = std::move(updatedDefinitions);
+    }
+
+    if (_objectPalettePanel) {
+        _objectPalettePanel->refreshObjects();
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->refreshFileList();
+    }
+    showStatusMessage(tr("Mounted %1 as an independent reference source. It does not change the active game's load order.")
+        .arg(QString::fromStdString(mounted->name)));
+}
+
+void MainWindow::unmountExternalResourceSource(const QString& sourceId) {
+    if (sourceId.isEmpty() || !_activeProject || !_externalResourceSources) {
+        return;
+    }
+
+    const auto source = _externalResourceSources->find(sourceId.toStdString());
+    if (!source) {
+        return;
+    }
+
+    auto updatedDefinitions = _externalResourceSourceDefinitions;
+    updatedDefinitions.erase(std::remove_if(updatedDefinitions.begin(), updatedDefinitions.end(),
+        [&sourceId](const project::ExternalResourceSourceDefinition& definition) {
+            return definition.id == sourceId.toStdString();
+        }), updatedDefinitions.end());
+
+    std::string error;
+    if (!project::ExternalResourceSourceStore::save(*_activeProject, updatedDefinitions, &error)) {
+        QtDialogs::showWarning(this, tr("Could Not Unmount Reference Source"),
+            tr("MUCK could not update the project's reference-source list. The source remains mounted.\n\n%1")
+                .arg(QString::fromStdString(error)));
+        return;
+    }
+
+    // ObjectInfo keeps pointers into each source's ResourceRepository. Detach and clear
+    // the palette before releasing that GameResources instance, then reconnect it to the
+    // same manager after the source has been removed.
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (!_externalResourceSources->unmount(sourceId.toStdString())) {
+        // The persisted list is already updated; this should only occur if the manager was
+        // changed re-entrantly. Reload the manager from the committed project metadata.
+        restoreExternalResourceSourcesForActiveProject();
+        if (_objectPalettePanel) {
+            _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
+        }
+        if (_fileBrowserPanel) {
+            _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
+            _fileBrowserPanel->refreshFileList();
+        }
+        return;
+    }
+
+    _externalResourceSourceDefinitions = std::move(updatedDefinitions);
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
+        _fileBrowserPanel->refreshFileList();
+    }
+    showStatusMessage(tr("Unmounted reference source %1.").arg(QString::fromStdString(source->name)));
+}
+
+void MainWindow::restoreExternalResourceSourcesForActiveProject() {
+    // Detach existing panels before releasing the GameResources instances they reference.
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (!_externalResourceSources) {
+        _externalResourceSources = std::make_shared<resource::ExternalResourceSourceManager>();
+    }
+    _externalResourceSources->clear();
+    _externalResourceSourceDefinitions.clear();
+
+    if (!_activeProject) {
+        return;
+    }
+
+    std::string error;
+    const auto definitions = project::ExternalResourceSourceStore::load(*_activeProject, &error);
+    if (!definitions) {
+        spdlog::warn("MainWindow: could not load project external reference sources: {}", error);
+        QtDialogs::showWarning(this, tr("Reference Sources Not Restored"),
+            tr("MUCK could not read this project's external reference-source list.\n\n%1")
+                .arg(QString::fromStdString(error)));
+        return;
+    }
+
+    _externalResourceSourceDefinitions = *definitions;
+    for (const auto& definition : _externalResourceSourceDefinitions) {
+        std::string mountError;
+        const auto source = _externalResourceSources->mount(
+            definition.path, definition.id, definition.name, &mountError);
+        if (!source) {
+            spdlog::warn("MainWindow: could not restore external reference source '{}' from '{}': {}",
+                definition.name, definition.path.string(), mountError);
+        }
+    }
+}
+
 void MainWindow::connectFileBrowserSignals() {
     if (!_fileBrowserPanel) {
         return;
     }
+
+    connect(_fileBrowserPanel, &FileBrowserPanel::statusMessageRequested,
+        this, [this](const QString& location) { showStatusMessage(location); });
+    connect(_fileBrowserPanel, &FileBrowserPanel::externalResourceMountRequested,
+        this, [this](const QString& sourcePath) { mountExternalResourceSource(sourcePath); });
+    connect(_fileBrowserPanel, &FileBrowserPanel::externalResourceUnmountRequested,
+        this, [this](const QString& sourceId) { unmountExternalResourceSource(sourceId); });
+    connect(_fileBrowserPanel, &FileBrowserPanel::projectResourceImported, this,
+        [this](const QString& relativePath) {
+            if (_resourcesShared) {
+                _resourcesShared->repository().forget(relativePath.toStdString());
+                if (relativePath.endsWith(QStringLiteral(".lst"), Qt::CaseInsensitive)
+                    || relativePath.endsWith(QStringLiteral(".pro"), Qt::CaseInsensitive)) {
+                    (void)_resourcesShared->rebuildFissionProtoRegistry();
+                } else if (relativePath.endsWith(QStringLiteral(".msg"), Qt::CaseInsensitive)) {
+                    (void)_resourcesShared->rebuildFissionMessageRegistry();
+                } else if (relativePath.endsWith(QStringLiteral(".frm"), Qt::CaseInsensitive)
+                    || relativePath.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive)) {
+                    (void)_resourcesShared->rebuildFissionArtRegistry();
+                }
+            }
+            if (_objectPalettePanel) {
+                _objectPalettePanel->loadObjects();
+            }
+        });
 
     connect(_fileBrowserPanel, &FileBrowserPanel::fileDoubleClicked, this, [this](const QString& filePath) {
         if (filePath.endsWith(".map", Qt::CaseInsensitive)) {
@@ -1878,9 +2236,19 @@ void MainWindow::rebuildResourcePanels() {
     replaceDockPanelWidget(_tilePaletteDock, _tilePalettePanel, QSizePolicy::Expanding);
 
     _objectPalettePanel = new ObjectPalettePanel(*_resourcesShared);
+    _objectPalettePanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject && _activeProject->isFissionMod()
+            ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
+    _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
     replaceDockPanelWidget(_objectPaletteDock, _objectPalettePanel, QSizePolicy::Expanding);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
+    _fileBrowserPanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
+        _activeProject && _activeProject->isFissionMod());
+    _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     replaceDockPanelWidget(_fileBrowserDock, _fileBrowserPanel, QSizePolicy::Expanding);
     connectFileBrowserSignals();
     connectPanelSignals();
@@ -1909,8 +2277,8 @@ void MainWindow::offerToReadWorkingCopy(const std::filesystem::path& root) {
                                    "reloads the game data: the map is closed (you're asked to save any changes) and "
                                    "opened again.")
                                .arg(_settings->getDataPaths().size() == 1 ? "one" : "ones"));
-    QPushButton* now = ask.addButton("Switch Now", QMessageBox::AcceptRole);
-    QPushButton* later = ask.addButton("At Next Start", QMessageBox::ActionRole);
+    auto* now = ask.addButton("Switch Now", QMessageBox::AcceptRole);
+    auto* later = ask.addButton("At Next Start", QMessageBox::ActionRole);
     ask.addButton("Keep My Data Paths", QMessageBox::RejectRole);
     ask.setDefaultButton(now);
     ask.exec();
@@ -1962,7 +2330,8 @@ void MainWindow::rebuildGameResourcesFromSettings() {
     auto loadingWidget = std::make_unique<LoadingWidget>(this);
     loadingWidget->setWindowTitle("Reloading Game Data");
 
-    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths);
+    const auto projectPaths = activeProjectResourcePaths();
+    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths, projectPaths);
     DataPathLoader* loaderPtr = loader.get();
     loadingWidget->addLoader(std::move(loader));
     loadingWidget->exec();
@@ -2057,7 +2426,10 @@ void MainWindow::updateAndRender() {
 }
 
 void MainWindow::updateWindowTitle() {
-    const QString base = QStringLiteral("%1 - Fallout 2 Map Editor").arg(geck::version::displayName);
+    QString base = QStringLiteral("%1 - Fallout 2 Map Editor").arg(geck::version::displayName);
+    if (_activeProject) {
+        base = QStringLiteral("%1 - %2").arg(QString::fromStdString(_activeProject->descriptor().displayName), base);
+    }
     const Map* map = _currentEditorWidget ? _currentEditorWidget->getMap() : nullptr;
     if (map && !map->filename().empty()) {
         // Use a literal "*" so the modified marker is visible on every platform (Qt's "[*]" +
@@ -2078,15 +2450,56 @@ void MainWindow::setMapModified(bool modified) {
     updateWindowTitle(); // refresh the "*" in the title (and the native marker)
 }
 
+std::vector<std::filesystem::path> MainWindow::activeProjectResourcePaths() const {
+    std::vector<std::filesystem::path> paths;
+    if (!_activeProject) {
+        return paths;
+    }
+    // Mount the workspace root once. Mounting art/, data/, MAPS/, etc. separately strips
+    // those directory names from VFS paths (maps/foo.map becomes foo.map), creating
+    // duplicate identities and breaking project-relative load/save resolution.
+    paths.push_back(_activeProject->workspace().rootPath());
+    return paths;
+}
+
+bool MainWindow::prepareForProjectSwitch() {
+    if (hasActiveMap() && !maybeSaveChanges()) {
+        return false;
+    }
+    if (hasActiveMap()) {
+        closeCurrentMap();
+    }
+    return true;
+}
+
+void MainWindow::updateMapActions() {
+    const bool enabled = hasActiveMap() && _currentEditorWidget->getMap() != nullptr;
+    if (_saveMapAction) {
+        _saveMapAction->setEnabled(enabled);
+    }
+    if (_saveMapAsAction) {
+        _saveMapAsAction->setEnabled(enabled);
+    }
+    if (_closeMapAction) {
+        _closeMapAction->setEnabled(enabled);
+    }
+}
+
 std::filesystem::path MainWindow::writableMapsDir() const {
-    if (!_settings) {
+    if (!_activeProject && !_settings) {
         return {};
     }
-    const auto root = _settings->resolveWritableDataPath();
-    if (!root) {
-        return {}; // no writable Data Path -> the save dialog falls back to its last-used directory
+    std::filesystem::path mapsDir;
+    if (_activeProject) {
+        const char* mapsDirectory = _activeProject->isFissionMod() ? "MAPS" : "maps";
+        mapsDir = _activeProject->workspace().rootPath() / mapsDirectory;
+    } else {
+        const auto root = _settings->resolveWritableDataPath();
+        if (!root) {
+            return {}; // no writable Data Path -> the save dialog falls back to its last-used directory
+        }
+        mapsDir = *root / "maps";
     }
-    const std::filesystem::path mapsDir = *root / "maps";
     std::error_code ec;
     std::filesystem::create_directories(mapsDir, ec); // so the save dialog can default into it
     if (!std::filesystem::is_directory(mapsDir, ec)) {
@@ -2318,11 +2731,19 @@ void MainWindow::connectPanelSignals() {
     if (_objectPalettePanel) {
         // picking another piece while the spray runs sprays that one
         connect(_objectPalettePanel, &ObjectPalettePanel::objectSelected, this, [this](int objectIndex, ObjectCategory category) {
+            const ObjectInfo* info = _objectPalettePanel->getObjectInfo(objectIndex, category);
+            if (info) {
+                const QString objectName = info->displayName.isEmpty() ? info->proFileName : info->displayName;
+                const QString marker = info->projectOwned ? QStringLiteral("* ") : QString();
+                const QString source = info->sourcePath.isEmpty() ? info->proFileName : info->sourcePath;
+                showStatusMessage(QString("%1%2 | Source: %3").arg(marker, objectName, source));
+            }
             if (!_currentEditorWidget || _currentEditorWidget->activeToolId() != SprayTool::ID) {
                 return;
             }
-            const ObjectInfo* info = _objectPalettePanel->getObjectInfo(objectIndex, category);
-            if (info && info->pro && info->sourceGame.isEmpty()) {
+            if (info && info->requiresProjectAdoption) {
+                showStatusMessage(tr("Drop this piece on the map once to adopt it into the project before spraying it."));
+            } else if (info && info->pro && info->sourceGame.isEmpty()) {
                 _currentEditorWidget->activateSprayTool(static_cast<uint32_t>(info->pro->header.PID));
             }
         });
@@ -2541,6 +2962,12 @@ void MainWindow::connectToEditorWidget() {
     connect(_currentEditorWidget, &EditorWidget::statusMessageClearRequested, this, &MainWindow::clearStatusMessage);
     _currentEditorWidget->setModToolsAvailable(modToolsConfigured());
     connect(_currentEditorWidget, &EditorWidget::modAssetActionRequested, this, &MainWindow::onModAssetAction);
+    connect(_currentEditorWidget, &EditorWidget::critterPropertiesRequested, this,
+        [this](const std::shared_ptr<Object>& critter) {
+            if (_selectionPanel) {
+                _selectionPanel->editCritterInstance(critter);
+            }
+        });
     connect(_currentEditorWidget, &EditorWidget::dialogueRequested, this, &MainWindow::showDialogueEditor);
     // Keep the checkable tool-mode toolbar actions in sync with the active mode
     // (entering any mode exits the others via EditorWidget::setMode).
@@ -2845,29 +3272,145 @@ void MainWindow::updateElevationMenu(Map* map) {
 }
 
 void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool forceFilesystem) {
+    std::string mapPath = requestedPath;
+
+    // A map chosen from inside a project carries enough information to identify its owner.
+    // Activate that project before loading so project resources and save destinations are active.
+    if (forceFilesystem) {
+        std::error_code ec;
+        const std::filesystem::path selectedPath = std::filesystem::absolute(
+            std::filesystem::path(requestedPath), ec).lexically_normal();
+        if (!ec && std::filesystem::is_regular_file(selectedPath, ec)) {
+            std::filesystem::path relativeProjectMap;
+            const auto projectRoot = projectRootContainingMap(selectedPath, relativeProjectMap);
+            if (projectRoot) {
+                const std::filesystem::path normalizedRoot = std::filesystem::absolute(*projectRoot).lexically_normal();
+                const bool alreadyActive = _activeProject
+                    && _activeProject->workspace().rootPath().lexically_normal() == normalizedRoot;
+                if (!alreadyActive) {
+                    std::string error;
+                    auto opened = project::Project::open(normalizedRoot, &error);
+                    if (!opened) {
+                        QtDialogs::showWarning(this, tr("Could Not Open Project"),
+                            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+                        return;
+                    }
+                    if (!prepareForProjectSwitch()) {
+                        return;
+                    }
+                    const QString projectName = QString::fromStdString(opened->descriptor().displayName);
+                    _activeProject = std::move(opened);
+                    restoreExternalResourceSourcesForActiveProject();
+                    rebuildGameResourcesFromSettings();
+                    updateProjectActions();
+                    updateWindowTitle();
+                    recordLastProject(*_activeProject);
+                    showStatusMessage(tr("Opened project '%1'.").arg(projectName));
+                }
+
+                if (_activeProject && _activeProject->isFissionMod()) {
+                    relativeProjectMap = project::canonicalFissionMapResourcePath(relativeProjectMap);
+                }
+                mapPath = relativeProjectMap.generic_string();
+                forceFilesystem = false;
+            }
+        }
+    }
+
+    if (_activeProject && _activeProject->isFissionMod() && !forceFilesystem) {
+        const std::filesystem::path virtualMapPath(mapPath);
+        if (!virtualMapPath.is_absolute()) {
+            mapPath = project::canonicalFissionMapResourcePath(virtualMapPath).generic_string();
+        }
+    }
+
+    // When a project is active, an absolute path selected from a mounted game-data folder
+    // must be resolved through the VFS. That lets a project override win and prevents Save
+    // from writing back into the read-only base-game installation.
+    if (forceFilesystem && _activeProject) {
+        std::error_code ec;
+        const std::filesystem::path selectedPath = std::filesystem::absolute(
+            std::filesystem::path(requestedPath), ec).lexically_normal();
+        if (!ec) {
+            if (auto vfsPath = mountedVfsPathForFile(_resourcesShared->files(), selectedPath)) {
+                mapPath = vfsPath->generic_string();
+                forceFilesystem = false;
+            }
+        }
+    }
+
     if (!maybeSaveChanges()) {
         return; // user cancelled — keep the current map instead of loading over it
     }
 
-    // One copy of each map: when the save folder (the highest-priority data path's maps/)
-    // holds a map of this name, that file is the one opened and saved, whichever copy was
-    // picked (an older copy in another data folder, a recent-files entry, a VFS path).
-    std::string mapPath = requestedPath;
-    if (const auto masterDir = writableMapsDir(); !masterDir.empty()) {
-        std::error_code ec;
-        const std::filesystem::path requested(requestedPath);
-        const std::filesystem::path master = masterDir / requested.filename();
-        if (std::filesystem::is_regular_file(master, ec)) {
-            std::error_code eq;
-            const bool same = std::filesystem::equivalent(requested, master, eq);
-            if (!same) {
-                spdlog::info("Opening {} from the save folder ({}) instead of {}", requested.filename().string(),
-                    master.string(), requestedPath);
-                mapPath = master.string();
-                forceFilesystem = true;
+    if (_activeProject && !forceFilesystem) {
+        const auto source = _resourcesShared->files().sourceInfo(mapPath);
+        const std::filesystem::path projectRoot = _activeProject->workspace().rootPath().lexically_normal();
+        const bool alreadyProjectOwned = source
+            && source->kind == resource::MountedSourceInfo::Kind::Directory
+            && std::filesystem::absolute(source->sourcePath).lexically_normal() == projectRoot;
+        if (!alreadyProjectOwned) {
+            std::filesystem::path relativePath(mapPath);
+            if (relativePath.has_root_path()) {
+                relativePath = relativePath.relative_path();
+            }
+            relativePath = relativePath.lexically_normal();
+            if (_activeProject && _activeProject->isFissionMod()) {
+                relativePath = project::canonicalFissionMapResourcePath(relativePath);
+                mapPath = relativePath.generic_string();
+            }
+            if (!relativePath.empty() && !relativePath.is_absolute() && *relativePath.begin() != "..") {
+                const std::filesystem::path destination = projectRoot / relativePath;
+                std::error_code ec;
+                std::filesystem::create_directories(destination.parent_path(), ec);
+                if (ec) {
+                    QtDialogs::showError(this, tr("Could Not Import Resource"),
+                        QString::fromStdString(ec.message()));
+                    return;
+                }
+                if (!std::filesystem::exists(destination, ec)) {
+                    const auto bytes = _resourcesShared->files().readRawBytes(mapPath);
+                    if (!bytes) {
+                        QtDialogs::showError(this, tr("Could Not Import Resource"),
+                            tr("MUCK could not read the selected map from its mounted source."));
+                        return;
+                    }
+                    QFile output(QString::fromStdString(destination.string()));
+                    if (!output.open(QIODevice::WriteOnly)
+                        || output.write(reinterpret_cast<const char*>(bytes->data()),
+                            static_cast<qint64>(bytes->size())) != static_cast<qint64>(bytes->size())) {
+                        output.close();
+                        QFile::remove(QString::fromStdString(destination.string()));
+                        QtDialogs::showError(this, tr("Could Not Import Resource"),
+                            tr("MUCK could not write the project copy of the selected map."));
+                        return;
+                    }
+                    output.close();
+                    _resourcesShared->files().refresh();
+                    showStatusMessage(tr("Resource added to Project: %1")
+                        .arg(QString::fromStdString(destination.string())));
+                }
             }
         }
     }
+
+    // Preserve the pre-project writable-data override for ordinary editing sessions. In a
+    // project session the VFS overlay itself selects the winning project copy instead.
+    if (!_activeProject) {
+        if (const auto saveMapsDir = writableMapsDir(); !saveMapsDir.empty()) {
+            std::error_code ec;
+            const std::filesystem::path requested(requestedPath);
+            const std::filesystem::path saveCopy = saveMapsDir / requested.filename();
+            if (std::filesystem::is_regular_file(saveCopy, ec)) {
+                std::error_code equivalentError;
+                if (!std::filesystem::equivalent(requested, saveCopy, equivalentError)) {
+                    mapPath = saveCopy.string();
+                    forceFilesystem = true;
+                }
+            }
+        }
+    }
+
     spdlog::debug("MainWindow: Handling request to load map: {} (filesystem: {})", mapPath, forceFilesystem);
 
     auto loadingWidget = std::make_unique<LoadingWidget>(this);
@@ -2876,8 +3419,25 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
     // MapLoader is Qt-free; LoadingWidget owns it once added, so the callback uses
     // a handle to read its error message and present it here on the main thread.
     auto loaderHandle = std::make_shared<MapLoader*>(nullptr);
-    auto mapLoader = std::make_unique<MapLoader>(_resourcesShared, mapPath, -1, forceFilesystem, [this, loaderHandle](auto map) {
+    auto mapLoader = std::make_unique<MapLoader>(_resourcesShared, mapPath, -1, forceFilesystem, [this, loaderHandle, mapPath, forceFilesystem](auto map) {
         if (map) {
+            if (_activeProject && !forceFilesystem) {
+                if (const auto source = _resourcesShared->files().sourceInfo(mapPath);
+                    source && source->kind == resource::MountedSourceInfo::Kind::Directory) {
+                    const std::filesystem::path projectRoot = _activeProject->workspace().rootPath().lexically_normal();
+                    if (std::filesystem::absolute(source->sourcePath).lexically_normal() == projectRoot) {
+                        std::filesystem::path relativePath(mapPath);
+                        if (relativePath.has_root_directory()) {
+                            relativePath = relativePath.relative_path();
+                        }
+                        const std::filesystem::path projectFile = (projectRoot / relativePath).lexically_normal();
+                        std::error_code ec;
+                        if (std::filesystem::is_regular_file(projectFile, ec)) {
+                            map->setPath(projectFile);
+                        }
+                    }
+                }
+            }
             auto editorWidget = std::make_unique<EditorWidget>(*_resourcesShared, std::move(map));
             setEditorWidget(std::move(editorWidget));
         } else if (*loaderHandle && (*loaderHandle)->hasError()) {
@@ -3088,7 +3648,21 @@ QIcon MainWindow::themedIcon(const QString& iconPath) const {
 }
 
 void MainWindow::refreshFileBrowser() {
+    std::filesystem::path projectRoot;
+    std::vector<std::string> dependencies;
+    QString fissionModName;
+    if (_activeProject) {
+        projectRoot = _activeProject->workspace().rootPath();
+        dependencies = _activeProject->descriptor().dependencies;
+        if (_activeProject->isFissionMod()) {
+            fissionModName = QString::fromStdString(_activeProject->descriptor().internalName);
+        }
+    }
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setProjectContext(projectRoot, fissionModName);
+    }
     if (_fileBrowserPanel) {
+        _fileBrowserPanel->setProjectContext(projectRoot, dependencies, _activeProject && _activeProject->isFissionMod());
         spdlog::debug("Refreshing file browser after data loading");
         _fileBrowserPanel->refreshFileList();
     }
@@ -3134,11 +3708,459 @@ void MainWindow::closeCurrentMap() {
 
     spdlog::debug("Current map closed successfully");
     updateUndoRedoActions();
+    updateMapActions();
     refreshCompleteness();
 }
 
 bool MainWindow::hasActiveMap() const {
     return _currentEditorWidget != nullptr;
+}
+
+void MainWindow::createFissionProjectMap() {
+    if (!_activeProject || !_activeProject->isFissionMod()) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionMapProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, "Project Map Metadata", QString::fromStdString(error));
+        return;
+    }
+
+    NewFissionMapDialog dialog(_activeProject->descriptor(), *existing, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const auto request = dialog.takeRequest();
+    if (!request) {
+        return;
+    }
+
+    project::FissionMapProject updatedMapProject = *existing;
+    updatedMapProject.maps.push_back(request->map);
+    if (request->newArea) {
+        updatedMapProject.areas.push_back(*request->newArea);
+    } else if (request->existingAreaIndex && request->entrance
+        && *request->existingAreaIndex < updatedMapProject.areas.size()) {
+        updatedMapProject.areas[*request->existingAreaIndex].entrances.push_back(*request->entrance);
+    }
+
+    const auto issues = project::validateFissionMapProject(_activeProject->descriptor(), updatedMapProject);
+    if (!issues.empty()) {
+        QtDialogs::showError(this, "Invalid FISSION Map",
+            QString::fromStdString(issues.front().field + ": " + issues.front().message));
+        return;
+    }
+
+    const auto relativeMapPath = project::fissionMapRelativePath(request->map.mapName);
+    if (!relativeMapPath) {
+        QtDialogs::showError(this, "Invalid Map Filename", "The map filename is not valid for FISSION.");
+        return;
+    }
+    const auto destination = _activeProject->workspace().resolveContentPath(*relativeMapPath);
+    if (!destination || !_activeProject->workspace().isSafeContentPath(*destination)) {
+        QtDialogs::showError(this, "Invalid Project Path",
+            "The map destination resolves outside the project workspace. Check the project folder for symlinks.");
+        return;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(destination->parent_path(), ec);
+    if (ec) {
+        QtDialogs::showError(this, "Create Map Failed",
+            QString("Could not create the project map directory:\n%1").arg(QString::fromStdString(ec.message())));
+        return;
+    }
+    if (std::filesystem::exists(*destination, ec) || ec) {
+        QtDialogs::showError(this, "Map Already Exists",
+            QString("A map file already exists at:\n%1").arg(QString::fromStdString(destination->string())));
+        return;
+    }
+
+    project::Project originalProject = *_activeProject;
+    project::Project updatedProject = originalProject;
+    updatedProject.lockInternalName();
+    if (!updatedProject.save(&error)) {
+        QtDialogs::showError(this, "Project Save Failed", QString::fromStdString(error));
+        return;
+    }
+
+    bool registrationFilesWritten = false;
+    try {
+        if (_currentEditorWidget == nullptr) {
+            auto editorWidget = std::make_unique<EditorWidget>(*_resourcesShared, nullptr);
+            setEditorWidget(std::move(editorWidget));
+        }
+        _currentEditorWidget->createNewMap();
+        Map* map = _currentEditorWidget->getMap();
+        if (map == nullptr) {
+            throw std::runtime_error("The editor did not create a map document");
+        }
+
+        std::string mapHeaderName = request->map.mapName;
+        std::transform(mapHeaderName.begin(), mapHeaderName.end(), mapHeaderName.begin(), [](unsigned char c) {
+            return static_cast<char>(std::toupper(c));
+        });
+        map->getMapFile().header.filename = mapHeaderName + ".MAP";
+
+        const auto bytesWritten = saveMapToFile(*_resourcesShared, map->getMapFile(), *destination);
+        if (!bytesWritten) {
+            throw std::runtime_error("The map writer reported that the file could not be saved");
+        }
+        map->setPath(*destination);
+
+        if (!project::FissionMapProjectStore::save(updatedProject, updatedMapProject, &error)) {
+            throw std::runtime_error(error.empty() ? "Could not write FISSION map files" : error);
+        }
+        registrationFilesWritten = true;
+
+        updateMapInfo(map);
+        showPanelsForMap();
+        _mapModified = false;
+        updateWindowTitle();
+        updateMapActions();
+        refreshCompleteness();
+        _statusLabel->setText(tr("Created project map %1 and updated its FISSION settings")
+            .arg(QString::fromStdString(request->map.mapName)));
+        *_activeProject = std::move(updatedProject);
+        refreshFileBrowser();
+    } catch (const std::exception& exception) {
+        if (registrationFilesWritten) {
+            std::string registrationRollbackError;
+            if (!project::FissionMapProjectStore::save(*_activeProject, *existing, &registrationRollbackError)) {
+                error = std::string(exception.what()) + "; additionally, the previous FISSION map settings could not be restored: " + registrationRollbackError;
+            }
+        }
+        {
+            std::error_code removeError;
+            std::filesystem::remove(*destination, removeError);
+        }
+        *_activeProject = originalProject;
+        std::string rollbackError;
+        if (!originalProject.save(&rollbackError)) {
+            if (!error.empty()) {
+                error += "; ";
+            } else {
+                error = exception.what();
+            }
+            error += "Additionally, the previous project descriptor could not be restored: " + rollbackError;
+        } else if (error.empty()) {
+            error = exception.what();
+        } else {
+            error = std::string(exception.what()) + "; " + error;
+        }
+        closeCurrentMap();
+        QtDialogs::showError(this, "Create FISSION Map Failed", QString::fromStdString(error));
+    }
+}
+
+void MainWindow::showNewProjectDialog() {
+    NewProjectDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    std::optional<project::Project> created = dialog.takeCreatedProject();
+    if (!created) {
+        return;
+    }
+
+    if (!prepareForProjectSwitch()) {
+        return;
+    }
+    _activeProject = std::move(created);
+    restoreExternalResourceSourcesForActiveProject();
+    rebuildGameResourcesFromSettings();
+    updateProjectActions();
+    updateWindowTitle();
+    recordLastProject(*_activeProject);
+    const std::u8string path = _activeProject->workspace().rootPath().u8string();
+    showStatusMessage(QStringLiteral("Created project '%1' at %2")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName),
+             QString::fromUtf8(reinterpret_cast<const char*>(path.data()), static_cast<qsizetype>(path.size()))));
+}
+
+void MainWindow::showOpenProjectDialog() {
+    QString startDirectory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    if (startDirectory.isEmpty()) {
+        startDirectory = QDir::homePath();
+    }
+    if (!_lastProjectRoot.isEmpty() && QDir(_lastProjectRoot).exists()) {
+        startDirectory = _lastProjectRoot;
+    }
+
+    const QString descriptorFile = QFileDialog::getOpenFileName(
+        this,
+        tr("Open MUCK Project"),
+        startDirectory,
+        tr("MUCK project descriptor (project.muck)"));
+    if (!descriptorFile.isEmpty()) {
+        openProjectAtPath(descriptorFile);
+    }
+}
+
+void MainWindow::openLastProject() {
+    if (_lastProjectRoot.isEmpty()) {
+        showOpenProjectDialog();
+        return;
+    }
+    openProjectAtPath(_lastProjectRoot);
+}
+
+void MainWindow::openProjectAtPath(const QString& selectedPath) {
+    if (selectedPath.isEmpty()) {
+        return;
+    }
+
+    const QByteArray utf8Path = selectedPath.toUtf8();
+    std::filesystem::path path = util::pathFromUtf8(
+        std::string_view(utf8Path.constData(), static_cast<std::size_t>(utf8Path.size())));
+    std::error_code ec;
+    std::filesystem::path workspaceRoot;
+    if (std::filesystem::is_directory(path, ec) && !ec) {
+        workspaceRoot = path;
+    } else if (path.filename() == "project.muck") {
+        workspaceRoot = path.parent_path();
+    } else {
+        QMessageBox::warning(this, tr("Invalid Project File"),
+            tr("Select the project's project.muck file."));
+        return;
+    }
+
+    std::string error;
+    std::optional<project::Project> opened = project::Project::open(workspaceRoot, &error);
+    if (!opened) {
+        QMessageBox::warning(this, tr("Could Not Open Project"),
+            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    std::error_code activeError;
+    const auto activeRoot = _activeProject
+        ? std::filesystem::weakly_canonical(_activeProject->workspace().rootPath(), activeError)
+        : std::filesystem::path{};
+    activeError.clear();
+    const auto openedRoot = std::filesystem::weakly_canonical(opened->workspace().rootPath(), activeError);
+    if (_activeProject && !activeError && !activeRoot.empty() && activeRoot == openedRoot) {
+        showStatusMessage(tr("Project '%1' is already open.")
+            .arg(QString::fromStdString(opened->descriptor().displayName)));
+        recordLastProject(*_activeProject);
+        return;
+    }
+
+    if (!prepareForProjectSwitch()) {
+        return;
+    }
+    const QString projectName = QString::fromStdString(opened->descriptor().displayName);
+    const std::u8string pathUtf8 = opened->workspace().rootPath().u8string();
+    _activeProject = std::move(opened);
+    restoreExternalResourceSourcesForActiveProject();
+    rebuildGameResourcesFromSettings();
+    updateProjectActions();
+    updateWindowTitle();
+    recordLastProject(*_activeProject);
+    showStatusMessage(tr("Opened project '%1' at %2")
+        .arg(projectName,
+             QString::fromUtf8(reinterpret_cast<const char*>(pathUtf8.data()), static_cast<qsizetype>(pathUtf8.size()))));
+}
+
+void MainWindow::recordLastProject(const project::Project& project) {
+    std::filesystem::path root = project.workspace().rootPath();
+    std::error_code ec;
+    const auto canonical = std::filesystem::weakly_canonical(root, ec);
+    if (!ec && !canonical.empty()) {
+        root = canonical;
+    } else {
+        root = std::filesystem::absolute(root, ec).lexically_normal();
+    }
+
+    const std::u8string rootUtf8 = root.u8string();
+    const QString rootString = QString::fromUtf8(
+        reinterpret_cast<const char*>(rootUtf8.data()), static_cast<qsizetype>(rootUtf8.size()));
+    QSettings settings;
+    settings.setValue(QStringLiteral("projects/last"), rootString);
+    settings.remove(QStringLiteral("projects/recent"));
+    refreshLastProject();
+}
+
+void MainWindow::refreshLastProject() {
+    QSettings settings;
+    QString storedRoot = settings.value(QStringLiteral("projects/last")).toString();
+
+    // Migrate the previous recent-project list once, retaining only its most recent entry.
+    if (storedRoot.isEmpty()) {
+        const QStringList oldRecentProjects = settings.value(QStringLiteral("projects/recent")).toStringList();
+        if (!oldRecentProjects.isEmpty()) {
+            storedRoot = oldRecentProjects.front();
+            settings.setValue(QStringLiteral("projects/last"), storedRoot);
+        }
+    }
+    settings.remove(QStringLiteral("projects/recent"));
+
+    _lastProjectRoot.clear();
+    _lastProjectName.clear();
+    if (!storedRoot.isEmpty()) {
+        const QByteArray utf8Path = storedRoot.toUtf8();
+        const auto root = util::pathFromUtf8(
+            std::string_view(utf8Path.constData(), static_cast<std::size_t>(utf8Path.size())));
+        std::string error;
+        const auto opened = project::Project::open(root, &error);
+        if (opened) {
+            std::error_code ec;
+            auto normalizedRoot = std::filesystem::weakly_canonical(opened->workspace().rootPath(), ec);
+            if (ec || normalizedRoot.empty()) {
+                normalizedRoot = opened->workspace().rootPath().lexically_normal();
+            }
+            const std::u8string normalizedUtf8 = normalizedRoot.u8string();
+            _lastProjectRoot = QString::fromUtf8(
+                reinterpret_cast<const char*>(normalizedUtf8.data()), static_cast<qsizetype>(normalizedUtf8.size()));
+            _lastProjectName = QString::fromStdString(opened->descriptor().displayName);
+            settings.setValue(QStringLiteral("projects/last"), _lastProjectRoot);
+        } else {
+            settings.remove(QStringLiteral("projects/last"));
+        }
+    }
+
+    const bool hasLastProject = !_lastProjectRoot.isEmpty();
+    if (_openLastProjectAction != nullptr) {
+        _openLastProjectAction->setEnabled(hasLastProject);
+        _openLastProjectAction->setToolTip(hasLastProject
+            ? tr("Reopen %1").arg(_lastProjectName)
+            : tr("No previously opened project is available"));
+    }
+    if (_welcomeWidget != nullptr) {
+        _welcomeWidget->setLastProject(_lastProjectName, hasLastProject);
+    }
+}
+
+void MainWindow::showFissionMapProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod()) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionMapProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, "Project Maps", QString::fromStdString(error));
+        return;
+    }
+
+    FissionMapProjectDialog dialog(_activeProject->descriptor(), *existing, _activeProject->workspace().rootPath(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const auto updated = dialog.takeUpdatedProject();
+    if (!updated) {
+        return;
+    }
+
+    if (!project::FissionMapProjectStore::save(*_activeProject, *updated, &error)) {
+        QtDialogs::showError(this, "Could Not Save Project Maps", QString::fromStdString(error));
+        return;
+    }
+
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION map and world-map settings for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
+void MainWindow::showFissionPrototypeProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionProtoProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Objects"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionPrototypeProjectDialog dialog(*_activeProject, *existing, *_resourcesShared, this);
+    dialog.exec();
+    if (dialog.changed()) {
+        _resourcesShared->files().refresh();
+        (void)_resourcesShared->rebuildFissionProtoRegistry();
+        (void)_resourcesShared->rebuildFissionMessageRegistry();
+        if (_objectPalettePanel) {
+            _objectPalettePanel->loadObjects();
+        }
+        refreshFileBrowser();
+        showStatusMessage(tr("Updated objects for '%1'.")
+            .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+    }
+}
+
+void MainWindow::showProjectPropertiesDialog() {
+    if (!_activeProject) {
+        return;
+    }
+
+    ProjectPropertiesDialog dialog(_activeProject->descriptor(), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    std::optional<project::ProjectDescriptor> updatedDescriptor = dialog.takeUpdatedDescriptor();
+    if (!updatedDescriptor) {
+        return;
+    }
+
+    try {
+        project::Project updated = project::Project::create(
+            std::move(*updatedDescriptor), _activeProject->workspace().rootPath());
+        std::string error;
+        if (!updated.save(&error)) {
+            QMessageBox::warning(this, tr("Could Not Save Project Properties"),
+                QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+            return;
+        }
+
+        _activeProject = std::move(updated);
+        updateProjectActions();
+        updateWindowTitle();
+        recordLastProject(*_activeProject);
+        refreshFileBrowser();
+        showStatusMessage(tr("Saved properties for project '%1'.")
+            .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+    } catch (const std::exception& exception) {
+        QMessageBox::warning(this, tr("Invalid Project Properties"), QString::fromUtf8(exception.what()));
+    }
+}
+
+void MainWindow::closeActiveProject() {
+    if (!_activeProject) {
+        return;
+    }
+
+    if (!prepareForProjectSwitch()) {
+        return;
+    }
+    const QString projectName = QString::fromStdString(_activeProject->descriptor().displayName);
+    _activeProject.reset();
+    restoreExternalResourceSourcesForActiveProject();
+    rebuildGameResourcesFromSettings();
+    updateProjectActions();
+    updateWindowTitle();
+    showStatusMessage(tr("Closed project '%1'.").arg(projectName));
+}
+
+void MainWindow::updateProjectActions() {
+    const bool hasProject = _activeProject.has_value();
+    if (_closeProjectAction != nullptr) {
+        _closeProjectAction->setEnabled(hasProject);
+    }
+    if (_projectPropertiesAction != nullptr) {
+        _projectPropertiesAction->setEnabled(hasProject);
+    }
+    if (_fissionMapProjectAction != nullptr) {
+        _fissionMapProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionProtoProjectAction != nullptr) {
+        _fissionProtoProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
 }
 
 void MainWindow::showPreferences() {
@@ -3634,17 +4656,9 @@ void MainWindow::connectOtherGames() {
     if (!_objectPalettePanel) {
         return;
     }
-    _objectPalettePanel->setOtherGameProviders(
-        [this](QString* note) {
-            QList<ObjectPalettePanel::OtherGame> games;
-            for (const auto& [id, label] : listOtherGames(note)) {
-                games.push_back({ id, label });
-            }
-            return games;
-        },
+    _objectPalettePanel->setOtherGameLayersProvider(
         [this](const QString& id, QString* error) -> std::optional<ObjectPalettePanel::OtherGameData> {
-            showStatusMessage("Reading the other game. The first time, finding the pieces Fallout 2 doesn't "
-                              "have takes a few seconds, up to a minute for a big game.");
+            showStatusMessage("Reading the other game's resource paths...");
             ModToolsRunner runner(ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->getPythonExecutable());
             const ModToolResult result = runner.runAndWait({ "source", id, "--new" });
             clearStatusMessage();
@@ -3656,41 +4670,969 @@ void MainWindow::connectOtherGames() {
             for (const auto& value : result.json.value("paths").toArray()) {
                 data.layers.emplace_back(value.toString().toStdU16String());
             }
-            const QJsonObject pieces = result.json.value("new").toObject();
-            for (auto it = pieces.constBegin(); it != pieces.constEnd(); ++it) {
-                auto& lines = data.newPieces[it.key()];
-                for (const auto& line : it.value().toArray()) {
-                    lines.insert(line.toInt());
-                }
-            }
             return data;
         });
-    _objectPalettePanel->setOwnPiecesProvider([this](QString* error) -> std::optional<std::map<QString, std::set<int>>> {
-        if (!modToolsConfigured()) {
-            *error = "Which pieces are your mod's own comes from its tools: set the mod folder in File > Preferences "
-                     "> Mod Tools.";
+
+}
+
+std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectInfo) {
+    if (!objectInfo.requiresProjectAdoption || objectInfo.resources == nullptr || objectInfo.pro == nullptr
+        || objectInfo.sourceVfsPath.empty()) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("The selected object is not a non-project object from All Mounted Resources."));
+        return std::nullopt;
+    }
+    if (!_activeProject || !_activeProject->isFissionMod()) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("Automatic object adoption requires an open FISSION mod project."));
+        return std::nullopt;
+    }
+
+    const project::Project& project = *_activeProject;
+    resource::GameResources& sourceResources = *objectInfo.resources;
+    const Pro& sourcePro = *objectInfo.pro;
+    const Pro::OBJECT_TYPE objectType = sourcePro.type();
+
+    // Critter adoption is intentionally deferred until MUCK can import and validate
+    // both combat-AI and script dependencies. Previewing and browsing critters remains
+    // supported; only copying them into a project is blocked here.
+    if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+        QtDialogs::showWarning(this, tr("Critter Adoption Not Yet Supported"),
+            tr("Critter adoption is deferred until MUCK supports importing and validating the required AI and script dependencies. The critter remains available for preview in All Mounted Resources."));
+        return std::nullopt;
+    }
+
+    project::FissionProtoType projectType;
+    std::string messageBlockKey;
+    switch (objectType) {
+        case Pro::OBJECT_TYPE::ITEM:
+            projectType = project::FissionProtoType::Item;
+            messageBlockKey = "item";
+            break;
+        case Pro::OBJECT_TYPE::CRITTER:
+            projectType = project::FissionProtoType::Critter;
+            messageBlockKey = "crit";
+            break;
+        case Pro::OBJECT_TYPE::SCENERY:
+            projectType = project::FissionProtoType::Scenery;
+            messageBlockKey = "scen";
+            break;
+        case Pro::OBJECT_TYPE::WALL:
+            projectType = project::FissionProtoType::Wall;
+            messageBlockKey = "wall";
+            break;
+        case Pro::OBJECT_TYPE::MISC:
+            projectType = project::FissionProtoType::Misc;
+            messageBlockKey = "misc";
+            break;
+        default:
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("This object type is not supported by the Object Palette adoption workflow."));
             return std::nullopt;
+    }
+
+    // Only ITEM, CRITTER, SCENERY and WALL PRO records contain the common SID
+    // field. MISC deliberately skips it in ProReader, leaving the in-memory
+    // field zeroed; interpreting that zero as a script ID would reject every
+    // miscellaneous prototype. Do not carry source-game script indices into
+    // the target project until script dependency adoption is implemented.
+    const bool hasScriptId = objectType == Pro::OBJECT_TYPE::ITEM
+        || objectType == Pro::OBJECT_TYPE::CRITTER
+        || objectType == Pro::OBJECT_TYPE::SCENERY
+        || objectType == Pro::OBJECT_TYPE::WALL;
+    if (hasScriptId && sourcePro.commonItemData.SID != 0xFFFFFFFFu) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("This external object references script ID %1. Script dependencies are not yet imported by Object Palette adoption, so the object was not added.")
+                .arg(sourcePro.commonItemData.SID));
+        return std::nullopt;
+    }
+
+    const auto prototypeMatchesTarget = [&](int32_t dependencyPid) {
+        if (dependencyPid < 0) {
+            return true;
         }
-        if (_settings->isBrowsingAnotherGame()) {
-            *error = "M.U.C.K. is open on another game, whose lists don't hold your mod's pieces.";
-            return std::nullopt;
+        try {
+            const auto sourcePath = sourceResources.protoPath(static_cast<uint32_t>(dependencyPid));
+            const auto targetPath = _resourcesShared->protoPath(static_cast<uint32_t>(dependencyPid));
+            const auto sourceBytes = sourceResources.files().readRawBytes(sourcePath);
+            const auto targetBytes = _resourcesShared->files().readRawBytes(targetPath);
+            return sourceBytes.has_value() && targetBytes.has_value() && *sourceBytes == *targetBytes;
+        } catch (const std::exception&) {
+            return false;
         }
-        ModToolsRunner runner(ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->getPythonExecutable());
-        const ModToolResult result = runner.runAndWait({ "own-pieces" });
-        if (!result.ok) {
-            *error = "Your mod's tools didn't list its own pieces: " + result.error;
-            return std::nullopt;
+    };
+    const auto elevatorMatchesTarget = [&](uint32_t elevatorType) {
+        if (elevatorType > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+            return false;
         }
-        std::map<QString, std::set<int>> pieces;
-        const QJsonObject folders = result.json.value("pieces").toObject();
-        for (auto it = folders.constBegin(); it != folders.constEnd(); ++it) {
-            auto& lines = pieces[it.key()];
-            for (const auto& line : it.value().toArray()) {
-                lines.insert(line.toInt());
+        const auto sourceElevator = sourceResources.fissionElevator(static_cast<int>(elevatorType));
+        const auto targetElevator = _resourcesShared->fissionElevator(static_cast<int>(elevatorType));
+        if (!sourceElevator || !targetElevator) {
+            return false;
+        }
+        const auto& left = *sourceElevator;
+        const auto& right = *targetElevator;
+        if (left.id != right.id || left.legacyId != right.legacyId || left.name != right.name
+            || left.backgroundFrmId != right.backgroundFrmId || left.panelFrmId != right.panelFrmId
+            || left.levelCount != right.levelCount || left.levelCount < 0
+            || left.levelCount > static_cast<int>(fission::FISSION_ELEVATOR_LEVEL_MAX)) {
+            return false;
+        }
+        for (int index = 0; index < left.levelCount; ++index) {
+            const auto& sourceLevel = left.levels[static_cast<std::size_t>(index)];
+            const auto& targetLevel = right.levels[static_cast<std::size_t>(index)];
+            if (sourceLevel.key != targetLevel.key
+                || sourceLevel.mapLookupName != targetLevel.mapLookupName
+                || sourceLevel.mapIndex != targetLevel.mapIndex
+                || sourceLevel.elevation != targetLevel.elevation
+                || sourceLevel.tile != targetLevel.tile
+                || sourceLevel.gaugePosition != targetLevel.gaugePosition
+                || sourceLevel.hasGaugePosition != targetLevel.hasGaugePosition) {
+                return false;
             }
         }
-        return pieces;
-    });
+        return true;
+    };
+
+    if (objectType == Pro::OBJECT_TYPE::ITEM && sourcePro.itemType() == Pro::ITEM_TYPE::WEAPON) {
+        if (!prototypeMatchesTarget(sourcePro.weaponData.ammoPID)
+            || !prototypeMatchesTarget(sourcePro.weaponData.projectilePID)) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("This weapon depends on ammunition or projectile prototypes that are not identical in the active target. Import those dependencies first; the weapon was not added."));
+            return std::nullopt;
+        }
+    } else if (objectType == Pro::OBJECT_TYPE::MISC && sourcePro.miscData.powerTypePid >= 0
+        && !prototypeMatchesTarget(sourcePro.miscData.powerTypePid)) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("This miscellaneous item depends on a power-source prototype that is not identical in the active target. Import that dependency first; the item was not added."));
+        return std::nullopt;
+    } else if (objectType == Pro::OBJECT_TYPE::SCENERY
+        && sourcePro.objectSubtypeId() == static_cast<unsigned>(Pro::SCENERY_TYPE::ELEVATOR)
+        && !elevatorMatchesTarget(sourcePro.sceneryData.elevatorData.elevatorType)) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("This elevator depends on an elevator definition that is missing or different in the active target. Import or recreate that elevator definition before adopting this object."));
+        return std::nullopt;
+    } else if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+        const int sourcePacketId = static_cast<int>(sourcePro.critterData.aiPacket);
+        const auto sourcePacket = sourceResources.fissionAiPacket(sourcePacketId);
+        const auto targetPacket = _resourcesShared->fissionAiPacket(sourcePacketId);
+        const auto samePacket = [](const AiPacket& left, const AiPacket& right) {
+            return left.packetNum == right.packetNum
+                && left.name == right.name
+                && left.aggression == right.aggression
+                && left.disposition == right.disposition
+                && left.runAwayMode == right.runAwayMode
+                && left.areaAttackMode == right.areaAttackMode
+                && left.bestWeapon == right.bestWeapon
+                && left.distance == right.distance
+                && left.secondaryFreq == right.secondaryFreq;
+        };
+        if (!sourcePacket || !targetPacket || !samePacket(sourcePacket->packet, targetPacket->packet)) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("This critter depends on a combat AI packet that is missing or different in the active target. AI dependencies must be imported before this critter can be adopted."));
+            return std::nullopt;
+        }
+    }
+
+    std::string error;
+    auto protoProject = project::FissionProtoProjectStore::load(project, &error);
+    if (!protoProject) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"), QString::fromStdString(error));
+        return std::nullopt;
+    }
+
+    const auto hash64 = [](std::string_view value) {
+        uint64_t hash = 14695981039346656037ull;
+        for (unsigned char ch : value) {
+            hash ^= ch;
+            hash *= 1099511628211ull;
+        }
+        return hash;
+    };
+    const auto safeMessageText = [](std::string value) {
+        QString text = QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+        text.replace(QLatin1Char('\r'), QLatin1Char(' '));
+        text.replace(QLatin1Char('\n'), QLatin1Char(' '));
+        text.replace(QLatin1Char('}'), QLatin1Char(')'));
+        text = text.simplified();
+        while (!text.isEmpty() && text.toUtf8().size() >= 1024) {
+            text.chop(1);
+        }
+        return text.toUtf8().toStdString();
+    };
+
+    std::filesystem::path sourceMountPath = objectInfo.externalMountPath;
+    if (sourceMountPath.empty()) {
+        const auto sourceInfo = sourceResources.files().sourceInfo(objectInfo.sourceVfsPath);
+        if (sourceInfo) {
+            sourceMountPath = sourceInfo->sourcePath;
+        }
+    }
+    if (sourceMountPath.empty()) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("MUCK could not identify the resource source containing this object."));
+        return std::nullopt;
+    }
+    std::error_code sourcePathError;
+    sourceMountPath = std::filesystem::weakly_canonical(sourceMountPath, sourcePathError);
+    if (sourcePathError) {
+        sourceMountPath = sourceMountPath.lexically_normal();
+    }
+    std::string sourceIdentity = sourceMountPath.generic_string();
+    sourceIdentity += "|" + objectInfo.sourceVfsPath.lexically_normal().generic_string();
+    sourceIdentity += "|" + std::to_string(static_cast<unsigned>(objectType));
+    const uint64_t sourceHash = hash64(sourceIdentity);
+    std::ostringstream sourceKeyStream;
+    sourceKeyStream << std::hex << std::setfill('0') << std::setw(16) << sourceHash;
+    const std::string sourceKey = sourceKeyStream.str();
+    const std::string legacyProtoName = "external_" + sourceKey;
+
+    (void)_resourcesShared->rebuildFissionProtoRegistry();
+    (void)_resourcesShared->rebuildFissionArtRegistry();
+    const auto existingRegistry = _resourcesShared->fissionPrototypes();
+    const std::string modName = project.descriptor().internalName;
+
+    const auto verifyExistingAdoption = [&](const project::FissionProtoDefinition& definition,
+                                             std::string& verificationError) -> std::optional<uint32_t> {
+        const uint32_t pid = fission::makeProtoPid(modName, definition.protoName, objectType);
+        const auto registeredPrototypes = _resourcesShared->fissionPrototypes(modName);
+        const auto registered = std::find_if(registeredPrototypes.begin(), registeredPrototypes.end(),
+            [pid, &definition, objectType](const fission::FissionProtoEntry& entry) {
+                return entry.pid == pid && entry.type == objectType && entry.protoName == definition.protoName;
+            });
+        if (registered == registeredPrototypes.end()) {
+            verificationError = "the existing project prototype is missing from the rebuilt FISSION registry";
+            return std::nullopt;
+        }
+
+        Pro* existingPro = nullptr;
+        try {
+            existingPro = _resourcesShared->loadPro(pid);
+        } catch (const std::exception& exception) {
+            verificationError = exception.what();
+            return std::nullopt;
+        }
+        if (existingPro == nullptr || static_cast<uint32_t>(existingPro->header.PID) != pid) {
+            verificationError = "the existing project prototype could not be loaded with its generated PID";
+            return std::nullopt;
+        }
+
+        const int nameMessageId = static_cast<int>(existingPro->header.message_id);
+        const auto nameMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId);
+        const auto descriptionMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId + 1);
+        if (!nameMessage || !descriptionMessage
+            || nameMessage->text != definition.displayName || descriptionMessage->text != definition.description) {
+            verificationError = "the existing project's prototype name/description messages are missing or inconsistent";
+            return std::nullopt;
+        }
+
+        std::vector<uint32_t> requiredFids{ static_cast<uint32_t>(existingPro->header.FID) };
+        if (objectType == Pro::OBJECT_TYPE::ITEM) {
+            requiredFids.push_back(static_cast<uint32_t>(existingPro->commonItemData.inventoryFID));
+            if (existingPro->itemType() == Pro::ITEM_TYPE::ARMOR) {
+                requiredFids.push_back(static_cast<uint32_t>(existingPro->armorData.armorMaleFID));
+                requiredFids.push_back(static_cast<uint32_t>(existingPro->armorData.armorFemaleFID));
+            }
+        } else if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+            requiredFids.push_back(existingPro->critterData.headFID);
+        }
+
+        for (const uint32_t fid : requiredFids) {
+            if (fid == 0xFFFFFFFFu) {
+                continue;
+            }
+            try {
+                const std::filesystem::path artPath = _resourcesShared->frmResolver().resolve(fid);
+                if (!_resourcesShared->files().readRawBytes(artPath)) {
+                    verificationError = "an existing project's required FRM cannot be read: " + artPath.generic_string();
+                    return std::nullopt;
+                }
+            } catch (const std::exception& exception) {
+                verificationError = exception.what();
+                return std::nullopt;
+            }
+        }
+        return pid;
+    };
+
+    const auto existingSource = std::find_if(protoProject->prototypes.begin(), protoProject->prototypes.end(),
+        [&sourceKey, projectType](const project::FissionProtoDefinition& definition) {
+            return definition.type == projectType && definition.sourceKey == sourceKey;
+        });
+    if (existingSource != protoProject->prototypes.end()) {
+        const auto relative = project::fissionProtoRelativePath(projectType, existingSource->protoName);
+        const auto path = relative ? project.workspace().resolveContentPath(*relative) : std::nullopt;
+        std::error_code pathError;
+        if (!path || !project.workspace().isSafeContentPath(*path)
+            || !std::filesystem::is_regular_file(*path, pathError) || pathError) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("This external object is already registered in the project, but its prototype file is missing or inaccessible. Repair the existing project entry before importing it again."));
+            return std::nullopt;
+        }
+        std::string verificationError;
+        const auto existingPid = verifyExistingAdoption(*existingSource, verificationError);
+        if (!existingPid) {
+            QtDialogs::showWarning(this, tr("Cannot Reuse Imported Object"),
+                tr("This object is already registered, but its prototype, messages or artwork are incomplete. Repair the project entry before using it again.\n\n%1")
+                    .arg(QString::fromStdString(verificationError)));
+            return std::nullopt;
+        }
+        return existingPid;
+    }
+
+    // Projects created before sourceKey metadata used external_<source-hash> as
+    // the prototype name. Recognize that legacy identity so re-importing the same
+    // resource does not create a second prototype or change its already-used PID.
+    const auto legacySource = std::find_if(protoProject->prototypes.begin(), protoProject->prototypes.end(),
+        [&legacyProtoName, projectType](const project::FissionProtoDefinition& definition) {
+            return definition.type == projectType && definition.protoName == legacyProtoName
+                && definition.sourceKey.empty();
+        });
+    if (legacySource != protoProject->prototypes.end()) {
+        const auto relative = project::fissionProtoRelativePath(projectType, legacySource->protoName);
+        const auto path = relative ? project.workspace().resolveContentPath(*relative) : std::nullopt;
+        std::error_code pathError;
+        if (!path || !project.workspace().isSafeContentPath(*path)
+            || !std::filesystem::is_regular_file(*path, pathError) || pathError) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("MUCK found an older imported-object registration, but its prototype file is missing or inaccessible. Repair the existing project entry before importing it again."));
+            return std::nullopt;
+        }
+        std::string verificationError;
+        const auto existingPid = verifyExistingAdoption(*legacySource, verificationError);
+        if (!existingPid) {
+            QtDialogs::showWarning(this, tr("Cannot Reuse Imported Object"),
+                tr("MUCK found an older imported-object registration, but its prototype, messages or artwork are incomplete. Repair the project entry before using it again.\n\n%1")
+                    .arg(QString::fromStdString(verificationError)));
+            return std::nullopt;
+        }
+        legacySource->sourceKey = sourceKey;
+        if (!project::FissionProtoProjectStore::save(project, *protoProject, &error)) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("MUCK found the previously imported object but could not update its source identity: %1")
+                    .arg(QString::fromStdString(error)));
+            return std::nullopt;
+        }
+        return existingPid;
+    }
+
+    // FISSION hashes modName:protoName to make the runtime PID. Keep the source
+    // .pro filename stem as the natural prototype name whenever it is available;
+    // only add a deterministic suffix when this project already uses that name.
+    const std::string baseProtoName = project::makeFissionProtoName(objectInfo.sourceVfsPath.stem().string());
+    std::string protoName;
+    uint32_t newPid = 0;
+    for (unsigned suffix = 0; suffix < 10000; ++suffix) {
+        std::string candidate = baseProtoName;
+        if (suffix != 0) {
+            std::string suffixText = "_" + sourceKey.substr(0, 8);
+            if (suffix > 1) {
+                suffixText += "_" + std::to_string(suffix - 1);
+            }
+            const std::size_t maxBaseLength = 127 - suffixText.size();
+            candidate = baseProtoName.substr(0, maxBaseLength) + suffixText;
+        }
+
+        const bool nameUsed = std::any_of(protoProject->prototypes.begin(), protoProject->prototypes.end(),
+            [&candidate, projectType](const project::FissionProtoDefinition& definition) {
+                return definition.type == projectType
+                    && lowerAscii(definition.protoName) == lowerAscii(candidate);
+            });
+        if (nameUsed) {
+            continue;
+        }
+
+        const uint32_t candidatePid = fission::makeProtoPid(modName, candidate, objectType);
+        const bool pidUsed = std::any_of(existingRegistry.begin(), existingRegistry.end(),
+            [candidatePid, &modName, &candidate](const fission::FissionProtoEntry& entry) {
+                return entry.pid == candidatePid && (entry.modName != modName || entry.protoName != candidate);
+            });
+        const auto relative = project::fissionProtoRelativePath(projectType, candidate);
+        const auto path = relative ? project.workspace().resolveContentPath(*relative) : std::nullopt;
+        std::error_code pathError;
+        if (pidUsed || !path || !project.workspace().isSafeContentPath(*path)
+            || std::filesystem::exists(*path, pathError) || pathError) {
+            continue;
+        }
+        protoName = candidate;
+        newPid = candidatePid;
+        break;
+    }
+    if (protoName.empty() || newPid == 0) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("MUCK could not allocate a unique FISSION prototype identity for this object."));
+        return std::nullopt;
+    }
+
+    const auto blockBase = fission::makeMessageBlockBaseId(
+        fission::MessageBlockType::PROTO, modName, messageBlockKey);
+    if (blockBase == 0) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("MUCK could not allocate the prototype's name and description message IDs."));
+        return std::nullopt;
+    }
+    const std::size_t localMessageIndex = static_cast<std::size_t>(std::count_if(
+        protoProject->prototypes.begin(), protoProject->prototypes.end(), [projectType](const auto& definition) {
+            return definition.type == projectType;
+        }));
+
+    auto sourceMessage = [&](uint32_t id) -> std::string {
+        if (fission::isModProtoPid(static_cast<uint32_t>(sourcePro.header.PID))) {
+            if (const auto message = sourceResources.fissionProtoMessage(objectType, static_cast<int>(id));
+                message && !message->text.empty()) {
+                return message->text;
+            }
+        }
+        if (const Msg* messages = ProHelper::msgFile(sourceResources, objectType); messages != nullptr) {
+            const auto found = messages->getMessages().find(static_cast<int>(id));
+            if (found != messages->getMessages().end()) {
+                return found->second.text;
+            }
+        }
+        return {};
+    };
+
+    std::string displayName = sourceMessage(sourcePro.header.message_id);
+    if (displayName.empty()) {
+        displayName = objectInfo.displayName.toUtf8().toStdString();
+    }
+    if (displayName.empty() || displayName == objectInfo.proFileName.toStdString()) {
+        displayName = objectInfo.proFileName.toStdString();
+        if (displayName.ends_with(".pro")) {
+            displayName.resize(displayName.size() - 4);
+        }
+    }
+    std::string description = sourceMessage(sourcePro.header.message_id + 1u);
+    displayName = safeMessageText(std::move(displayName));
+    description = safeMessageText(std::move(description));
+    if (displayName.empty()) {
+        displayName = protoName;
+    }
+
+    struct PendingArtFile {
+        std::filesystem::path relativePath;
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<PendingArtFile> pendingArtFiles;
+    std::map<std::string, std::vector<std::string>> artListEntries;
+    std::map<std::string, std::string> assetStemBySource;
+    std::set<std::pair<unsigned, int>> pendingArtSlots;
+    static constexpr std::array<std::string_view, 11> artCategories{
+        "items", "critters", "scenery", "walls", "tiles", "misc", "intrface", "inven", "heads", "backgrnd", "skilldex"
+    };
+    static constexpr char headAnimation1[] = "gggnnnbbbgnb";
+    static constexpr char headAnimation2[] = "vfngfbnfvppp";
+
+    auto readSourceBytes = [&](const std::filesystem::path& path) -> std::optional<std::vector<uint8_t>> {
+        const auto bytes = sourceResources.files().readRawBytes(path);
+        if (!bytes) {
+            return std::nullopt;
+        }
+        // Do not commit an art dependency that exists as bytes but is not a usable FRM.
+        // Critter/head imports may copy several related animation files, so validate each one.
+        if (resource::hasFrmExtension(path.generic_string())) {
+            try {
+                if (!sourceResources.repository().load<Frm>(path)) {
+                    return std::nullopt;
+                }
+            } catch (const std::exception& e) {
+                spdlog::warn("MainWindow: rejected malformed reference FRM '{}': {}", path.generic_string(), e.what());
+                return std::nullopt;
+            }
+        }
+        return bytes;
+    };
+    auto allocateArtStem = [&](unsigned typeValue, const std::string& identity) -> std::optional<std::string> {
+        for (unsigned attempt = 0; attempt < 4096; ++attempt) {
+            const std::string stem = "muck_" + [&]() {
+                std::ostringstream hashText;
+                hashText << std::hex << std::setfill('0') << std::setw(12) << (hash64(identity) & 0xFFFFFFFFFFFFull);
+                return hashText.str();
+            }() + (attempt == 0 ? std::string{} : "_" + std::to_string(attempt));
+            const int index = fission::makeArtIndex(stem);
+            if (pendingArtSlots.contains({ typeValue, index })) {
+                continue;
+            }
+            const uint32_t probeFid = 0x80000000u
+                | (static_cast<uint32_t>(typeValue) << 24)
+                | static_cast<uint32_t>(index - fission::MOD_ART_START);
+            bool occupied = false;
+            try {
+                (void)_resourcesShared->frmResolver().resolve(probeFid);
+                occupied = true;
+            } catch (const std::exception& e) {
+                // An absent registry entry is free; a registered-but-unusable (for example PNG)
+                // slot is still occupied and must not be overwritten by this import.
+                occupied = std::string_view(e.what()).find("is not registered") == std::string_view::npos;
+            }
+            if (!occupied) {
+                pendingArtSlots.emplace(typeValue, index);
+                return stem;
+            }
+        }
+        return std::nullopt;
+    };
+
+    auto importArtForFid = [&](uint32_t sourceFid) -> std::optional<uint32_t> {
+        if (sourceFid == 0xFFFFFFFFu) {
+            return sourceFid;
+        }
+        const unsigned typeValue = (sourceFid & 0x0F000000u) >> 24;
+        if (typeValue >= artCategories.size()) {
+            return std::nullopt;
+        }
+        std::filesystem::path resolvedPath;
+        try {
+            resolvedPath = sourceResources.frmResolver().resolve(sourceFid);
+        } catch (const std::exception& e) {
+            spdlog::warn("MainWindow: could not resolve reference art FID 0x{:08X}: {}", sourceFid, e.what());
+            return std::nullopt;
+        }
+        const std::string filename = resolvedPath.filename().string();
+        const std::string extension = resolvedPath.extension().string();
+        const auto requestedBytes = readSourceBytes(resolvedPath);
+        if (!requestedBytes) {
+            return std::nullopt;
+        }
+        const auto equalFilename = [](std::string_view left, std::string_view right) {
+            if (left.size() != right.size()) return false;
+            for (std::size_t i = 0; i < left.size(); ++i) {
+                const auto lower = [](unsigned char ch) {
+                    return ch >= 'A' && ch <= 'Z' ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+                };
+                if (lower(static_cast<unsigned char>(left[i])) != lower(static_cast<unsigned char>(right[i]))) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        std::string originalBase = resolvedPath.stem().string();
+        std::filesystem::path sourceBasePath = resolvedPath.parent_path() / originalBase;
+        std::string variantSuffix;
+
+        if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
+            if (originalBase.size() <= 2) {
+                return std::nullopt;
+            }
+            originalBase.resize(originalBase.size() - 2);
+            sourceBasePath = resolvedPath.parent_path() / originalBase;
+        } else if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
+            const uint32_t animation = (sourceFid & 0x00FF0000u) >> 16;
+            const uint32_t weapon = (sourceFid & 0x0000F000u) >> 12;
+            if (animation >= sizeof(headAnimation1) - 1) {
+                return std::nullopt;
+            }
+            variantSuffix.push_back(headAnimation1[animation]);
+            if (headAnimation2[animation] == 'f') {
+                variantSuffix.push_back('f');
+                variantSuffix += std::to_string(weapon);
+            } else {
+                variantSuffix.push_back(headAnimation2[animation]);
+            }
+            if (!originalBase.ends_with(variantSuffix)) {
+                return std::nullopt;
+            }
+            originalBase.resize(originalBase.size() - variantSuffix.size());
+            sourceBasePath = resolvedPath.parent_path() / originalBase;
+        }
+
+        const std::string assetIdentity = sourceIdentity + "|art|" + std::to_string(typeValue)
+            + "|" + sourceBasePath.lexically_normal().generic_string();
+        std::string newStem;
+        const auto existingStem = assetStemBySource.find(assetIdentity);
+        if (existingStem != assetStemBySource.end()) {
+            newStem = existingStem->second;
+        } else {
+            const auto allocated = allocateArtStem(typeValue, assetIdentity);
+            if (!allocated) {
+                return std::nullopt;
+            }
+            newStem = *allocated;
+            assetStemBySource.emplace(assetIdentity, newStem);
+
+            const std::string category(artCategories[typeValue]);
+            bool copiedRequestedAsset = false;
+            if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
+                const std::string sourceBase = originalBase;
+                for (const auto& file : sourceResources.files().list("art/critters/*")) {
+                    const std::string sourceFilename = file.filename().string();
+                    if (!CritterFrmResolver::matchesCritterBase(sourceBase, sourceFilename)) {
+                        continue;
+                    }
+                    const auto bytes = readSourceBytes(file);
+                    if (!bytes) {
+                        continue;
+                    }
+                    const std::string tail = sourceFilename.substr(sourceBase.size());
+                    pendingArtFiles.push_back({ std::filesystem::path("art/critters") / (newStem + tail), *bytes });
+                    if (equalFilename(sourceFilename, filename)) {
+                        copiedRequestedAsset = true;
+                    }
+                }
+                if (!copiedRequestedAsset) {
+                    const std::string tail = filename.substr(originalBase.size());
+                    pendingArtFiles.push_back({ std::filesystem::path("art/critters") / (newStem + tail), *requestedBytes });
+                    copiedRequestedAsset = true;
+                }
+            } else if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
+                for (uint32_t animation = 0; animation < sizeof(headAnimation1) - 1; ++animation) {
+                    const uint32_t weaponEnd = headAnimation2[animation] == 'f' ? 16u : 1u;
+                    for (uint32_t weapon = 0; weapon < weaponEnd; ++weapon) {
+                        std::string suffix(1, headAnimation1[animation]);
+                        if (headAnimation2[animation] == 'f') {
+                            suffix += "f" + std::to_string(weapon);
+                        } else {
+                            suffix.push_back(headAnimation2[animation]);
+                        }
+                        const std::filesystem::path candidate = resolvedPath.parent_path() / (originalBase + suffix + ".frm");
+                        const auto bytes = readSourceBytes(candidate);
+                        if (!bytes) {
+                            continue;
+                        }
+                        pendingArtFiles.push_back({ std::filesystem::path("art/heads") / (newStem + suffix + ".frm"), *bytes });
+                        if (equalFilename(candidate.filename().string(), filename)) {
+                            copiedRequestedAsset = true;
+                        }
+                    }
+                }
+                if (!copiedRequestedAsset) {
+                    pendingArtFiles.push_back({
+                        std::filesystem::path("art/heads") / (newStem + variantSuffix + extension), *requestedBytes });
+                    copiedRequestedAsset = true;
+                }
+            } else {
+                const std::string token = newStem + extension;
+                pendingArtFiles.push_back({ std::filesystem::path("art") / category / token, *requestedBytes });
+                artListEntries[category].push_back(token);
+                copiedRequestedAsset = true;
+            }
+
+            if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)
+                || typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
+                artListEntries[category].push_back(newStem);
+            }
+            if (!copiedRequestedAsset) {
+                return std::nullopt;
+            }
+        }
+
+        const int index = fission::makeArtIndex(newStem);
+        const uint32_t remapped = (sourceFid & ~0x0FFFu)
+            | static_cast<uint32_t>(index - fission::MOD_ART_START)
+            | 0x80000000u;
+        return remapped;
+    };
+
+    Pro adoptedPro = sourcePro;
+    adoptedPro.header.PID = static_cast<int32_t>(newPid);
+    adoptedPro.header.message_id = blockBase + static_cast<uint32_t>(localMessageIndex * 2);
+    auto remapField = [&](int32_t& field) -> bool {
+        const auto remapped = importArtForFid(static_cast<uint32_t>(field));
+        if (!remapped) return false;
+        field = static_cast<int32_t>(*remapped);
+        return true;
+    };
+    if (!remapField(adoptedPro.header.FID)) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("MUCK could not copy the object's main FRM artwork from the external resource."));
+        return std::nullopt;
+    }
+    if (objectType == Pro::OBJECT_TYPE::ITEM) {
+        if (!remapField(adoptedPro.commonItemData.inventoryFID)) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("MUCK could not copy the object's inventory artwork from the external resource."));
+            return std::nullopt;
+        }
+        if (sourcePro.itemType() == Pro::ITEM_TYPE::ARMOR) {
+            if (!remapField(adoptedPro.armorData.armorMaleFID)
+                || !remapField(adoptedPro.armorData.armorFemaleFID)) {
+                QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                    tr("MUCK could not copy the armor artwork from the external resource."));
+                return std::nullopt;
+            }
+        }
+    } else if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+        const auto remapped = importArtForFid(adoptedPro.critterData.headFID);
+        if (!remapped) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("MUCK could not copy the critter's head artwork from the external resource."));
+            return std::nullopt;
+        }
+        adoptedPro.critterData.headFID = *remapped;
+    }
+
+    const auto protoRelative = project::fissionProtoRelativePath(projectType, protoName);
+    const auto protoPath = protoRelative ? project.workspace().resolveContentPath(*protoRelative) : std::nullopt;
+    if (!protoPath || !project.workspace().isSafeContentPath(*protoPath)) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("The generated prototype path is not safe inside the project workspace."));
+        return std::nullopt;
+    }
+
+    std::vector<std::filesystem::path> createdFiles;
+    std::map<std::filesystem::path, std::optional<std::string>> originalArtLists;
+    auto rollbackFiles = [&]() {
+        for (auto it = originalArtLists.rbegin(); it != originalArtLists.rend(); ++it) {
+            std::error_code ec;
+            if (it->second) {
+                std::filesystem::create_directories(it->first.parent_path(), ec);
+                std::ofstream restore(it->first, std::ios::binary | std::ios::trunc);
+                if (restore) {
+                    restore.write(it->second->data(), static_cast<std::streamsize>(it->second->size()));
+                }
+            } else {
+                std::filesystem::remove(it->first, ec);
+            }
+        }
+        for (auto it = createdFiles.rbegin(); it != createdFiles.rend(); ++it) {
+            std::error_code ec;
+            std::filesystem::remove(*it, ec);
+        }
+    };
+    auto writeBytes = [&](const std::filesystem::path& path, const std::vector<uint8_t>& bytes) -> bool {
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec || std::filesystem::exists(path, ec) || ec) {
+            return false;
+        }
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        if (!output) return false;
+        output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        output.close();
+        if (!output) {
+            std::filesystem::remove(path, ec);
+            return false;
+        }
+        createdFiles.push_back(path);
+        return true;
+    };
+
+    for (const PendingArtFile& artFile : pendingArtFiles) {
+        const auto destination = project.workspace().resolveContentPath(artFile.relativePath.generic_string());
+        if (!destination || !project.workspace().isSafeContentPath(*destination)
+            || !writeBytes(*destination, artFile.bytes)) {
+            rollbackFiles();
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("MUCK could not write the object's artwork into the project."));
+            return std::nullopt;
+        }
+    }
+
+    for (const auto& [category, tokens] : artListEntries) {
+        const std::filesystem::path relative = std::filesystem::path("art") / category / (category + "_" + modName + ".lst");
+        const auto destination = project.workspace().resolveContentPath(relative.generic_string());
+        if (!destination || !project.workspace().isSafeContentPath(*destination)) {
+            rollbackFiles();
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("The generated artwork list path is not safe inside the project workspace."));
+            return std::nullopt;
+        }
+        std::optional<std::string> original;
+        std::error_code ec;
+        if (std::filesystem::exists(*destination, ec) && !ec) {
+            std::ifstream input(*destination, std::ios::binary);
+            if (!input) {
+                rollbackFiles();
+                QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                    tr("MUCK could not read the project's existing artwork list."));
+                return std::nullopt;
+            }
+            original = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        } else if (ec) {
+            rollbackFiles();
+            return std::nullopt;
+        }
+        originalArtLists.emplace(*destination, original);
+        std::string contents = original.value_or(std::string{});
+        for (const std::string& token : tokens) {
+            if (!contents.empty() && contents.back() != '\n' && contents.back() != '\r') {
+                contents.push_back('\n');
+            }
+            contents += token + "\n";
+        }
+        const std::filesystem::path temporary(destination->string() + ".muck-tmp");
+        std::filesystem::create_directories(destination->parent_path(), ec);
+        if (ec) {
+            rollbackFiles();
+            return std::nullopt;
+        }
+        {
+            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+            if (!output) {
+                rollbackFiles();
+                return std::nullopt;
+            }
+            output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+            output.close();
+            if (!output) {
+                std::filesystem::remove(temporary, ec);
+                rollbackFiles();
+                return std::nullopt;
+            }
+        }
+        if (std::filesystem::exists(*destination, ec) && !ec) {
+            std::filesystem::remove(*destination, ec);
+            if (ec) {
+                std::filesystem::remove(temporary, ec);
+                rollbackFiles();
+                return std::nullopt;
+            }
+        }
+        std::filesystem::rename(temporary, *destination, ec);
+        if (ec) {
+            std::filesystem::remove(temporary, ec);
+            rollbackFiles();
+            return std::nullopt;
+        }
+    }
+
+    ProWriter writer;
+    try {
+        writer.openFile(*protoPath, false);
+        createdFiles.push_back(*protoPath);
+        adoptedPro.setPath(*protoPath);
+        if (!writer.write(adoptedPro)) {
+            throw std::runtime_error("the PRO writer reported a failure");
+        }
+        writer.flush();
+    } catch (const FileExistsException& e) {
+        // A file appeared after the unique-path check. It is not ours to remove.
+        rollbackFiles();
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("The generated project prototype path is already occupied: %1").arg(QString::fromStdString(e.filePath().string())));
+        return std::nullopt;
+    } catch (const std::exception& e) {
+        if (std::find(createdFiles.begin(), createdFiles.end(), *protoPath) == createdFiles.end()) {
+            std::error_code cleanupError;
+            std::filesystem::remove(*protoPath, cleanupError);
+        }
+        rollbackFiles();
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("MUCK could not write the new project prototype: %1").arg(QString::fromUtf8(e.what())));
+        return std::nullopt;
+    }
+
+    const project::FissionProtoProject previousProtoProject = *protoProject;
+    project::FissionProtoDefinition definition;
+    definition.type = projectType;
+    definition.protoName = protoName;
+    definition.displayName = displayName;
+    definition.description = description;
+    definition.sourceKey = sourceKey;
+    protoProject->prototypes.push_back(std::move(definition));
+    if (!project::FissionProtoProjectStore::save(project, *protoProject, &error)) {
+        rollbackFiles();
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"), QString::fromStdString(error));
+        return std::nullopt;
+    }
+
+    const auto refreshAdoptionResources = [&]() {
+        _resourcesShared->files().refresh();
+        _resourcesShared->repository().forget(std::filesystem::path(*protoRelative));
+        for (const PendingArtFile& artFile : pendingArtFiles) {
+            _resourcesShared->repository().forget(artFile.relativePath);
+        }
+        for (const auto& [category, tokens] : artListEntries) {
+            (void)tokens;
+            const std::string relative = "art/" + category + "/" + category + "_" + modName + ".lst";
+            _resourcesShared->repository().forget(relative);
+        }
+        (void)_resourcesShared->rebuildFissionProtoRegistry();
+        (void)_resourcesShared->rebuildFissionArtRegistry();
+        (void)_resourcesShared->rebuildFissionMessageRegistry();
+    };
+
+    refreshAdoptionResources();
+
+    std::string verificationError;
+    try {
+        const auto registeredPrototypes = _resourcesShared->fissionPrototypes(modName);
+        const auto registered = std::find_if(registeredPrototypes.begin(), registeredPrototypes.end(),
+            [newPid, &protoName](const fission::FissionProtoEntry& entry) {
+                return entry.pid == newPid && entry.protoName == protoName;
+            });
+        if (registered == registeredPrototypes.end()) {
+            verificationError = "the new prototype was not found in the rebuilt FISSION prototype registry";
+        } else {
+            Pro* loadedPrototype = _resourcesShared->loadPro(newPid);
+            if (loadedPrototype == nullptr || static_cast<uint32_t>(loadedPrototype->header.PID) != newPid) {
+                verificationError = "the new prototype could not be loaded back through the project resource system";
+            }
+        }
+
+        if (verificationError.empty()) {
+            const int nameMessageId = static_cast<int>(adoptedPro.header.message_id);
+            const auto nameMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId);
+            const auto descriptionMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId + 1);
+            if (!nameMessage || !descriptionMessage
+                || nameMessage->text != displayName || descriptionMessage->text != description) {
+                verificationError = "the prototype's generated name/description messages did not resolve from the project";
+            }
+        }
+
+        if (verificationError.empty()) {
+            std::vector<uint32_t> requiredFids{ static_cast<uint32_t>(adoptedPro.header.FID) };
+            if (objectType == Pro::OBJECT_TYPE::ITEM) {
+                requiredFids.push_back(static_cast<uint32_t>(adoptedPro.commonItemData.inventoryFID));
+                if (sourcePro.itemType() == Pro::ITEM_TYPE::ARMOR) {
+                    requiredFids.push_back(static_cast<uint32_t>(adoptedPro.armorData.armorMaleFID));
+                    requiredFids.push_back(static_cast<uint32_t>(adoptedPro.armorData.armorFemaleFID));
+                }
+            } else if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+                requiredFids.push_back(adoptedPro.critterData.headFID);
+            }
+
+            for (const uint32_t fid : requiredFids) {
+                const std::filesystem::path artPath = _resourcesShared->frmResolver().resolve(fid);
+                if (!_resourcesShared->files().readRawBytes(artPath)) {
+                    verificationError = "a remapped FRM could not be read back from the project: " + artPath.generic_string();
+                    break;
+                }
+            }
+        }
+
+        if (verificationError.empty()) {
+            for (const PendingArtFile& artFile : pendingArtFiles) {
+                if (!_resourcesShared->files().readRawBytes(artFile.relativePath)) {
+                    verificationError = "an imported artwork dependency could not be read back from the project: "
+                        + artFile.relativePath.generic_string();
+                    break;
+                }
+            }
+        }
+    } catch (const std::exception& exception) {
+        verificationError = exception.what();
+    }
+
+    if (!verificationError.empty()) {
+        std::string restoreError;
+        const bool metadataRestored = project::FissionProtoProjectStore::save(
+            project, previousProtoProject, &restoreError);
+        if (metadataRestored) {
+            rollbackFiles();
+            refreshAdoptionResources();
+        } else {
+            spdlog::critical("Object Palette adoption verification failed ('{}') and project metadata rollback failed ('{}'). Imported files were retained to avoid leaving the project registry pointing at removed files.",
+                verificationError, restoreError);
+        }
+        QtDialogs::showWarning(this, tr("Object Adoption Failed"),
+            metadataRestored
+                ? tr("MUCK imported the object but could not verify it through the project resource system. The import was rolled back.\n\n%1")
+                    .arg(QString::fromStdString(verificationError))
+                : tr("MUCK could not verify the imported object, and could not restore the previous project registry. The imported files were retained to avoid breaking the project.\n\nVerification: %1\n\nRollback: %2")
+                    .arg(QString::fromStdString(verificationError), QString::fromStdString(restoreError)));
+        return std::nullopt;
+    }
+
+    if (_objectPalettePanel) {
+        _objectPalettePanel->refreshObjects();
+    }
+    const QString message = tr("Added %1 to the project as %2 (PID 0x%3).")
+        .arg(QString::fromStdString(displayName), QString::fromStdString(protoName))
+        .arg(newPid, 8, 16, QLatin1Char('0'));
+    showStatusMessage(message);
+    spdlog::info("{}", message.toStdString());
+    return newPid;
 }
 
 std::optional<uint32_t> MainWindow::bringInFromOtherGame(const QString& source, uint32_t sourcePid) {
@@ -3930,6 +5872,8 @@ void MainWindow::showMapBrowserDialog() {
         if (game.isEmpty()) {
             dataPaths = _settings->getDataPaths();
             util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
+            const auto projectPaths = activeProjectResourcePaths();
+            dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
         } else {
             const auto picked = std::find_if(others.begin(), others.end(), [&game](const auto& g) { return g.id == game; });
             const QString label = picked != others.end() ? picked->label : game;

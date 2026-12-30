@@ -19,6 +19,8 @@ public:
 
     static Lst* lstFile(resource::GameResources& resources, uint32_t PID);
 
+    /// Resolve a master-game PID through its vanilla .lst. Runtime callers that
+    /// may receive FISSION mod PIDs should use GameResources::protoPath() instead.
     static std::string basePath(resource::GameResources& resources, uint32_t PID);
 };
 

@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "Application.h"
 #include "ui/Settings.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "util/GameDataPathResolver.h"
@@ -75,8 +76,15 @@ TEST_CASE("Preferences leaves the data paths alone when one already holds a game
     const auto listedGame = makeInstall(root / "Fallout 2");
     const auto otherGame = makeInstall(root / "Other Fallout 2");
 
+    auto expectedPaths = geck::util::expandDataPaths({ listedGame });
+    // SettingsDialog always keeps the editor's bundled resources mounted as a fallback.
+    // Include that default in the starting configuration so this test isolates whether the
+    // Game Location is incorrectly added when a configured data path already holds a game.
+    geck::util::ensureFallbackDataPath(expectedPaths, geck::Application::getResourcesPath());
+
     auto settings = std::make_shared<geck::Settings>();
-    settings->setDataPaths(geck::util::expandDataPaths({ listedGame }));
+    settings->setDataPaths(expectedPaths);
+    expectedPaths = settings->getDataPaths();
     settings->setGameDataDirectory(otherGame);
 
     geck::SettingsDialog dialog(settings);
@@ -85,7 +93,10 @@ TEST_CASE("Preferences leaves the data paths alone when one already holds a game
     REQUIRE(QMetaObject::invokeMethod(&dialog, "onApply"));
 
     const auto saved = settings->getDataPaths();
-    CHECK(saved.size() == 3);
+    CHECK(saved.size() == expectedPaths.size());
+    for (const auto& path : expectedPaths) {
+        CHECK(lists(saved, path));
+    }
     CHECK(lists(saved, listedGame / "master.dat"));
     CHECK_FALSE(lists(saved, otherGame / "master.dat"));
     CHECK_FALSE(lists(saved, otherGame));

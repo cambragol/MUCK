@@ -34,6 +34,9 @@ public:
     QString nameText() const;
     void setDescriptionText(const QString& description);
     void setPid(int pid);
+    void setPidEditable(bool editable);
+    void setMessageEditingEnabled(bool enabled);
+    void setProjectObjectMode(bool enabled);
     int pid() const;
     void setFilenameText(const QString& filename);
     QString filenameText() const;
@@ -55,6 +58,7 @@ private:
     QTextEdit* _descriptionEdit = nullptr;
     QSpinBox* _pidEdit = nullptr;
     QLineEdit* _filenameEdit = nullptr;
+    QWidget* _identityFieldsWidget = nullptr;
     QString _windowTitleText;
 };
 

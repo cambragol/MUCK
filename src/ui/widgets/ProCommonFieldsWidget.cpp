@@ -202,7 +202,13 @@ void ProCommonFieldsWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
     _lightRadiusEdit->setValue(pro->header.light_distance);
     _lightIntensityEdit->setValue(pro->header.light_intensity);
 
-    loadObjectFlags(pro->header.flags);
+    // FISSION uses the Tile PRO flags word as its script ID (tile.sid), not
+    // the common object-flags bitfield exposed for other prototype types.
+    const bool isTile = pro->type() == Pro::OBJECT_TYPE::TILE;
+    _objectFlagsGroup->setVisible(!isTile);
+    if (!isTile) {
+        loadObjectFlags(pro->header.flags);
+    }
 
     if (pro->type() == Pro::OBJECT_TYPE::ITEM) {
         _sidEdit->setValue(pro->commonItemData.SID);
@@ -224,7 +230,10 @@ void ProCommonFieldsWidget::saveToPro(std::shared_ptr<Pro>& pro) {
     pro->header.light_distance = _lightRadiusEdit->value();
     pro->header.light_intensity = _lightIntensityEdit->value();
 
-    pro->header.flags = saveObjectFlags();
+    // Preserve the Tile PRO's FISSION script ID stored in this word.
+    if (pro->type() != Pro::OBJECT_TYPE::TILE) {
+        pro->header.flags = saveObjectFlags();
+    }
 
     if (pro->type() == Pro::OBJECT_TYPE::ITEM) {
         pro->commonItemData.SID = _sidEdit->value();

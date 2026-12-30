@@ -26,7 +26,6 @@
 #include <QTimer>
 
 #include <QApplication>
-#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileSystemModel>
@@ -177,46 +176,11 @@ TEST_CASE("README pictures", "[.readme]") {
         save(welcome, "welcome.png");
     }
 
-    SECTION("game list") {
+    SECTION("object palette") {
         geck::ObjectPalettePanel palette(*resources);
-        auto tools = runner();
-        palette.setOtherGameProviders(
-            [&tools](QString*) {
-                QList<geck::ObjectPalettePanel::OtherGame> games;
-                for (const auto& value : tools->runAndWait({ "sources" }).json.value("games").toArray()) {
-                    games.push_back({ value.toObject().value("id").toString(), value.toObject().value("label").toString() });
-                }
-                return games;
-            },
-            [&tools](const QString& id, QString* error) -> std::optional<geck::ObjectPalettePanel::OtherGameData> {
-                const auto result = tools->runAndWait({ "source", id, "--new" });
-                if (!result.ok) {
-                    *error = result.error;
-                    return std::nullopt;
-                }
-                geck::ObjectPalettePanel::OtherGameData data;
-                for (const auto& value : result.json.value("paths").toArray()) {
-                    data.layers.emplace_back(value.toString().toStdU16String());
-                }
-                const QJsonObject pieces = result.json.value("new").toObject();
-                for (auto it = pieces.constBegin(); it != pieces.constEnd(); ++it) {
-                    for (const auto& line : it.value().toArray()) {
-                        data.newPieces[it.key()].insert(line.toInt());
-                    }
-                }
-                return data;
-            });
         palette.loadObjects();
-        auto* picker = palette.findChild<QComboBox*>("gamePicker");
-        REQUIRE(picker != nullptr);
-        picker->showPopup();
-        picker->hidePopup();
-        const int sonora = picker->findData("sonora");
-        REQUIRE(sonora > 0);
-        picker->setCurrentIndex(sonora);
-        palette.findChild<QTabWidget*>()->setCurrentIndex(1); // Scenery
         palette.resize(430, 860);
-        save(palette, "game-list.png");
+        save(palette, "object-palette.png");
     }
 
     SECTION("pattern library") {

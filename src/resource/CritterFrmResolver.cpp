@@ -359,7 +359,7 @@ bool CritterFrmResolver::suffixesToIds(char suffix1, char suffix2, uint32_t& id1
         return true;
     }
 
-    if (suffix1 == 'a' && suffix2 >= 'a' && suffix2 <= 'b') {
+    if (suffix1 == 'a' && suffix2 >= 'a' && suffix2 <= 'm') {
         id1 = 0;
         id2 = suffix2 - 'a';
         return true;

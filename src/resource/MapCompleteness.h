@@ -15,8 +15,8 @@ namespace resource {
     class GameResources;
 
     /// A floor/roof tile id the map places but whose art does not resolve in the mounted data.
-    /// `art` is the tiles.lst-derived VFS path, or empty when it couldn't be formed — then
-    /// `reason` says why ("tiles.lst not mounted", "tile id out of tiles.lst range").
+    /// `art` is the resolved VFS path (tiles.lst or the FISSION art registry), or empty when
+    /// resolution failed — then `reason` explains why.
     struct MissingTile {
         int id = 0;
         std::string art;
@@ -56,7 +56,7 @@ namespace resource {
         std::vector<UnresolvedScript> unresolvedScripts;
 
         std::vector<MountedSourceInfo> mounts; //!< data paths in mount (priority) order
-        bool tilesLstMounted = false;          //!< art/tiles/tiles.lst loaded
+        bool tilesLstMounted = false;          //!< art/tiles/tiles.lst loaded (legacy tile IDs)
         bool scriptsLstMounted = false;        //!< scripts/scripts.lst loaded
 
         bool complete() const {
@@ -73,7 +73,7 @@ namespace resource {
     /// per-entry reason, not an error.
     MapCompletenessReport scanMapCompleteness(GameResources& resources, const Map& map);
 
-    /// Whether the floor/roof tile @p id draws in the mounted data: inside tiles.lst, and its art there.
+    /// Whether the floor/roof tile @p id draws in mounted data: legacy tiles.lst or FISSION extended art registry.
     bool tileDraws(GameResources& resources, int id);
     /// Whether the object art @p fid draws in the mounted data: it resolves, and its art is there.
     bool objectArtDraws(GameResources& resources, std::uint32_t fid);

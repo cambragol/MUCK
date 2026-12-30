@@ -80,7 +80,8 @@ public:
     void openMap();
     /// Save the current map. If it already points at a real file (saved before, or opened from one), it
     /// writes straight there with no dialog; otherwise it behaves like Save As, defaulting the dialog to
-    /// `defaultDir` (the writable data path's maps/ folder). Returns true on a successful write, false if
+    /// `defaultDir` (the active project's maps/ folder, or the writable data path's
+    /// maps/ when no project is open). Returns true on a successful write, false if
     /// the user cancelled or the write failed.
     bool saveMap(const std::filesystem::path& defaultDir = {});
     /// Whether "Save" may write straight to `mapPath` rather than prompting: true only for a real,
@@ -190,8 +191,9 @@ public:
 
     // Object placement functionality
     void placeObjectAtPosition(sf::Vector2f worldPos) override;
-    /// Place one object of `pro` (its art at `frmPath`, in the map's data) on a hex, as one undo step.
-    void placeProtoAt(int hexPosition, int placementDirection, const Pro& pro, const QString& frmPath);
+    void reportDragError(const std::string& message) override;
+    /// Place one object of `pro` only after its required artwork has loaded successfully.
+    bool placeProtoAt(int hexPosition, int placementDirection, const Pro& pro, const QString& frmPath);
 
     // Eyedropper (P): sample the topmost object/tile under the cursor and load it into its palette.
     // A tile arms tile painting; an object arms click-to-place via beginObjectPlacement().
@@ -460,6 +462,8 @@ signals:
     /// Right-click asked the mod tools for something about the one selected object's proto: a
     /// ModAssetAction (as int) and the PID. MainWindow runs it through ModToolsRunner.
     void modAssetActionRequested(int action, quint32 pid);
+    /// Right-click a critter > Edit Critter Properties...: edit this placed instance.
+    void critterPropertiesRequested(std::shared_ptr<Object> critter);
     /// Right-click a critter > Dialogue...: its conversation, edited on the game's dialogue screen.
     void dialogueRequested(std::shared_ptr<MapObject> critter);
 

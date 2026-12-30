@@ -12,6 +12,8 @@
 #include <QFormLayout>
 #include <QSplitter>
 
+class QComboBox;
+
 #include <optional>
 
 #include "format/frm/Frm.h"
@@ -22,6 +24,8 @@ namespace geck {
 namespace resource {
     class GameResources;
 }
+
+class ObjectPreviewWidget;
 
 class FrmSelectorDialog : public QDialog {
     Q_OBJECT
@@ -43,7 +47,9 @@ public:
      * @brief Get the selected FRM path
      * @return The FRM path selected by the user, or empty string if none selected
      */
-    std::string getSelectedFrmPath() const { return _frmPathEdit->text().toStdString(); }
+    std::string getSelectedFrmPath() const {
+        return _critterArtSetMode ? _selectedCritterBasePath : _frmPathEdit->text().toStdString();
+    }
 
     /**
      * @brief Set the initial FRM PID to display
@@ -68,6 +74,9 @@ private:
     void setupUI();
     void populateFrmList();
     void updatePreview();
+    void populateCritterAnimationChoices();
+    uint32_t critterAnimationFid(const std::string& suffix) const;
+    std::string critterAnimationPath(const std::string& suffix) const;
     void filterFrmList(const QString& searchText);
     std::optional<uint32_t> deriveFrmPidFromPath(const std::string& frmPath);
     uint32_t tryFallbackFidDerivation(const std::string& normalizedPath,
@@ -95,6 +104,8 @@ private:
     QVBoxLayout* _previewLayout;
     QGroupBox* _previewGroup;
     QLabel* _previewLabel;
+    ObjectPreviewWidget* _critterPreviewWidget = nullptr;
+    QComboBox* _critterAnimationCombo = nullptr;
     QGroupBox* _detailsGroup;
     QFormLayout* _detailsLayout;
     QSpinBox* _frmPidSpin;
@@ -110,6 +121,10 @@ private:
     std::optional<uint32_t> _selectedFrmPid;
     std::vector<std::pair<uint32_t, std::string>> _frmFiles; // PID, Path pairs
     std::optional<Frm::FRM_TYPE> _objectTypeFilter;
+    bool _critterArtSetMode = false;
+    std::string _selectedCritterBaseName;
+    std::string _selectedCritterBasePath;
+    uint32_t _selectedCritterBaseFid = 0;
 };
 
 } // namespace geck

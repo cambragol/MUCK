@@ -16,7 +16,7 @@ namespace {
     constexpr qint64 INT32_HI = std::numeric_limits<int>::max();
     constexpr qint64 U32_HI = std::numeric_limits<uint32_t>::max();
     constexpr qint64 DIRECTION_HI = 5;    // Fallout 2 hex facings are 0..5.
-    constexpr qint64 TILE_ID_HI = 0x0FFF; // Engine tile ids are 12-bit (Tile masks & 0x0FFF).
+    constexpr qint64 TILE_ID_HI = 0x1FFF; // FISSION tile words support art indices 0-8191.
 
     QJsonObject objectToJson(const PatternObject& obj) {
         QJsonObject json;

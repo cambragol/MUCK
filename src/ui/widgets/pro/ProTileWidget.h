@@ -17,6 +17,8 @@ public:
     explicit ProTileWidget(resource::GameResources& resources, QWidget* parent = nullptr);
     ~ProTileWidget() override = default;
 
+    void setFissionProjectMode(bool enabled);
+
     // ProTabWidget interface
     void loadFromPro(const std::shared_ptr<Pro>& pro) override;
     void saveToPro(std::shared_ptr<Pro>& pro) override;
@@ -28,6 +30,9 @@ private:
 
     // UI controls
     QComboBox* _materialIdCombo;
+    QLabel* _scriptIdLabel = nullptr;
+    QSpinBox* _scriptIdEdit = nullptr;
+    bool _fissionProjectMode = false;
 
     // Data
     ProTileData _tileData;

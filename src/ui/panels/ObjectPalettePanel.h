@@ -4,9 +4,7 @@
 #include "ui/palette/PaletteModel.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/palette/PaletteView.h"
-#include <QCheckBox>
 #include <QComboBox>
-#include <QList>
 #include <QSortFilterProxyModel>
 #include <QTabWidget>
 #include <QDrag>
@@ -15,7 +13,6 @@
 #include <functional>
 #include <map>
 #include <optional>
-#include <set>
 #include <vector>
 #include <memory>
 #include <optional>
@@ -29,6 +26,7 @@ class Lst;
 class Pro;
 namespace resource {
     class GameResources;
+    class ExternalResourceSourceManager;
 }
 
 class ObjectPalettePanel;
@@ -63,11 +61,17 @@ struct ObjectInfo {
     const Pro* pro;      // Raw pointer to PRO file (managed by ResourceRepository cache)
     QString frmPath;     // Path to FRM file for thumbnail
     int listIndex;       // Index in the category list
-    // The game this entry was read from: the map's own, or another one picked in the palette's Game
-    // list. pro and frmPath belong to that game's lists, so another game's entry is never placed as
-    // it is: it is brought into the mod first (MainWindow::bringInFromOtherGame).
+    // Resource set that owns the parsed PRO and its artwork.
     resource::GameResources* resources = nullptr;
-    QString sourceGame; // empty for the map's own game, else the mod tools' id for the other game
+    QString sourceGame; // reserved for imported external-game objects
+    QString sourcePath; // resolved physical directory/file or DAT archive plus internal path
+    std::filesystem::path sourceVfsPath; // virtual path of the .pro inside its source resource set
+    std::filesystem::path externalMountPath; // root of the independent reference source
+    std::string externalSourceId; // stable identity of the mounted reference source
+    QString externalSourceName; // source label shown in the palette
+    bool externalReference = false; // true when this object comes from a VFB reference mount
+    bool requiresProjectAdoption = false; // non-project object selected from All Mounted Resources
+    bool projectOwned = false; // true for project additions and overrides
 
     ObjectInfo(const QString& fileName, int index)
         : proFileName(fileName)
@@ -92,44 +96,29 @@ public:
     explicit ObjectPalettePanel(resource::GameResources& resources, QWidget* parent = nullptr);
     ~ObjectPalettePanel();
 
-    /// Another game the palette can show, as the mod tools list it (gecko_assets.py sources).
-    struct OtherGame {
-        QString id;
-        QString label;
-    };
-    /// The other games, or none with `note` saying why. Called when the Game list first opens.
-    using GameListProvider = std::function<QList<OtherGame>(QString* note)>;
-    /// What the palette needs to show another game.
+    /// Data paths for another game's resources. Used by the Map Browser and Pattern Library.
     struct OtherGameData {
         std::vector<std::filesystem::path> layers; ///< its data paths, lowest priority first
-        /// Per proto folder ("scenery", "walls", ...), the 1-based .lst lines of the pieces whose
-        /// picture the map's own game doesn't have. A folder that is missing is not filtered.
-        std::map<QString, std::set<int>> newPieces;
     };
-    /// A game's data, or nothing with `error` saying why.
     using GameLayersProvider = std::function<std::optional<OtherGameData>(const QString& id, QString* error)>;
-    void setOtherGameProviders(GameListProvider list, GameLayersProvider layers);
-    /// The mod's own pieces, per proto folder ("items", "scenery", ...): the 1-based .lst lines the mod's
-    /// tools gave out (gecko_assets.py own-pieces). Nothing, with `error` saying why, when they can't say.
-    using OwnPiecesProvider = std::function<std::optional<std::map<QString, std::set<int>>>(QString* error)>;
-    /// Puts "Custom: your mod's own pieces" in the Game list, after this game: the map's own game, with
-    /// only those pieces in each tab. Asked again each time it is picked, so new pieces show.
-    void setOwnPiecesProvider(OwnPiecesProvider provider);
-    [[nodiscard]] bool showingOwnPieces() const { return _showingOwn; }
-    /// The Game list entry's data for the mod's own pieces (no game id from the tools starts with '#').
-    static QString ownPiecesId() { return QStringLiteral("#own"); }
-    /// Drop every other game's data and textures; the palette goes back to the map's own game.
+    void setOtherGameLayersProvider(GameLayersProvider layers);
+    /// Drop cached other-game data and textures before the main resource set is replaced.
     void releaseOtherGames();
-    [[nodiscard]] bool showingOtherGame() const { return !_activeGame.isEmpty(); }
-    /// Another game's data, loaded (as the Game list loads it) the first time it is asked for; null
-    /// after saying why it can't be read. The Pattern Library draws that game's stamps with it.
+    /// Another game's data, loaded on first request; null after reporting why it can't be read.
+    /// The Map Browser and Pattern Library use it to draw that game's resources.
     resource::GameResources* otherGameResources(const QString& id, const QString& label);
     /// The data paths another game was loaded from (lowest priority first); empty until it is.
     [[nodiscard]] std::vector<std::filesystem::path> otherGameLayers(const QString& id) const;
 
     // Initialization
     void loadObjects();
+    /// Discard cached category entries and reload the current palette scope from mounted resources.
+    void refreshObjects();
     void setMap(Map* map) { _map = map; }
+    /// Identify project-owned prototypes so additions and overrides can be marked in the palette.
+    void setProjectContext(const std::filesystem::path& projectRoot, const QString& fissionModName);
+    /// Share the project-scoped external source manager used by the VFB.
+    void setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager);
 
     // Object selection
     int getSelectedObjectIndex() const { return _selectedObjectIndex; }
@@ -158,26 +147,32 @@ public:
 
 private:
     void setupUI() override;
-    void setupGamePicker();
-    void listOtherGames();
-    void onGameChanged(int index);
-    /// Back to the entry that was showing (after one that couldn't be read).
-    void restoreGameRow();
+    void setupSourceScopePicker();
+    void onSourceScopeChanged(int index);
+    void rebuildTargetResources();
+    [[nodiscard]] resource::GameResources& activeResources() const;
+    [[nodiscard]] bool isProjectOwnedPath(const std::filesystem::path& path) const;
+    void populateObjectSource(ObjectInfo& objectInfo, resource::GameResources& resources,
+        const std::filesystem::path& vfsPath) const;
     /// Mount `id`'s layers in a resource set of its own; false (after saying why) when it can't be read.
     bool loadOtherGame(const QString& id, const QString& label);
-    [[nodiscard]] resource::GameResources& activeResources() const;
     void setupCategoryTabs();
     void setupSearchControls();
     void setupObjectView();
 
     /// The engine's own name for a proto, or the .pro file name when it has none.
-    [[nodiscard]] QString protoDisplayName(const Pro& pro, const QString& proFileName) const;
+    [[nodiscard]] QString protoDisplayName(const Pro& pro, const QString& proFileName,
+        resource::GameResources* sourceResources = nullptr) const;
     /// Feed the model the current category's objects.
     void rebuildItems();
     void updateStatusLabel();
     void selectRowForObject(int objectIndex);
 
     void loadCategoryObjects(ObjectCategory category);
+    void appendProjectObjects(ObjectCategory category,
+        std::vector<std::unique_ptr<ObjectInfo>>& targetList, resource::GameResources& resources);
+    void appendExternalReferenceObjects(ObjectCategory category,
+        std::vector<std::unique_ptr<ObjectInfo>>& targetList);
     QPixmap createObjectThumbnail(const ObjectInfo* objectInfo, ObjectCategory category);
     QString getCategoryPath(ObjectCategory category) const;
     QString getCategoryDisplayName(ObjectCategory category) const;
@@ -190,20 +185,15 @@ private:
     // UI Components
     QVBoxLayout* _mainLayout = nullptr;
 
-    // Game picker: the map's own game, then the other games the mod tools list
-    QComboBox* _gameCombo = nullptr;
-    QLabel* _gameNote = nullptr;
-    QCheckBox* _onlyNewCheck = nullptr; ///< another game: only the pieces the map's game doesn't have
-    std::map<QString, std::map<QString, std::set<int>>> _newPieces; ///< per other game, see OtherGameData
-    GameListProvider _gameListProvider;
+    // Other-game resources are retained for the Map Browser and Pattern Library, not the palette.
     GameLayersProvider _gameLayersProvider;
-    OwnPiecesProvider _ownPiecesProvider;
-    bool _showingOwn = false;                      ///< the Custom entry: the map's game, the mod's pieces only
-    std::map<QString, std::set<int>> _ownLines;    ///< per proto folder, as the provider gave them
-    bool _gamesListed = false;
-    QString _activeGame; // empty: the map's own game
     std::map<QString, std::unique_ptr<resource::GameResources>> _otherGames;
     std::map<QString, std::vector<std::filesystem::path>> _otherGameLayers; ///< what each was mounted from
+    resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
+    std::filesystem::path _projectRoot;
+    std::unique_ptr<resource::GameResources> _targetResources;
+    QComboBox* _sourceScopeCombo = nullptr;
+    QString _sourceScope = QStringLiteral("all");
 
     // Category tabs
     QTabWidget* _categoryTabs = nullptr;
@@ -219,6 +209,7 @@ private:
 
     // Data
     resource::GameResources& _resources;
+    QString _fissionProjectModName;
     Map* _map = nullptr;
 
     // State

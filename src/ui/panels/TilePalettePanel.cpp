@@ -1,5 +1,7 @@
 #include "TilePalettePanel.h"
 #include "format/map/Map.h"
+#include "format/map/Tile.h"
+#include "format/frm/Frm.h"
 #include "format/lst/Lst.h"
 #include "resource/GameResources.h"
 #include "util/Constants.h"
@@ -11,6 +13,7 @@
 #include <QPainter>
 #include <QMouseEvent>
 #include <QApplication>
+#include <algorithm>
 #include <QStyle>
 #include <SFML/Graphics.hpp>
 #include <spdlog/spdlog.h>
@@ -156,25 +159,41 @@ void TilePalettePanel::setupTileList() {
 }
 
 void TilePalettePanel::loadTiles(const Lst* tileList) {
-    if (!tileList) {
-        spdlog::error("TilePalettePanel: tileList is null");
+    _tileList = tileList;
+    _fissionTileNames.clear();
+    for (const auto& [index, name] : _resources.fissionTileEntries()) {
+        _fissionTileNames.emplace(index, name);
+    }
+
+    if (!_tileList && _fissionTileNames.empty()) {
+        spdlog::error("TilePalettePanel: no vanilla or FISSION tile art is available");
         return;
     }
 
-    _tileList = tileList;
-
-    spdlog::debug("TilePalettePanel: Loading {} tiles", tileList->list().size());
-
-    int maxTiles = static_cast<int>(tileList->list().size()) - 1;
+    int maxTiles = _tileList ? static_cast<int>(_tileList->list().size()) - 1 : 1;
+    if (!_fissionTileNames.empty()) {
+        maxTiles = std::max(maxTiles, _fissionTileNames.rbegin()->first);
+    }
     _startTileSpinBox->setMaximum(maxTiles);
     _endTileSpinBox->setMaximum(maxTiles);
+
+    const std::size_t vanillaCount = _tileList ? _tileList->list().size() : 0;
+    spdlog::debug("TilePalettePanel: Loading {} vanilla tile(s) and {} FISSION tile(s)",
+        vanillaCount, _fissionTileNames.size());
 
     rebuildItems();
 }
 
 QPixmap TilePalettePanel::tilePixmap(int tileIndex, const std::string& tileName) const {
     try {
-        const auto& texture = _resources.textures().get("art/tiles/" + tileName);
+        std::string path = "art/tiles/" + tileName;
+        if (tileIndex >= Tile::EXTENDED_ART_BASE && tileIndex < Tile::EXTENDED_ART_LIMIT) {
+            const uint32_t fid = 0x80000000u
+                | (static_cast<uint32_t>(Frm::FRM_TYPE::TILE) << FileFormat::TYPE_MASK_SHIFT)
+                | static_cast<uint32_t>(tileIndex - Tile::EXTENDED_ART_BASE);
+            path = _resources.frmResolver().resolve(fid);
+        }
+        const auto& texture = _resources.textures().get(path);
         const sf::Vector2u size = texture.getSize();
         const sf::Image image = texture.copyToImage();
         const QImage qImage(image.getPixelsPtr(), size.x, size.y, QImage::Format_RGBA8888);
@@ -198,18 +217,27 @@ QPixmap TilePalettePanel::tilePixmap(int tileIndex, const std::string& tileName)
 }
 
 void TilePalettePanel::rebuildItems() {
-    if (!_tileList || !_model) {
+    if (!_model) {
         return;
     }
 
-    const auto& tiles = _tileList->list();
-    const int last = (_filterEnd >= 0) ? std::min(_filterEnd, static_cast<int>(tiles.size()) - 1)
-                                       : static_cast<int>(tiles.size()) - 1;
-
     std::vector<ui::PaletteItem> items;
-    for (int i = std::max(_filterStart, 2); i <= last; ++i) { // 0 and 1 are reserved.frm / grid000.frm
-        const QString name = QString::fromStdString(tiles[static_cast<size_t>(i)]);
-        items.push_back({ i, name, QString("Tile #%1\nFile: %2").arg(i).arg(name) });
+    if (_tileList) {
+        const auto& tiles = _tileList->list();
+        const int last = (_filterEnd >= 0) ? std::min(_filterEnd, static_cast<int>(tiles.size()) - 1)
+                                           : static_cast<int>(tiles.size()) - 1;
+        for (int i = std::max(_filterStart, 2); i <= last; ++i) { // 0 and 1 are reserved.frm / grid000.frm
+            const QString name = QString::fromStdString(tiles[static_cast<size_t>(i)]);
+            items.push_back({ i, name, QString("Tile #%1\nFile: %2").arg(i).arg(name) });
+        }
+    }
+
+    for (const auto& [index, name] : _fissionTileNames) {
+        if (index < std::max(_filterStart, 2) || (_filterEnd >= 0 && index > _filterEnd)) {
+            continue;
+        }
+        const QString label = QString::fromStdString(name);
+        items.push_back({ index, label, QString("FISSION tile #%1\nFile: %2").arg(index).arg(label) });
     }
 
     _model->setItems(std::move(items));
