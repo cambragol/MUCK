@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "project/FissionProtoProject.h"
+#include "project/FissionProjectResourcePolicy.h"
 
 #include <algorithm>
 #include <string>
@@ -154,4 +155,33 @@ TEST_CASE("FISSION prototype project limits each type to 500 paired message entr
     const auto issues = validateFissionProtoProject(makeDescriptor(), project);
     REQUIRE_FALSE(issues.empty());
     CHECK(issues.front().message.find("500 prototypes") != std::string::npos);
+}
+
+TEST_CASE("External prototype names preserve valid source filename stems", "[project][fission][proto][naming]")
+{
+    CHECK(makeFissionProtoName("00000001") == "00000001");
+    CHECK(makeFissionProtoName("SonoraScenery") == "SonoraScenery");
+    CHECK(makeFissionProtoName("holy-fire door") == "holy_fire_door");
+    CHECK(makeFissionProtoName("../") == "imported_object");
+    CHECK(makeFissionProtoName(std::string(160, 'x')).size() == 127);
+}
+
+TEST_CASE("FISSION managed registry and message paths cannot be generic-imported", "[project][fission][proto][import-policy]")
+{
+    CHECK(isFissionManagedResourcePath("proto/items/items.lst"));
+    CHECK(isFissionManagedResourcePath("PROTO/ITEMS/items_sonora.lst"));
+    CHECK(isFissionManagedResourcePath("art/SCENERY/scenery_sonora.lst"));
+    CHECK(isFissionManagedResourcePath("scripts/english/scripts.lst"));
+    CHECK(isFissionManagedResourcePath("text/english/game/pro_scen_sonora.msg"));
+
+    CHECK_FALSE(isFissionManagedResourcePath("proto/items/00000001.pro"));
+    CHECK_FALSE(isFissionManagedResourcePath("art/scenery/muck_1234.frm"));
+    CHECK_FALSE(isFissionManagedResourcePath("maps/arroyo.map"));
+}
+
+TEST_CASE("FISSION map imports use the canonical MAPS directory", "[project][fission][maps][paths]")
+{
+    CHECK(canonicalFissionMapResourcePath("maps/arroyo.map") == std::filesystem::path("MAPS/arroyo.map"));
+    CHECK(canonicalFissionMapResourcePath("MAPS/arroyo.map") == std::filesystem::path("MAPS/arroyo.map"));
+    CHECK(canonicalFissionMapResourcePath("proto/scenery/test.pro") == std::filesystem::path("proto/scenery/test.pro"));
 }

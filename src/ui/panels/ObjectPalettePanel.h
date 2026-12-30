@@ -187,6 +187,7 @@ private:
     std::map<QString, std::unique_ptr<resource::GameResources>> _otherGames;
     std::map<QString, std::vector<std::filesystem::path>> _otherGameLayers; ///< what each was mounted from
     std::map<std::filesystem::path, std::unique_ptr<resource::GameResources>> _externalReferenceResources;
+    std::map<std::filesystem::path, std::vector<std::filesystem::path>> _externalReferenceLayerPaths;
     std::filesystem::path _projectRoot;
     std::unique_ptr<resource::GameResources> _targetResources;
     QComboBox* _sourceScopeCombo = nullptr;

@@ -4,6 +4,8 @@
 #include <QFile>
 #include <QTemporaryDir>
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <string>
 
@@ -114,6 +116,44 @@ TEST_CASE("DataFileSystem preserves mount priority across differently cased path
     CHECK(std::string(bytes->begin(), bytes->end()) == "higher\n");
 
     const auto source = dfs.sourceInfo("proto/items/items.lst");
+    REQUIRE(source.has_value());
+    CHECK(source->sourcePath == rootPath(higherPriority));
+}
+
+TEST_CASE("DataFileSystem enumeration deduplicates case variants using mount priority", "[paths][dfs]") {
+    QTemporaryDir lowerPriority;
+    QTemporaryDir higherPriority;
+    REQUIRE(lowerPriority.isValid());
+    REQUIRE(higherPriority.isValid());
+
+    writeFile(lowerPriority, "maps/shared.map", "base-map");
+    writeFile(higherPriority, "MAPS/shared.map", "project-map");
+    writeFile(higherPriority, "MAPS/project_only.map", "project-only");
+
+    geck::resource::DataFileSystem dfs;
+    dfs.addDataPath(rootPath(lowerPriority));
+    dfs.addDataPath(rootPath(higherPriority));
+
+    const auto listedMaps = dfs.list("maps/*.map");
+    std::size_t sharedCount = 0;
+    bool foundProjectSpelling = false;
+    for (const auto& path : listedMaps) {
+        std::string normalized = path.generic_string();
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        if (normalized == "/maps/shared.map") {
+            ++sharedCount;
+            foundProjectSpelling = path.generic_string() == "/MAPS/shared.map";
+        }
+    }
+    CHECK(sharedCount == 1);
+    CHECK(foundProjectSpelling);
+
+    const auto bytes = dfs.readRawBytes("maps/shared.map");
+    REQUIRE(bytes.has_value());
+    CHECK(std::string(bytes->begin(), bytes->end()) == "project-map");
+    const auto source = dfs.sourceInfo("maps/shared.map");
     REQUIRE(source.has_value());
     CHECK(source->sourcePath == rootPath(higherPriority));
 }

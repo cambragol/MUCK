@@ -128,6 +128,33 @@ std::string serializeMessages(
 
 } // namespace
 
+std::string makeFissionProtoName(std::string_view sourceStem)
+{
+    std::string result;
+    result.reserve(std::min<std::size_t>(sourceStem.size(), 127));
+    for (unsigned char ch : sourceStem) {
+        const bool valid = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+            || (ch >= '0' && ch <= '9') || ch == '_';
+        if (valid) {
+            if (result.size() < 127) {
+                result.push_back(static_cast<char>(ch));
+            }
+        } else if (!result.empty() && result.back() != '_' && result.size() < 127) {
+            result.push_back('_');
+        }
+        if (result.size() == 127) {
+            break;
+        }
+    }
+    while (!result.empty() && result.back() == '_') {
+        result.pop_back();
+    }
+    if (result.empty()) {
+        result = "imported_object";
+    }
+    return result;
+}
+
 std::optional<std::string> fissionProtoRelativePath(
     FissionProtoType type,
     std::string_view protoName)
@@ -186,6 +213,7 @@ std::vector<FissionProtoProjectIssue> validateFissionProtoProject(
 
     std::array<std::size_t, kProtoTypes.size()> typeCounts{};
     std::unordered_set<std::string> names;
+    std::unordered_set<std::string> sourceKeys;
 
     for (std::size_t index = 0; index < protoProject.prototypes.size(); ++index) {
         const FissionProtoDefinition& proto = protoProject.prototypes[index];
@@ -204,6 +232,14 @@ std::vector<FissionProtoProjectIssue> validateFissionProtoProject(
             const std::string uniqueName = std::to_string(static_cast<unsigned>(proto.type)) + ":" + lowerAscii(proto.protoName);
             if (!names.emplace(uniqueName).second) {
                 addIssue(issues, field + ".protoName", "Prototype names must be unique within each object type");
+            }
+        }
+
+        if (!proto.sourceKey.empty()) {
+            if (proto.sourceKey.size() > 64) {
+                addIssue(issues, field + ".sourceKey", "External source identity cannot exceed 64 characters");
+            } else if (!sourceKeys.emplace(proto.sourceKey).second) {
+                addIssue(issues, field + ".sourceKey", "An external source object can only be adopted once per project");
             }
         }
 

@@ -69,6 +69,7 @@
 #include "project/FissionMapProjectStore.h"
 #include "project/FissionProtoProjectStore.h"
 #include "project/FissionProtoProject.h"
+#include "project/FissionProjectResourcePolicy.h"
 #include "fission/FissionIds.h"
 #include "resource/CritterFrmResolver.h"
 #include "writer/pro/ProWriter.h"
@@ -96,6 +97,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <iterator>
 #include <sstream>
 #include <map>
@@ -134,7 +136,6 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QInputDialog>
-#include <algorithm>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -1838,6 +1839,10 @@ void MainWindow::setupDockWidgets() {
     _objectPaletteDock = createDock("Object Palette", "ObjectPaletteDock", _objectPalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
+    _fileBrowserPanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
+        _activeProject && _activeProject->isFissionMod());
     _fileBrowserDock = createDock("Virtual File System Browser", "FileBrowserDock", _fileBrowserPanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
     // The VFB is tabified with the palettes. Do not let its wide filter controls impose
     // their size hint on the entire shared dock group.
@@ -2107,6 +2112,10 @@ void MainWindow::rebuildResourcePanels() {
     replaceDockPanelWidget(_objectPaletteDock, _objectPalettePanel, QSizePolicy::Expanding);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
+    _fileBrowserPanel->setProjectContext(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
+        _activeProject && _activeProject->isFissionMod());
     replaceDockPanelWidget(_fileBrowserDock, _fileBrowserPanel, QSizePolicy::Expanding);
     connectFileBrowserSignals();
     connectPanelSignals();
@@ -3165,9 +3174,19 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
                     showStatusMessage(tr("Opened project '%1'.").arg(projectName));
                 }
 
+                if (_activeProject && _activeProject->isFissionMod()) {
+                    relativeProjectMap = project::canonicalFissionMapResourcePath(relativeProjectMap);
+                }
                 mapPath = relativeProjectMap.generic_string();
                 forceFilesystem = false;
             }
+        }
+    }
+
+    if (_activeProject && _activeProject->isFissionMod() && !forceFilesystem) {
+        const std::filesystem::path virtualMapPath(mapPath);
+        if (!virtualMapPath.is_absolute()) {
+            mapPath = project::canonicalFissionMapResourcePath(virtualMapPath).generic_string();
         }
     }
 
@@ -3202,6 +3221,10 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
                 relativePath = relativePath.relative_path();
             }
             relativePath = relativePath.lexically_normal();
+            if (_activeProject && _activeProject->isFissionMod()) {
+                relativePath = project::canonicalFissionMapResourcePath(relativePath);
+                mapPath = relativePath.generic_string();
+            }
             if (!relativePath.empty() && !relativePath.is_absolute() && *relativePath.begin() != "..") {
                 const std::filesystem::path destination = projectRoot / relativePath;
                 std::error_code ec;
@@ -3505,7 +3528,7 @@ void MainWindow::refreshFileBrowser() {
         _objectPalettePanel->setProjectContext(projectRoot, fissionModName);
     }
     if (_fileBrowserPanel) {
-        _fileBrowserPanel->setProjectContext(projectRoot, dependencies);
+        _fileBrowserPanel->setProjectContext(projectRoot, dependencies, _activeProject && _activeProject->isFissionMod());
         spdlog::debug("Refreshing file browser after data loading");
         _fileBrowserPanel->refreshFileList();
     }
@@ -4562,6 +4585,109 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             return std::nullopt;
     }
 
+    // Only ITEM, CRITTER, SCENERY and WALL PRO records contain the common SID
+    // field. MISC deliberately skips it in ProReader, leaving the in-memory
+    // field zeroed; interpreting that zero as a script ID would reject every
+    // miscellaneous prototype. Do not carry source-game script indices into
+    // the target project until script dependency adoption is implemented.
+    const bool hasScriptId = objectType == Pro::OBJECT_TYPE::ITEM
+        || objectType == Pro::OBJECT_TYPE::CRITTER
+        || objectType == Pro::OBJECT_TYPE::SCENERY
+        || objectType == Pro::OBJECT_TYPE::WALL;
+    if (hasScriptId && sourcePro.commonItemData.SID != 0xFFFFFFFFu) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("This external object references script ID %1. Script dependencies are not yet imported by Object Palette adoption, so the object was not added.")
+                .arg(sourcePro.commonItemData.SID));
+        return std::nullopt;
+    }
+
+    const auto prototypeMatchesTarget = [&](int32_t dependencyPid) {
+        if (dependencyPid < 0) {
+            return true;
+        }
+        try {
+            const auto sourcePath = sourceResources.protoPath(static_cast<uint32_t>(dependencyPid));
+            const auto targetPath = _resourcesShared->protoPath(static_cast<uint32_t>(dependencyPid));
+            const auto sourceBytes = sourceResources.files().readRawBytes(sourcePath);
+            const auto targetBytes = _resourcesShared->files().readRawBytes(targetPath);
+            return sourceBytes.has_value() && targetBytes.has_value() && *sourceBytes == *targetBytes;
+        } catch (const std::exception&) {
+            return false;
+        }
+    };
+    const auto elevatorMatchesTarget = [&](uint32_t elevatorType) {
+        if (elevatorType > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        const auto sourceElevator = sourceResources.fissionElevator(static_cast<int>(elevatorType));
+        const auto targetElevator = _resourcesShared->fissionElevator(static_cast<int>(elevatorType));
+        if (!sourceElevator || !targetElevator) {
+            return false;
+        }
+        const auto& left = *sourceElevator;
+        const auto& right = *targetElevator;
+        if (left.id != right.id || left.legacyId != right.legacyId || left.name != right.name
+            || left.backgroundFrmId != right.backgroundFrmId || left.panelFrmId != right.panelFrmId
+            || left.levelCount != right.levelCount || left.levelCount < 0
+            || left.levelCount > static_cast<int>(fission::FISSION_ELEVATOR_LEVEL_MAX)) {
+            return false;
+        }
+        for (int index = 0; index < left.levelCount; ++index) {
+            const auto& sourceLevel = left.levels[static_cast<std::size_t>(index)];
+            const auto& targetLevel = right.levels[static_cast<std::size_t>(index)];
+            if (sourceLevel.key != targetLevel.key
+                || sourceLevel.mapLookupName != targetLevel.mapLookupName
+                || sourceLevel.mapIndex != targetLevel.mapIndex
+                || sourceLevel.elevation != targetLevel.elevation
+                || sourceLevel.tile != targetLevel.tile
+                || sourceLevel.gaugePosition != targetLevel.gaugePosition
+                || sourceLevel.hasGaugePosition != targetLevel.hasGaugePosition) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (objectType == Pro::OBJECT_TYPE::ITEM && sourcePro.itemType() == Pro::ITEM_TYPE::WEAPON) {
+        if (!prototypeMatchesTarget(sourcePro.weaponData.ammoPID)
+            || !prototypeMatchesTarget(sourcePro.weaponData.projectilePID)) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("This weapon depends on ammunition or projectile prototypes that are not identical in the active target. Import those dependencies first; the weapon was not added."));
+            return std::nullopt;
+        }
+    } else if (objectType == Pro::OBJECT_TYPE::MISC && sourcePro.miscData.powerTypePid >= 0
+        && !prototypeMatchesTarget(sourcePro.miscData.powerTypePid)) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("This miscellaneous item depends on a power-source prototype that is not identical in the active target. Import that dependency first; the item was not added."));
+        return std::nullopt;
+    } else if (objectType == Pro::OBJECT_TYPE::SCENERY
+        && sourcePro.objectSubtypeId() == static_cast<unsigned>(Pro::SCENERY_TYPE::ELEVATOR)
+        && !elevatorMatchesTarget(sourcePro.sceneryData.elevatorData.elevatorType)) {
+        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+            tr("This elevator depends on an elevator definition that is missing or different in the active target. Import or recreate that elevator definition before adopting this object."));
+        return std::nullopt;
+    } else if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+        const int sourcePacketId = static_cast<int>(sourcePro.critterData.aiPacket);
+        const auto sourcePacket = sourceResources.fissionAiPacket(sourcePacketId);
+        const auto targetPacket = _resourcesShared->fissionAiPacket(sourcePacketId);
+        const auto samePacket = [](const AiPacket& left, const AiPacket& right) {
+            return left.packetNum == right.packetNum
+                && left.name == right.name
+                && left.aggression == right.aggression
+                && left.disposition == right.disposition
+                && left.runAwayMode == right.runAwayMode
+                && left.areaAttackMode == right.areaAttackMode
+                && left.bestWeapon == right.bestWeapon
+                && left.distance == right.distance
+                && left.secondaryFreq == right.secondaryFreq;
+        };
+        if (!sourcePacket || !targetPacket || !samePacket(sourcePacket->packet, targetPacket->packet)) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("This critter depends on a combat AI packet that is missing or different in the active target. AI dependencies must be imported before this critter can be adopted."));
+            return std::nullopt;
+        }
+    }
+
     std::string error;
     auto protoProject = project::FissionProtoProjectStore::load(project, &error);
     if (!protoProject) {
@@ -4610,33 +4736,166 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     sourceIdentity += "|" + objectInfo.sourceVfsPath.lexically_normal().generic_string();
     sourceIdentity += "|" + std::to_string(static_cast<unsigned>(objectType));
     const uint64_t sourceHash = hash64(sourceIdentity);
-    std::ostringstream baseNameStream;
-    baseNameStream << "external_" << std::hex << std::setfill('0') << std::setw(16) << sourceHash;
-    const std::string baseProtoName = baseNameStream.str();
+    std::ostringstream sourceKeyStream;
+    sourceKeyStream << std::hex << std::setfill('0') << std::setw(16) << sourceHash;
+    const std::string sourceKey = sourceKeyStream.str();
+    const std::string legacyProtoName = "external_" + sourceKey;
 
     (void)_resourcesShared->rebuildFissionProtoRegistry();
     (void)_resourcesShared->rebuildFissionArtRegistry();
     const auto existingRegistry = _resourcesShared->fissionPrototypes();
     const std::string modName = project.descriptor().internalName;
+
+    const auto verifyExistingAdoption = [&](const project::FissionProtoDefinition& definition,
+                                             std::string& verificationError) -> std::optional<uint32_t> {
+        const uint32_t pid = fission::makeProtoPid(modName, definition.protoName, objectType);
+        const auto registeredPrototypes = _resourcesShared->fissionPrototypes(modName);
+        const auto registered = std::find_if(registeredPrototypes.begin(), registeredPrototypes.end(),
+            [pid, &definition, objectType](const fission::FissionProtoEntry& entry) {
+                return entry.pid == pid && entry.type == objectType && entry.protoName == definition.protoName;
+            });
+        if (registered == registeredPrototypes.end()) {
+            verificationError = "the existing project prototype is missing from the rebuilt FISSION registry";
+            return std::nullopt;
+        }
+
+        Pro* existingPro = nullptr;
+        try {
+            existingPro = _resourcesShared->loadPro(pid);
+        } catch (const std::exception& exception) {
+            verificationError = exception.what();
+            return std::nullopt;
+        }
+        if (existingPro == nullptr || static_cast<uint32_t>(existingPro->header.PID) != pid) {
+            verificationError = "the existing project prototype could not be loaded with its generated PID";
+            return std::nullopt;
+        }
+
+        const int nameMessageId = static_cast<int>(existingPro->header.message_id);
+        const auto nameMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId);
+        const auto descriptionMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId + 1);
+        if (!nameMessage || !descriptionMessage
+            || nameMessage->text != definition.displayName || descriptionMessage->text != definition.description) {
+            verificationError = "the existing project's prototype name/description messages are missing or inconsistent";
+            return std::nullopt;
+        }
+
+        std::vector<uint32_t> requiredFids{ static_cast<uint32_t>(existingPro->header.FID) };
+        if (objectType == Pro::OBJECT_TYPE::ITEM) {
+            requiredFids.push_back(static_cast<uint32_t>(existingPro->commonItemData.inventoryFID));
+            if (existingPro->itemType() == Pro::ITEM_TYPE::ARMOR) {
+                requiredFids.push_back(static_cast<uint32_t>(existingPro->armorData.armorMaleFID));
+                requiredFids.push_back(static_cast<uint32_t>(existingPro->armorData.armorFemaleFID));
+            }
+        } else if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+            requiredFids.push_back(existingPro->critterData.headFID);
+        }
+
+        for (const uint32_t fid : requiredFids) {
+            if (fid == 0xFFFFFFFFu) {
+                continue;
+            }
+            try {
+                const std::filesystem::path artPath = _resourcesShared->frmResolver().resolve(fid);
+                if (!_resourcesShared->files().readRawBytes(artPath)) {
+                    verificationError = "an existing project's required FRM cannot be read: " + artPath.generic_string();
+                    return std::nullopt;
+                }
+            } catch (const std::exception& exception) {
+                verificationError = exception.what();
+                return std::nullopt;
+            }
+        }
+        return pid;
+    };
+
+    const auto existingSource = std::find_if(protoProject->prototypes.begin(), protoProject->prototypes.end(),
+        [&sourceKey, projectType](const project::FissionProtoDefinition& definition) {
+            return definition.type == projectType && definition.sourceKey == sourceKey;
+        });
+    if (existingSource != protoProject->prototypes.end()) {
+        const auto relative = project::fissionProtoRelativePath(projectType, existingSource->protoName);
+        const auto path = relative ? project.workspace().resolveContentPath(*relative) : std::nullopt;
+        std::error_code pathError;
+        if (!path || !project.workspace().isSafeContentPath(*path)
+            || !std::filesystem::is_regular_file(*path, pathError) || pathError) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("This external object is already registered in the project, but its prototype file is missing or inaccessible. Repair the existing project entry before importing it again."));
+            return std::nullopt;
+        }
+        std::string verificationError;
+        const auto existingPid = verifyExistingAdoption(*existingSource, verificationError);
+        if (!existingPid) {
+            QtDialogs::showWarning(this, tr("Cannot Reuse Imported Object"),
+                tr("This object is already registered, but its prototype, messages or artwork are incomplete. Repair the project entry before using it again.\n\n%1")
+                    .arg(QString::fromStdString(verificationError)));
+            return std::nullopt;
+        }
+        return existingPid;
+    }
+
+    // Projects created before sourceKey metadata used external_<source-hash> as
+    // the prototype name. Recognize that legacy identity so re-importing the same
+    // resource does not create a second prototype or change its already-used PID.
+    const auto legacySource = std::find_if(protoProject->prototypes.begin(), protoProject->prototypes.end(),
+        [&legacyProtoName, projectType](const project::FissionProtoDefinition& definition) {
+            return definition.type == projectType && definition.protoName == legacyProtoName
+                && definition.sourceKey.empty();
+        });
+    if (legacySource != protoProject->prototypes.end()) {
+        const auto relative = project::fissionProtoRelativePath(projectType, legacySource->protoName);
+        const auto path = relative ? project.workspace().resolveContentPath(*relative) : std::nullopt;
+        std::error_code pathError;
+        if (!path || !project.workspace().isSafeContentPath(*path)
+            || !std::filesystem::is_regular_file(*path, pathError) || pathError) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("MUCK found an older imported-object registration, but its prototype file is missing or inaccessible. Repair the existing project entry before importing it again."));
+            return std::nullopt;
+        }
+        std::string verificationError;
+        const auto existingPid = verifyExistingAdoption(*legacySource, verificationError);
+        if (!existingPid) {
+            QtDialogs::showWarning(this, tr("Cannot Reuse Imported Object"),
+                tr("MUCK found an older imported-object registration, but its prototype, messages or artwork are incomplete. Repair the project entry before using it again.\n\n%1")
+                    .arg(QString::fromStdString(verificationError)));
+            return std::nullopt;
+        }
+        legacySource->sourceKey = sourceKey;
+        if (!project::FissionProtoProjectStore::save(project, *protoProject, &error)) {
+            QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
+                tr("MUCK found the previously imported object but could not update its source identity: %1")
+                    .arg(QString::fromStdString(error)));
+            return std::nullopt;
+        }
+        return existingPid;
+    }
+
+    // FISSION hashes modName:protoName to make the runtime PID. Keep the source
+    // .pro filename stem as the natural prototype name whenever it is available;
+    // only add a deterministic suffix when this project already uses that name.
+    const std::string baseProtoName = project::makeFissionProtoName(objectInfo.sourceVfsPath.stem().string());
     std::string protoName;
     uint32_t newPid = 0;
     for (unsigned suffix = 0; suffix < 10000; ++suffix) {
-        const std::string candidate = suffix == 0
-            ? baseProtoName : baseProtoName + "_" + std::to_string(suffix);
-        const auto sameDefinition = std::find_if(protoProject->prototypes.begin(), protoProject->prototypes.end(),
-            [&candidate, projectType](const project::FissionProtoDefinition& definition) {
-                return definition.type == projectType && definition.protoName == candidate;
-            });
-        if (sameDefinition != protoProject->prototypes.end()) {
-            return fission::makeProtoPid(modName, candidate, objectType);
+        std::string candidate = baseProtoName;
+        if (suffix != 0) {
+            std::string suffixText = "_" + sourceKey.substr(0, 8);
+            if (suffix > 1) {
+                suffixText += "_" + std::to_string(suffix - 1);
+            }
+            const std::size_t maxBaseLength = 127 - suffixText.size();
+            candidate = baseProtoName.substr(0, maxBaseLength) + suffixText;
         }
+
         const bool nameUsed = std::any_of(protoProject->prototypes.begin(), protoProject->prototypes.end(),
-            [&candidate](const project::FissionProtoDefinition& definition) {
-                return lowerAscii(definition.protoName) == lowerAscii(candidate);
+            [&candidate, projectType](const project::FissionProtoDefinition& definition) {
+                return definition.type == projectType
+                    && lowerAscii(definition.protoName) == lowerAscii(candidate);
             });
         if (nameUsed) {
             continue;
         }
+
         const uint32_t candidatePid = fission::makeProtoPid(modName, candidate, objectType);
         const bool pidUsed = std::any_of(existingRegistry.begin(), existingRegistry.end(),
             [candidatePid, &modName, &candidate](const fission::FissionProtoEntry& entry) {
@@ -4737,35 +4996,9 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         }
         return bytes;
     };
-    auto allocateArtStem = [&](unsigned typeValue, const std::string& identity) -> std::optional<std::string> {
-        for (unsigned attempt = 0; attempt < 4096; ++attempt) {
-            const std::string stem = "muck_" + [&]() {
-                std::ostringstream hashText;
-                hashText << std::hex << std::setfill('0') << std::setw(12) << (hash64(identity) & 0xFFFFFFFFFFFFull);
-                return hashText.str();
-            }() + (attempt == 0 ? std::string{} : "_" + std::to_string(attempt));
-            const int index = fission::makeArtIndex(stem);
-            if (pendingArtSlots.contains({ typeValue, index })) {
-                continue;
-            }
-            const uint32_t probeFid = 0x80000000u
-                | (static_cast<uint32_t>(typeValue) << 24)
-                | static_cast<uint32_t>(index - fission::MOD_ART_START);
-            bool occupied = false;
-            try {
-                (void)_resourcesShared->frmResolver().resolve(probeFid);
-                occupied = true;
-            } catch (const std::exception& e) {
-                // An absent registry entry is free; a registered-but-unusable (for example PNG)
-                // slot is still occupied and must not be overwritten by this import.
-                occupied = std::string_view(e.what()).find("is not registered") == std::string_view::npos;
-            }
-            if (!occupied) {
-                pendingArtSlots.emplace(typeValue, index);
-                return stem;
-            }
-        }
-        return std::nullopt;
+    struct SourceArtMember {
+        std::string filenameTail;
+        std::vector<uint8_t> bytes;
     };
 
     auto importArtForFid = [&](uint32_t sourceFid) -> std::optional<uint32_t> {
@@ -4801,10 +5034,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             }
             return true;
         };
+
         std::string originalBase = resolvedPath.stem().string();
         std::filesystem::path sourceBasePath = resolvedPath.parent_path() / originalBase;
         std::string variantSuffix;
-
         if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
             if (originalBase.size() <= 2) {
                 return std::nullopt;
@@ -4831,43 +5064,46 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             sourceBasePath = resolvedPath.parent_path() / originalBase;
         }
 
-        const std::string assetIdentity = sourceIdentity + "|art|" + std::to_string(typeValue)
-            + "|" + sourceBasePath.lexically_normal().generic_string();
+        // Art identity belongs to the source asset, not to the prototype that happens
+        // to reference it. Different prototypes can share the same FRM family and must
+        // reuse one imported project asset/name.
+        const std::string assetIdentity = sourceMountPath.generic_string() + "|art|"
+            + std::to_string(typeValue) + "|" + sourceBasePath.lexically_normal().generic_string();
         std::string newStem;
         const auto existingStem = assetStemBySource.find(assetIdentity);
         if (existingStem != assetStemBySource.end()) {
             newStem = existingStem->second;
         } else {
-            const auto allocated = allocateArtStem(typeValue, assetIdentity);
-            if (!allocated) {
-                return std::nullopt;
-            }
-            newStem = *allocated;
-            assetStemBySource.emplace(assetIdentity, newStem);
+            std::vector<SourceArtMember> sourceMembers;
+            std::string requestedTail;
+            bool requestedMemberFound = false;
+            const auto appendSourceMember = [&](const std::filesystem::path& sourceFile,
+                                                const std::string& tail) -> bool {
+                const auto bytes = readSourceBytes(sourceFile);
+                if (!bytes) {
+                    return false;
+                }
+                sourceMembers.push_back({ tail, *bytes });
+                if (equalFilename(sourceFile.filename().string(), filename)) {
+                    requestedMemberFound = true;
+                    requestedTail = tail;
+                }
+                return true;
+            };
 
-            const std::string category(artCategories[typeValue]);
-            bool copiedRequestedAsset = false;
             if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
-                const std::string sourceBase = originalBase;
                 for (const auto& file : sourceResources.files().list("art/critters/*")) {
                     const std::string sourceFilename = file.filename().string();
-                    if (!CritterFrmResolver::matchesCritterBase(sourceBase, sourceFilename)) {
+                    if (!CritterFrmResolver::matchesCritterBase(originalBase, sourceFilename)) {
                         continue;
                     }
-                    const auto bytes = readSourceBytes(file);
-                    if (!bytes) {
-                        continue;
+                    // CritterFrmResolver constructs animation names in lowercase at runtime;
+                    // normalize the copied animation suffix and extension to match on case-sensitive hosts.
+                    const std::string tail = lowerAscii(sourceFilename.substr(originalBase.size()));
+                    if (!appendSourceMember(file, tail)) {
+                        spdlog::warn("MainWindow: could not read every animation FRM for external critter '{}'", originalBase);
+                        return std::nullopt;
                     }
-                    const std::string tail = sourceFilename.substr(sourceBase.size());
-                    pendingArtFiles.push_back({ std::filesystem::path("art/critters") / (newStem + tail), *bytes });
-                    if (equalFilename(sourceFilename, filename)) {
-                        copiedRequestedAsset = true;
-                    }
-                }
-                if (!copiedRequestedAsset) {
-                    const std::string tail = filename.substr(originalBase.size());
-                    pendingArtFiles.push_back({ std::filesystem::path("art/critters") / (newStem + tail), *requestedBytes });
-                    copiedRequestedAsset = true;
                 }
             } else if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
                 for (uint32_t animation = 0; animation < sizeof(headAnimation1) - 1; ++animation) {
@@ -4880,34 +5116,139 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                             suffix.push_back(headAnimation2[animation]);
                         }
                         const std::filesystem::path candidate = resolvedPath.parent_path() / (originalBase + suffix + ".frm");
-                        const auto bytes = readSourceBytes(candidate);
-                        if (!bytes) {
+                        if (!sourceResources.files().exists(candidate)) {
                             continue;
                         }
-                        pendingArtFiles.push_back({ std::filesystem::path("art/heads") / (newStem + suffix + ".frm"), *bytes });
-                        if (equalFilename(candidate.filename().string(), filename)) {
-                            copiedRequestedAsset = true;
+                        if (!appendSourceMember(candidate, suffix + ".frm")) {
+                            spdlog::warn("MainWindow: could not read external head animation FRM '{}'", candidate.generic_string());
+                            return std::nullopt;
                         }
                     }
                 }
-                if (!copiedRequestedAsset) {
-                    pendingArtFiles.push_back({
-                        std::filesystem::path("art/heads") / (newStem + variantSuffix + extension), *requestedBytes });
-                    copiedRequestedAsset = true;
-                }
             } else {
-                const std::string token = newStem + extension;
-                pendingArtFiles.push_back({ std::filesystem::path("art") / category / token, *requestedBytes });
-                artListEntries[category].push_back(token);
-                copiedRequestedAsset = true;
+                sourceMembers.push_back({ extension, *requestedBytes });
+                requestedMemberFound = true;
+                requestedTail = extension;
             }
 
+            if (!requestedMemberFound) {
+                if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
+                    const std::string tail = lowerAscii(filename.substr(originalBase.size()));
+                    sourceMembers.push_back({ tail, *requestedBytes });
+                    requestedMemberFound = true;
+                    requestedTail = tail;
+                } else if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
+                    sourceMembers.push_back({ variantSuffix + extension, *requestedBytes });
+                    requestedMemberFound = true;
+                    requestedTail = variantSuffix + extension;
+                }
+            }
+            if (!requestedMemberFound || sourceMembers.empty()) {
+                return std::nullopt;
+            }
+
+            const std::string category(artCategories[typeValue]);
+            const std::size_t maxStemLength = (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)
+                || typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) ? 31u : 27u;
+            std::string safeOriginalBase;
+            safeOriginalBase.reserve(originalBase.size());
+            for (unsigned char ch : originalBase) {
+                const bool safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
+                safeOriginalBase.push_back(safe ? static_cast<char>(ch) : '_');
+            }
+            const uint64_t suffixHash = hash64(assetIdentity);
+            for (unsigned attempt = 0; attempt < 4096; ++attempt) {
+                std::string candidateStem;
+                if (attempt == 0 && !safeOriginalBase.empty() && safeOriginalBase.size() <= maxStemLength) {
+                    // Preserve the source basename whenever it is a valid FISSION art-list
+                    // token, fits the engine's 31-byte name buffer, and does not collide.
+                    candidateStem = safeOriginalBase;
+                } else {
+                    std::ostringstream suffixStream;
+                    suffixStream << '_' << std::hex << std::setfill('0') << std::setw(8)
+                                 << static_cast<uint32_t>(suffixHash & 0xFFFFFFFFu);
+                    if (attempt > 1) {
+                        suffixStream << '_' << std::dec << (attempt - 1);
+                    }
+                    const std::string suffix = suffixStream.str();
+                    if (suffix.size() >= maxStemLength) {
+                        continue;
+                    }
+                    const std::size_t prefixLength = maxStemLength - suffix.size();
+                    candidateStem = safeOriginalBase.substr(0, prefixLength) + suffix;
+                }
+
+                const int index = fission::makeArtIndex(candidateStem);
+                if (pendingArtSlots.contains({ typeValue, index })) {
+                    continue;
+                }
+
+                const uint32_t probeFid = 0x80000000u
+                    | (sourceFid & 0x0FFFF000u)
+                    | static_cast<uint32_t>(index - fission::MOD_ART_START);
+                bool slotOccupied = false;
+                std::string occupiedPath;
+                try {
+                    occupiedPath = _resourcesShared->frmResolver().resolve(probeFid);
+                    slotOccupied = true;
+                } catch (const std::exception& e) {
+                    // Only an absent registry entry is free. Any other resolver error means
+                    // the hashed slot exists but is malformed or otherwise unavailable.
+                    slotOccupied = std::string_view(e.what()).find("is not registered") == std::string_view::npos;
+                }
+
+                const std::filesystem::path expectedRequestedPath = std::filesystem::path("art")
+                    / category / (candidateStem + requestedTail);
+                const bool sameRegisteredAsset = slotOccupied
+                    && equalFilename(std::filesystem::path(occupiedPath).generic_string(), expectedRequestedPath.generic_string());
+                if (slotOccupied && !sameRegisteredAsset) {
+                    continue;
+                }
+
+                bool pathConflict = false;
+                for (const SourceArtMember& member : sourceMembers) {
+                    const std::filesystem::path destination = std::filesystem::path("art")
+                        / category / (candidateStem + member.filenameTail);
+                    const auto existingBytes = _resourcesShared->files().readRawBytes(destination);
+                    if (existingBytes) {
+                        if (*existingBytes != member.bytes) {
+                            pathConflict = true;
+                            break;
+                        }
+                    } else if (_resourcesShared->files().exists(destination)) {
+                        pathConflict = true;
+                        break;
+                    }
+                }
+                if (pathConflict) {
+                    continue;
+                }
+
+                newStem = candidateStem;
+                pendingArtSlots.emplace(typeValue, index);
+                break;
+            }
+            if (newStem.empty()) {
+                return std::nullopt;
+            }
+
+            for (const SourceArtMember& member : sourceMembers) {
+                const std::filesystem::path destination = std::filesystem::path("art")
+                    / category / (newStem + member.filenameTail);
+                const auto existingBytes = _resourcesShared->files().readRawBytes(destination);
+                if (existingBytes && *existingBytes == member.bytes) {
+                    continue; // Identical target artwork can be reused without another project copy.
+                }
+                pendingArtFiles.push_back({ destination, member.bytes });
+            }
+
+            assetStemBySource.emplace(assetIdentity, newStem);
             if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)
                 || typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
                 artListEntries[category].push_back(newStem);
-            }
-            if (!copiedRequestedAsset) {
-                return std::nullopt;
+            } else {
+                artListEntries[category].push_back(newStem + extension);
             }
         }
 
@@ -5107,11 +5448,13 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         return std::nullopt;
     }
 
+    const project::FissionProtoProject previousProtoProject = *protoProject;
     project::FissionProtoDefinition definition;
     definition.type = projectType;
     definition.protoName = protoName;
     definition.displayName = displayName;
     definition.description = description;
+    definition.sourceKey = sourceKey;
     protoProject->prototypes.push_back(std::move(definition));
     if (!project::FissionProtoProjectStore::save(project, *protoProject, &error)) {
         rollbackFiles();
@@ -5119,16 +5462,104 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         return std::nullopt;
     }
 
-    _resourcesShared->files().refresh();
-    _resourcesShared->repository().forget(std::filesystem::path(*protoRelative));
-    for (const auto& [category, tokens] : artListEntries) {
-        (void)tokens;
-        const std::string relative = "art/" + category + "/" + category + "_" + modName + ".lst";
-        _resourcesShared->repository().forget(relative);
+    const auto refreshAdoptionResources = [&]() {
+        _resourcesShared->files().refresh();
+        _resourcesShared->repository().forget(std::filesystem::path(*protoRelative));
+        for (const PendingArtFile& artFile : pendingArtFiles) {
+            _resourcesShared->repository().forget(artFile.relativePath);
+        }
+        for (const auto& [category, tokens] : artListEntries) {
+            (void)tokens;
+            const std::string relative = "art/" + category + "/" + category + "_" + modName + ".lst";
+            _resourcesShared->repository().forget(relative);
+        }
+        (void)_resourcesShared->rebuildFissionProtoRegistry();
+        (void)_resourcesShared->rebuildFissionArtRegistry();
+        (void)_resourcesShared->rebuildFissionMessageRegistry();
+    };
+
+    refreshAdoptionResources();
+
+    std::string verificationError;
+    try {
+        const auto registeredPrototypes = _resourcesShared->fissionPrototypes(modName);
+        const auto registered = std::find_if(registeredPrototypes.begin(), registeredPrototypes.end(),
+            [newPid, &protoName](const fission::FissionProtoEntry& entry) {
+                return entry.pid == newPid && entry.protoName == protoName;
+            });
+        if (registered == registeredPrototypes.end()) {
+            verificationError = "the new prototype was not found in the rebuilt FISSION prototype registry";
+        } else {
+            Pro* loadedPrototype = _resourcesShared->loadPro(newPid);
+            if (loadedPrototype == nullptr || static_cast<uint32_t>(loadedPrototype->header.PID) != newPid) {
+                verificationError = "the new prototype could not be loaded back through the project resource system";
+            }
+        }
+
+        if (verificationError.empty()) {
+            const int nameMessageId = static_cast<int>(adoptedPro.header.message_id);
+            const auto nameMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId);
+            const auto descriptionMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId + 1);
+            if (!nameMessage || !descriptionMessage
+                || nameMessage->text != displayName || descriptionMessage->text != description) {
+                verificationError = "the prototype's generated name/description messages did not resolve from the project";
+            }
+        }
+
+        if (verificationError.empty()) {
+            std::vector<uint32_t> requiredFids{ static_cast<uint32_t>(adoptedPro.header.FID) };
+            if (objectType == Pro::OBJECT_TYPE::ITEM) {
+                requiredFids.push_back(static_cast<uint32_t>(adoptedPro.commonItemData.inventoryFID));
+                if (sourcePro.itemType() == Pro::ITEM_TYPE::ARMOR) {
+                    requiredFids.push_back(static_cast<uint32_t>(adoptedPro.armorData.armorMaleFID));
+                    requiredFids.push_back(static_cast<uint32_t>(adoptedPro.armorData.armorFemaleFID));
+                }
+            } else if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+                requiredFids.push_back(adoptedPro.critterData.headFID);
+            }
+
+            for (const uint32_t fid : requiredFids) {
+                const std::filesystem::path artPath = _resourcesShared->frmResolver().resolve(fid);
+                if (!_resourcesShared->files().readRawBytes(artPath)) {
+                    verificationError = "a remapped FRM could not be read back from the project: " + artPath.generic_string();
+                    break;
+                }
+            }
+        }
+
+        if (verificationError.empty()) {
+            for (const PendingArtFile& artFile : pendingArtFiles) {
+                if (!_resourcesShared->files().readRawBytes(artFile.relativePath)) {
+                    verificationError = "an imported artwork dependency could not be read back from the project: "
+                        + artFile.relativePath.generic_string();
+                    break;
+                }
+            }
+        }
+    } catch (const std::exception& exception) {
+        verificationError = exception.what();
     }
-    (void)_resourcesShared->rebuildFissionProtoRegistry();
-    (void)_resourcesShared->rebuildFissionArtRegistry();
-    (void)_resourcesShared->rebuildFissionMessageRegistry();
+
+    if (!verificationError.empty()) {
+        std::string restoreError;
+        const bool metadataRestored = project::FissionProtoProjectStore::save(
+            project, previousProtoProject, &restoreError);
+        if (metadataRestored) {
+            rollbackFiles();
+            refreshAdoptionResources();
+        } else {
+            spdlog::critical("Object Palette adoption verification failed ('{}') and project metadata rollback failed ('{}'). Imported files were retained to avoid leaving the project registry pointing at removed files.",
+                verificationError, restoreError);
+        }
+        QtDialogs::showWarning(this, tr("Object Adoption Failed"),
+            metadataRestored
+                ? tr("MUCK imported the object but could not verify it through the project resource system. The import was rolled back.\n\n%1")
+                    .arg(QString::fromStdString(verificationError))
+                : tr("MUCK could not verify the imported object, and could not restore the previous project registry. The imported files were retained to avoid breaking the project.\n\nVerification: %1\n\nRollback: %2")
+                    .arg(QString::fromStdString(verificationError), QString::fromStdString(restoreError)));
+        return std::nullopt;
+    }
+
     if (_objectPalettePanel) {
         _objectPalettePanel->refreshObjects();
     }

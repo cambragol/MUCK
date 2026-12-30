@@ -155,15 +155,31 @@ std::vector<std::filesystem::path> DataFileSystem::list(const std::string& patte
         return {};
     }
 
-    const std::vector<std::string> allFiles = _vfs->ListAllFiles();
-    std::vector<std::filesystem::path> files(allFiles.begin(), allFiles.end());
+    // Enumeration must expose the same effective path that exists(),
+    // readRawBytes() and sourceInfo() resolve. vfspp::ListAllFiles() only
+    // deduplicates exact spellings, so MAPS/foo.map and maps/foo.map from
+    // different mounts otherwise appear as two resources even though MUCK's
+    // resource lookup treats them as one case-insensitive virtual path.
+    if (_caseInsensitivePathIndexDirty) {
+        rebuildCaseInsensitivePathIndex();
+    }
+
+    std::vector<std::filesystem::path> files;
+    files.reserve(_caseInsensitivePathIndex.size());
+    for (const auto& [key, actualPath] : _caseInsensitivePathIndex) {
+        (void)key;
+        files.emplace_back(actualPath);
+    }
+    std::sort(files.begin(), files.end(), [](const auto& left, const auto& right) {
+        return left.generic_string() < right.generic_string();
+    });
 
     if (pattern == "*" || pattern.empty()) {
         return files;
     }
 
     std::string normalizedPattern = pattern;
-    if (normalizedPattern.empty() || normalizedPattern.front() != '/') {
+    if (normalizedPattern.front() != '/') {
         normalizedPattern.insert(normalizedPattern.begin(), '/');
     }
     const std::regex regex(globToRegexPattern(normalizedPattern), std::regex_constants::icase);
@@ -311,7 +327,14 @@ void DataFileSystem::rebuildCaseInsensitivePathIndex() const {
             continue;
         }
 
-        const auto indexedFiles = (*fileSystem)->GetFilesList();
+        auto indexedFiles = (*fileSystem)->GetFilesList();
+        // GetFilesList() order is not guaranteed for every filesystem backend.
+        // Sorting makes the winner deterministic if one archive itself contains
+        // duplicate paths that differ only by case. Across mounts, reverse mount
+        // traversal still preserves the normal last-mounted-wins rule.
+        std::sort(indexedFiles.begin(), indexedFiles.end(), [](const auto& left, const auto& right) {
+            return left.VirtualPath() < right.VirtualPath();
+        });
         for (const auto& fileInfo : indexedFiles) {
             const std::string actualPath = normalizeVfsPath(std::filesystem::path(fileInfo.VirtualPath())).generic_string();
             std::string key = actualPath;

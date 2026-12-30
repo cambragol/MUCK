@@ -25,10 +25,136 @@
 #include <spdlog/spdlog.h>
 #include <QStandardItemModel>
 
+#include <algorithm>
 #include <set>
 #include <string_view>
 
 namespace geck {
+namespace {
+
+std::string lowerAscii(std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+        return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch);
+    });
+    return value;
+}
+
+std::filesystem::path normalizedAbsolutePath(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    const auto canonical = std::filesystem::weakly_canonical(path, ec);
+    return ec ? std::filesystem::absolute(path).lexically_normal() : canonical;
+}
+
+std::optional<std::filesystem::path> findChildIgnoreCase(
+    const std::filesystem::path& parent,
+    std::string_view wantedName)
+{
+    std::error_code ec;
+    std::filesystem::directory_iterator it(parent, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    const std::string wanted = lowerAscii(std::string(wantedName));
+    for (const auto& entry : it) {
+        if (lowerAscii(entry.path().filename().string()) == wanted) {
+            return entry.path();
+        }
+    }
+    return std::nullopt;
+}
+
+struct ExternalReferenceLayout {
+    std::filesystem::path groupRoot;
+    std::vector<std::filesystem::path> layers;
+};
+
+ExternalReferenceLayout externalReferenceLayout(const std::filesystem::path& selectedPath)
+{
+    const std::filesystem::path selected = normalizedAbsolutePath(selectedPath);
+    const std::filesystem::path parent = selected.parent_path();
+    const std::string selectedName = lowerAscii(selected.filename().string());
+    std::error_code ec;
+    const bool selectedIsDirectory = std::filesystem::is_directory(selected, ec) && !ec;
+    const bool selectedIsDat = lowerAscii(selected.extension().string()) == ".dat";
+
+    const auto findLayer = [](const std::filesystem::path& directory, std::string_view name) {
+        auto result = findChildIgnoreCase(directory, std::string(name) + ".dat");
+        return result ? result : findChildIgnoreCase(directory, name);
+    };
+    const auto parentMaster = findLayer(parent, "master");
+    const auto parentCritter = findLayer(parent, "critter");
+    const auto parentData = findChildIgnoreCase(parent, "data");
+    const bool parentHasGameArchives = parentMaster.has_value() || parentCritter.has_value();
+
+    const auto ownMaster = selectedIsDirectory ? findLayer(selected, "master") : std::nullopt;
+    const auto ownCritter = selectedIsDirectory ? findLayer(selected, "critter") : std::nullopt;
+    const auto ownData = selectedIsDirectory ? findChildIgnoreCase(selected, "data") : std::nullopt;
+
+    ExternalReferenceLayout layout;
+    const auto appendUnique = [&layout](const std::filesystem::path& path) {
+        const auto normalized = normalizedAbsolutePath(path);
+        if (std::find(layout.layers.begin(), layout.layers.end(), normalized) == layout.layers.end()) {
+            layout.layers.push_back(normalized);
+        }
+    };
+
+    // A selected installation folder may contain the game's DAT archives and loose
+    // data directory. Mount only those resource layers: mounting the installation root
+    // itself would expose paths such as master.dat/proto/... instead of proto/....
+    if (selectedIsDirectory && (ownMaster || ownCritter || ownData)) {
+        layout.groupRoot = selected;
+        if (ownMaster) appendUnique(*ownMaster);
+        if (ownCritter) appendUnique(*ownCritter);
+        if (ownData) appendUnique(*ownData);
+        return layout;
+    }
+
+    // When a DAT, extracted master/critter folder, or loose data folder is selected,
+    // collect its sibling game layers into one resolver context. A critter PRO needs
+    // critters.lst (normally in master.dat) while its FRMs live in critter.dat.
+    const bool selectedLooksLikeGameLayer = selectedIsDat
+        || selectedName == "master.dat" || selectedName == "master"
+        || selectedName == "critter.dat" || selectedName == "critter"
+        || selectedName == "data";
+    if (selectedLooksLikeGameLayer && parentHasGameArchives) {
+        layout.groupRoot = parent;
+        if (parentMaster) appendUnique(*parentMaster);
+
+        if (selectedIsDirectory && selectedName != "master.dat" && selectedName != "master"
+            && selectedName != "critter.dat" && selectedName != "critter" && selectedName != "data") {
+            appendUnique(selected);
+        }
+
+        if (parentCritter) appendUnique(*parentCritter);
+        if (parentData) appendUnique(*parentData);
+        if (std::find(layout.layers.begin(), layout.layers.end(), selected) == layout.layers.end()) {
+            appendUnique(selected);
+        }
+        return layout;
+    }
+
+    // Also recognize an extracted master folder renamed by the user when its sibling
+    // critter.dat identifies the containing game installation.
+    if (selectedIsDirectory && parentHasGameArchives) {
+        layout.groupRoot = parent;
+        if (parentMaster) appendUnique(*parentMaster);
+        if (selectedName != "master.dat" && selectedName != "master" && selectedName != "data") {
+            appendUnique(selected);
+        }
+        if (parentCritter) appendUnique(*parentCritter);
+        if (parentData) appendUnique(*parentData);
+        return layout;
+    }
+
+    // A standalone DAT with no sibling master/critter archive is its own reference source.
+    layout.groupRoot = selected;
+    appendUnique(selected);
+    return layout;
+}
+
+} // namespace
 
 
 ObjectPalettePanel::ObjectPalettePanel(resource::GameResources& resources, QWidget* parent)
@@ -349,17 +475,23 @@ void ObjectPalettePanel::setProjectContext(const std::filesystem::path& projectR
 }
 
 bool ObjectPalettePanel::addExternalReferenceMount(const std::filesystem::path& sourcePath, QString* error) {
-    std::error_code ec;
-    const auto normalized = std::filesystem::weakly_canonical(sourcePath, ec);
-    const auto key = ec ? std::filesystem::absolute(sourcePath).lexically_normal() : normalized;
-    if (_externalReferenceResources.contains(key)) {
+    const ExternalReferenceLayout layout = externalReferenceLayout(sourcePath);
+    if (layout.layers.empty()) {
+        if (error) *error = QStringLiteral("MUCK could not identify any resource layers for this external source.");
+        return false;
+    }
+
+    const auto existingLayers = _externalReferenceLayerPaths.find(layout.groupRoot);
+    if (existingLayers != _externalReferenceLayerPaths.end() && existingLayers->second == layout.layers) {
         if (error) error->clear();
         return true;
     }
 
     auto resources = std::make_unique<resource::GameResources>();
     try {
-        resources->files().addDataPath(key);
+        for (const auto& layer : layout.layers) {
+            resources->files().addDataPath(layer);
+        }
         if (resources->files().mounts().empty()) {
             if (error) *error = QStringLiteral("MUCK could not mount this folder or archive as a resource source.");
             return false;
@@ -372,11 +504,20 @@ bool ObjectPalettePanel::addExternalReferenceMount(const std::filesystem::path& 
         return false;
     }
 
-    _externalReferenceResources.emplace(key, std::move(resources));
-    spdlog::info("ObjectPalettePanel: added read-only external reference mount '{}'", key.string());
+    // ObjectInfo instances retain pointers into these resource sets. Clear them before
+    // replacing an already-mounted game group with an expanded layer set.
+    _objectsByCategory.clear();
+    clearObjectSelection();
+    _externalReferenceResources[layout.groupRoot] = std::move(resources);
+    _externalReferenceLayerPaths[layout.groupRoot] = layout.layers;
+
+    spdlog::info("ObjectPalettePanel: mounted external reference group '{}' with {} resource layer(s)",
+        layout.groupRoot.string(), layout.layers.size());
+    for (const auto& layer : layout.layers) {
+        spdlog::info("ObjectPalettePanel: external reference layer '{}'", layer.string());
+    }
+
     if (_sourceScope == QLatin1String("all")) {
-        _objectsByCategory.clear();
-        clearObjectSelection();
         loadObjects();
     }
     if (error) error->clear();
@@ -675,7 +816,8 @@ void ObjectPalettePanel::appendExternalReferenceObjects(
                                 objectInfo->frmPath = QString::fromStdString(sourceResources.frmResolver().resolve(
                                     static_cast<uint32_t>(pro->header.FID)));
                             } catch (const std::exception& e) {
-                                spdlog::debug("ObjectPalettePanel: no external thumbnail for {}: {}", vfsPath, e.what());
+                                spdlog::warn("ObjectPalettePanel: could not resolve external artwork for '{}' (FID 0x{:08X}, source '{}'): {}",
+                                    vfsPath, static_cast<uint32_t>(pro->header.FID), mountPath.string(), e.what());
                             }
                             targetList.push_back(std::move(objectInfo));
                             seenNames.insert(fileName.toLower());
@@ -718,7 +860,8 @@ void ObjectPalettePanel::appendExternalReferenceObjects(
                         objectInfo->frmPath = QString::fromStdString(sourceResources.frmResolver().resolve(
                             static_cast<uint32_t>(pro->header.FID)));
                     } catch (const std::exception& e) {
-                        spdlog::debug("ObjectPalettePanel: no external FISSION thumbnail for {}: {}", entry.protoName, e.what());
+                        spdlog::warn("ObjectPalettePanel: could not resolve external FISSION artwork for '{}' (FID 0x{:08X}, source '{}'): {}",
+                            entry.protoName, static_cast<uint32_t>(pro->header.FID), mountPath.string(), e.what());
                     }
                     targetList.push_back(std::move(objectInfo));
                     seenNames.insert(fileName.toLower());

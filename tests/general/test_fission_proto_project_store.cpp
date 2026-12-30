@@ -80,7 +80,8 @@ TEST_CASE("FISSION prototype project store saves and reloads editor data and run
     const fs::path protoPath = root / "proto/items/test_item.pro";
     writeFile(protoPath, "fixture PRO file");
 
-    const FissionProtoProject protoProject = makeProtoProject();
+    FissionProtoProject protoProject = makeProtoProject();
+    protoProject.prototypes.front().sourceKey = "0123456789abcdef";
     REQUIRE(FissionProtoProjectStore::save(project, protoProject, &error));
     CHECK(error.empty());
     CHECK(fs::exists(root / ".muck/fission_proto_project.json"));
@@ -98,6 +99,28 @@ TEST_CASE("FISSION prototype project store saves and reloads editor data and run
     CHECK(loaded->prototypes.front().protoName == "test_item");
     CHECK(loaded->prototypes.front().displayName == "Test Item");
     CHECK(loaded->prototypes.front().description == "An item used by the store test.");
+    CHECK(loaded->prototypes.front().sourceKey == "0123456789abcdef");
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION prototype project store remains compatible with schema version 1", "[project][fission][proto][store]")
+{
+    const fs::path root = testRoot("fission_proto_project_store_schema_v1");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    Project project = Project::create(makeDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+    writeFile(root / ".muck/fission_proto_project.json",
+        R"({"format":"muck-fission-proto-project","schemaVersion":1,"prototypes":[{"type":0,"protoName":"legacy_item","displayName":"Legacy Item","description":"","overrides":{"fid":null,"inventoryFid":null,"aiPacket":null,"script":null,"maleFid":null,"femaleFid":null}}]})");
+
+    const auto loaded = FissionProtoProjectStore::load(project, &error);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->prototypes.size() == 1);
+    CHECK(loaded->prototypes.front().protoName == "legacy_item");
+    CHECK(loaded->prototypes.front().sourceKey.empty());
 
     fs::remove_all(root, ec);
 }

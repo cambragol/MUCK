@@ -41,6 +41,8 @@ struct FissionProtoDefinition {
     std::string protoName;
     std::string displayName;
     std::string description;
+    /// Stable MUCK-only identity for an adopted external source. Empty for hand-authored protos.
+    std::string sourceKey;
     FissionProtoOverrides overrides;
 };
 
@@ -89,6 +91,10 @@ struct FissionProtoProjectFiles {
 [[nodiscard]] std::optional<std::string> fissionProtoRelativePath(
     FissionProtoType type,
     std::string_view protoName);
+
+/// Convert a source .pro filename stem into a valid FISSION prototype name.
+/// Valid original names are preserved exactly; unsupported characters become underscores.
+[[nodiscard]] std::string makeFissionProtoName(std::string_view sourceStem);
 [[nodiscard]] std::optional<std::string> fissionProtoListRelativePath(
     std::string_view modName,
     FissionProtoType type);

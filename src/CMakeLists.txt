@@ -618,6 +618,8 @@ add_library(gecko_project STATIC
     project/FissionProtoProject.cpp
     project/FissionProtoProjectStore.h
     project/FissionProtoProjectStore.cpp
+    project/FissionProjectResourcePolicy.h
+    project/FissionProjectResourcePolicy.cpp
     project/FissionScriptProject.h
     project/FissionScriptProject.cpp
     project/FissionScriptProjectStore.h

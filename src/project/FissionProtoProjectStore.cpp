@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kFormatId = "muck-fission-proto-project";
-constexpr unsigned kSchemaVersion = 1;
+constexpr unsigned kSchemaVersion = 2;
 
 struct ProtoTypePath {
     FissionProtoType type;
@@ -94,6 +94,9 @@ Json serializeProtoProject(const FissionProtoProject& protoProject)
         item["protoName"] = proto.protoName;
         item["displayName"] = proto.displayName;
         item["description"] = proto.description;
+        if (!proto.sourceKey.empty()) {
+            item["sourceKey"] = proto.sourceKey;
+        }
         Json overrides = Json::object();
         overrides["fid"] = proto.overrides.fid ? Json(*proto.overrides.fid) : Json(nullptr);
         overrides["inventoryFid"] = proto.overrides.inventoryFid ? Json(*proto.overrides.inventoryFid) : Json(nullptr);
@@ -119,9 +122,11 @@ bool deserializeProtoProject(const Json& root, FissionProtoProject& result, std:
     bool supportedVersion = false;
     if (version != root.end() && version->is_number_integer()) {
         if (version->is_number_unsigned()) {
-            supportedVersion = version->get<std::uint64_t>() == kSchemaVersion;
+            const std::uint64_t value = version->get<std::uint64_t>();
+            supportedVersion = value == 1 || value == kSchemaVersion;
         } else {
-            supportedVersion = version->get<std::int64_t>() == kSchemaVersion;
+            const std::int64_t value = version->get<std::int64_t>();
+            supportedVersion = value == 1 || value == kSchemaVersion;
         }
     }
     if (format == root.end() || !format->is_string() || format->get<std::string>() != kFormatId
@@ -160,6 +165,18 @@ bool deserializeProtoProject(const Json& root, FissionProtoProject& result, std:
         proto.protoName = std::move(protoName);
         proto.displayName = std::move(displayName);
         proto.description = std::move(description);
+        const auto sourceKey = item.find("sourceKey");
+        if (sourceKey != item.end()) {
+            if (!sourceKey->is_string()) {
+                setError(error, "Invalid external source identity in FISSION prototype metadata");
+                return false;
+            }
+            proto.sourceKey = sourceKey->get<std::string>();
+            if (proto.sourceKey.size() > 64) {
+                setError(error, "External source identity is too long in FISSION prototype metadata");
+                return false;
+            }
+        }
 
         const auto overrides = item.find("overrides");
         if (overrides == item.end() || !overrides->is_object()

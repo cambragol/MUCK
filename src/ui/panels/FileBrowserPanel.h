@@ -163,7 +163,7 @@ public:
     // Search and filtering
     void setSearchFilter(const QString& filter);
     void setFileTypeFilter(const QString& fileType);
-    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies);
+    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies, bool fissionModProject = false);
 
 signals:
     void fileSelected(const QString& filePath);
@@ -203,6 +203,7 @@ private:
     void setupFilterControls();
     void setupStatusBar();
 
+    std::vector<FileBrowserEntry> filterEntriesForDisplay(const std::vector<FileBrowserEntry>& entries) const;
     void buildFileTree(const std::vector<FileBrowserEntry>& entries);
     void buildFileTreeProgressive(const std::vector<FileBrowserEntry>& entries);
     void startProgressiveTreeBuild(std::vector<FileBrowserEntry> filteredEntries);
@@ -218,6 +219,7 @@ private:
     void updateFileTypeComboBox();
     void exportFile(const QString& filePath);
     bool importExternalFile(const QString& filePath, const QString& relativePath, bool external, bool externalArchive, const QString& sourcePath, bool refreshBrowser = true);
+    std::size_t appendExternalArchiveEntries(const std::filesystem::path& archivePath, const QString& groupLabel, QString* error = nullptr);
     void importSelectedResource();
     void updateImportButton();
     bool isEditableResource(const QString& filePath) const;
@@ -260,6 +262,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<resource::DataFileSystem>> _externalArchives;
     std::filesystem::path _projectRoot;
     std::vector<std::string> _projectDependencies;
+    bool _isFissionModProject = false;
 
     // Tree view
     QTreeView* _treeView = nullptr;
