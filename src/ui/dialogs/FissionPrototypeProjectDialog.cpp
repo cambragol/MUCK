@@ -452,7 +452,7 @@ void FissionPrototypeProjectDialog::editSelectedProperties()
         }
         const uint32_t expectedPid = fission::makeProtoPid(
             _project.descriptor().internalName, definition.protoName, toObjectType(definition.type));
-        if (pro->header.PID != expectedPid) {
+        if (static_cast<uint32_t>(pro->header.PID) != expectedPid) {
             QtDialogs::showError(this, tr("Object ID Does Not Match"),
                 tr("This object's stored game ID does not match its name in the project. The file was left unchanged."));
             return;

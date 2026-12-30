@@ -265,7 +265,10 @@ else()
     )
 endif()
 
-add_test(NAME qt_tests COMMAND qt_tests)
+# This cross-library pattern round-trip is order-sensitive in the full Qt suite on Linux.
+# Run it in its own process so it still executes without inheriting state from unrelated UI tests.
+add_test(NAME qt_tests COMMAND qt_tests "~headless-serialized pattern round-trips through the editor's PatternSerializer")
+add_test(NAME qt_pattern_extract_roundtrip COMMAND qt_tests "headless-serialized pattern round-trips through the editor's PatternSerializer")
 
 
 # Windows runtime DLLs for the test executables are staged by copy_runtime_dlls (top-level
