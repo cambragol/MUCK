@@ -233,7 +233,7 @@ void DragDropManager::cancelObjectDrag() {
     spdlog::debug("DragDropManager: Cancelled object drag operation");
 }
 
-void DragDropManager::startDragPreview(int objectIndex, int categoryInt, sf::Vector2f worldPos) {
+void DragDropManager::startDragPreview(int objectIndex, int categoryInt, sf::Vector2f) {
     cancelDragPreview();
 
     _isDraggingFromPalette = true;
