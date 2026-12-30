@@ -310,8 +310,60 @@ jobs:
       run: cmake --build build --config ${{ matrix.build_type }} --parallel
 
     - name: Run tests
-      shell: cmd
+      shell: pwsh
       run: |
-        set PATH=${{ runner.temp }}\sfml-install\bin;%PATH%
-        set QT_QPA_PLATFORM=offscreen
-        ctest --test-dir build --output-on-failure --parallel --timeout 600
+        $env:PATH = "${{ runner.temp }}\sfml-install\bin;$env:PATH"
+        $env:QT_QPA_PLATFORM = "offscreen"
+
+        $ctestLog = Join-Path $env:RUNNER_TEMP "ctest.log"
+
+        ctest --test-dir build --output-on-failure --parallel --timeout 600 *> $ctestLog
+        $ctestResult = $LASTEXITCODE
+
+        Get-Content $ctestLog -Tail 120
+
+        if ($ctestResult -ne 0) {
+          Write-Host ""
+          Write-Host "CTest failed. Running focused Qt diagnostics..."
+
+          $qtTest = Get-ChildItem -Path build -Filter qt_tests.exe -Recurse -File |
+            Select-Object -First 1
+
+          if ($null -eq $qtTest) {
+            Write-Host "ERROR: Could not find qt_tests.exe"
+            exit $ctestResult
+          }
+
+          $qtLog = Join-Path $env:RUNNER_TEMP "qt-tests-compact.log"
+          $qtTestPath = $qtTest.FullName
+
+          Push-Location (Resolve-Path build)
+          try {
+            & $qtTestPath '~*headless-serialized*' --reporter compact *> $qtLog
+            $qtResult = $LASTEXITCODE
+          }
+          finally {
+            Pop-Location
+          }
+
+          Write-Host ""
+          Write-Host "========== Qt failure details =========="
+
+          $matches = Select-String -Path $qtLog `
+            -Pattern 'FAILED:|failed:|test cases:|assertions:' `
+            -Context 2,5
+
+          if ($matches) {
+            $matches | Format-List
+          }
+          else {
+            Write-Host "No failure details found. Last 60 lines:"
+            Get-Content $qtLog -Tail 60
+          }
+
+          Write-Host "Qt diagnostic exit code: $qtResult"
+        }
+
+        exit $ctestResult
+
+
