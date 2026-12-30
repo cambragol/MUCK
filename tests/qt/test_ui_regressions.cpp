@@ -830,17 +830,20 @@ TEST_CASE("File menu offers the original Open Project command and Open Last Proj
     QAction* closeProject = findAction(window, "Close Project");
     QAction* projectProperties = findAction(window, "Properties...");
     QAction* projectObjects = findAction(window, "Objects...");
+    QAction* projectScripts = findAction(window, "Scripts...");
     REQUIRE(openProject != nullptr);
     REQUIRE(openLastProject != nullptr);
     REQUIRE(closeProject != nullptr);
     REQUIRE(projectProperties != nullptr);
     REQUIRE(projectObjects != nullptr);
+    REQUIRE(projectScripts != nullptr);
     CHECK(openProject->shortcut() == QKeySequence("Ctrl+Shift+O"));
     CHECK(recentProjects == nullptr);
     CHECK_FALSE(openLastProject->isEnabled());
     CHECK_FALSE(closeProject->isEnabled());
     CHECK_FALSE(projectProperties->isEnabled());
     CHECK_FALSE(projectObjects->isEnabled());
+    CHECK_FALSE(projectScripts->isEnabled());
 }
 
 TEST_CASE("Project Properties dialog loads the active project's dependency names", "[qt][project][dependencies]") {

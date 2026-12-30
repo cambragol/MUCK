@@ -40,6 +40,7 @@
 #include "ui/dialogs/NewFissionMapDialog.h"
 #include "ui/dialogs/FissionMapProjectDialog.h"
 #include "ui/dialogs/FissionPrototypeProjectDialog.h"
+#include "ui/dialogs/FissionScriptProjectDialog.h"
 #include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
@@ -70,6 +71,7 @@
 #include "format/map/Map.h"
 #include "project/FissionMapProjectStore.h"
 #include "project/FissionProtoProjectStore.h"
+#include "project/FissionScriptProjectStore.h"
 #include "project/FissionProtoProject.h"
 #include "project/FissionProjectResourcePolicy.h"
 #include "fission/FissionIds.h"
@@ -107,6 +109,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 #include <QApplication>
 #include <QVBoxLayout>
@@ -677,6 +680,11 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showFissionPrototypeProjectDialog, QKeySequence(),
         "Create and edit the objects used by this FISSION mod");
     _fissionProtoProjectAction->setEnabled(false);
+    _fissionScriptProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Scripts...",
+        &MainWindow::showFissionScriptProjectDialog, QKeySequence(),
+        "Create and manage scripts registered by this FISSION mod");
+    _fissionScriptProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -4093,6 +4101,143 @@ void MainWindow::showFissionPrototypeProjectDialog() {
     }
 }
 
+void MainWindow::showFissionScriptProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod()) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionScriptProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Scripts"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    std::optional<int> vanillaScriptCount;
+    if (_resourcesShared) {
+        const auto report = _resourcesShared->rebuildFissionScriptRegistry();
+        if (report.vanillaListFound && report.vanillaListValid) {
+            vanillaScriptCount = report.vanillaScriptCount;
+        }
+    }
+
+    FissionScriptProjectDialog dialog(*_activeProject, *existing, vanillaScriptCount, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    const auto updated = dialog.takeUpdatedProject();
+    if (!updated) {
+        return;
+    }
+
+    namespace fs = std::filesystem;
+    std::vector<fs::path> createdSourceFiles;
+    const auto removeCreatedSources = [&createdSourceFiles]() {
+        for (const fs::path& path : createdSourceFiles) {
+            std::error_code removeError;
+            fs::remove(path, removeError);
+        }
+    };
+
+    for (const project::FissionScriptDefinition& script : updated->scripts) {
+        const bool existedInProject = std::any_of(existing->scripts.begin(), existing->scripts.end(),
+            [&script](const project::FissionScriptDefinition& previous) {
+                return previous.name.size() == script.name.size()
+                    && std::equal(previous.name.begin(), previous.name.end(), script.name.begin(),
+                        [](unsigned char left, unsigned char right) {
+                            if (left >= 'A' && left <= 'Z') left = static_cast<unsigned char>(left + ('a' - 'A'));
+                            if (right >= 'A' && right <= 'Z') right = static_cast<unsigned char>(right + ('a' - 'A'));
+                            return left == right;
+                        });
+            });
+        if (existedInProject) {
+            continue;
+        }
+
+        const auto relativePath = project::fissionScriptSourceRelativePath(script.name);
+        if (!relativePath) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Invalid Script Name"), tr("Could not determine the source file path for '%1'.")
+                .arg(QString::fromStdString(script.name)));
+            return;
+        }
+        const auto destination = _activeProject->workspace().resolveContentPath(*relativePath);
+        if (!destination || !_activeProject->workspace().isSafeContentPath(*destination)) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Invalid Script Path"), tr("The source file path for '%1' is not safe inside the project workspace.")
+                .arg(QString::fromStdString(script.name)));
+            return;
+        }
+
+        std::error_code ec;
+        fs::file_status destinationStatus = fs::symlink_status(*destination, ec);
+        if (ec == std::errc::no_such_file_or_directory) {
+            ec.clear();
+            destinationStatus = fs::file_status(fs::file_type::not_found);
+        }
+        if (ec) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                QString::fromStdString("Could not inspect " + destination->string() + ": " + ec.message()));
+            return;
+        }
+        if (destinationStatus.type() == fs::file_type::regular) {
+            continue; // Reuse an existing unregistered source file without overwriting it.
+        }
+        if (destinationStatus.type() != fs::file_type::not_found) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Invalid Script Source"),
+                tr("A non-regular file already occupies the script source path:\n%1")
+                    .arg(QString::fromStdString(destination->string())));
+            return;
+        }
+
+        fs::create_directories(destination->parent_path(), ec);
+        if (ec) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                QString::fromStdString("Could not create the scripts directory: " + ec.message()));
+            return;
+        }
+
+        std::ofstream source(*destination, std::ios::binary | std::ios::out | std::ios::trunc);
+        if (!source) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                tr("Could not create the source file:\n%1").arg(QString::fromStdString(destination->string())));
+            return;
+        }
+        source << "// " << script.name << ".ssl\n"
+               << "// Add FISSION script procedures here.\n";
+        source.close();
+        if (!source) {
+            std::error_code removeError;
+            fs::remove(*destination, removeError);
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                tr("Could not write the source file:\n%1").arg(QString::fromStdString(destination->string())));
+            return;
+        }
+        createdSourceFiles.push_back(*destination);
+    }
+
+    if (!project::FissionScriptProjectStore::save(*_activeProject, *updated, &error)) {
+        removeCreatedSources();
+        QtDialogs::showError(this, tr("Could Not Save FISSION Scripts"),
+            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    if (_resourcesShared) {
+        _resourcesShared->files().refresh();
+        (void)_resourcesShared->rebuildFissionScriptRegistry();
+    }
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved script registrations for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
 void MainWindow::showProjectPropertiesDialog() {
     if (!_activeProject) {
         return;
@@ -4160,6 +4305,9 @@ void MainWindow::updateProjectActions() {
     }
     if (_fissionProtoProjectAction != nullptr) {
         _fissionProtoProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionScriptProjectAction != nullptr) {
+        _fissionScriptProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
 }
 

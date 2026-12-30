@@ -113,6 +113,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/FissionMapProjectDialog.cpp
     ui/dialogs/FissionPrototypeProjectDialog.h
     ui/dialogs/FissionPrototypeProjectDialog.cpp
+    ui/dialogs/FissionScriptProjectDialog.h
+    ui/dialogs/FissionScriptProjectDialog.cpp
     ui/dialogs/ProjectPropertiesDialog.h
     ui/dialogs/ProjectPropertiesDialog.cpp
     ui/widgets/ProjectDependenciesEditor.h
