@@ -2,7 +2,7 @@
 
 project(
     gecko
-    VERSION 1.0.4
+    VERSION 1.0.5
     DESCRIPTION "The Modernized Universal Creation Kit for Fallout 2"
     LANGUAGES CXX
 )
