@@ -19,6 +19,8 @@
 #include "ui/panels/LogPanel.h"
 #include "ui/panels/CompletenessView.h"
 #include "resource/MapCompleteness.h"
+#include "resource/ExternalResourceSourceManager.h"
+#include "project/ExternalResourceSourceStore.h"
 #include "ui/rendering/ThumbnailPrewarmer.h"
 #ifdef GECK_SCRIPTING_ENABLED
 #include "ui/panels/ScriptConsoleWidget.h"
@@ -235,6 +237,7 @@ MainWindow::MainWindow(std::shared_ptr<resource::GameResources> resources, std::
     , _gameLoopTimer(new QTimer(this))
     , _resourcesShared(std::move(resources))
     , _settings(std::move(settings))
+    , _externalResourceSources(std::make_shared<resource::ExternalResourceSourceManager>())
     , _currentEditorWidget(nullptr)
     , _welcomeWidget(nullptr)
     , _menuBar(nullptr)
@@ -1836,6 +1839,7 @@ void MainWindow::setupDockWidgets() {
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject && _activeProject->isFissionMod()
             ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
+    _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
     _objectPaletteDock = createDock("Object Palette", "ObjectPaletteDock", _objectPalettePanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
@@ -1843,6 +1847,7 @@ void MainWindow::setupDockWidgets() {
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
         _activeProject && _activeProject->isFissionMod());
+    _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     _fileBrowserDock = createDock("Virtual File System Browser", "FileBrowserDock", _fileBrowserPanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
     // The VFB is tabified with the palettes. Do not let its wide filter controls impose
     // their size hint on the entire shared dock group.
@@ -1987,28 +1992,158 @@ void MainWindow::setupDockWidgets() {
     spdlog::debug("Dock widgets configured with proper z-order and panel features");
 }
 
-void MainWindow::addExternalReferenceMount(const QString& sourcePath) {
-    if (sourcePath.isEmpty() || !_objectPalettePanel) {
+void MainWindow::mountExternalResourceSource(const QString& sourcePath) {
+    if (sourcePath.isEmpty()) {
         return;
     }
-    std::filesystem::path path(sourcePath.toStdU16String());
-    std::error_code ec;
-    path = std::filesystem::weakly_canonical(path, ec);
-    if (ec) {
-        path = std::filesystem::absolute(std::filesystem::path(sourcePath.toStdU16String())).lexically_normal();
+    if (!_activeProject) {
+        QtDialogs::showWarning(this, tr("No Active Project"),
+            tr("Open or create a project before mounting external reference resources."));
+        return;
     }
-    QString error;
-    if (!_objectPalettePanel->addExternalReferenceMount(path, &error)) {
+    if (!_externalResourceSources) {
+        _externalResourceSources = std::make_shared<resource::ExternalResourceSourceManager>();
+    }
+
+    const std::filesystem::path selectedPath(sourcePath.toStdU16String());
+    std::string error;
+    const auto mounted = _externalResourceSources->mount(
+        selectedPath, project::generateProjectId(), std::string{}, &error);
+    if (!mounted) {
         QtDialogs::showWarning(this, tr("External Resources Not Mounted"),
-            tr("MUCK could not mount this folder or archive as an object source:\n%1\n\n%2")
-                .arg(QString::fromStdU16String(path.u16string()), error));
+            tr("MUCK could not mount this folder or DAT archive as an independent reference source:\n%1\n\n%2")
+                .arg(sourcePath, QString::fromStdString(error)));
         return;
     }
-    if (std::find(_externalResourceMounts.begin(), _externalResourceMounts.end(), path)
-        == _externalResourceMounts.end()) {
-        _externalResourceMounts.push_back(path);
+
+    const auto samePath = [&mounted](const project::ExternalResourceSourceDefinition& definition) {
+        std::error_code ec;
+        const auto left = std::filesystem::weakly_canonical(definition.path, ec);
+        ec.clear();
+        const auto right = std::filesystem::weakly_canonical(mounted->selectedPath, ec);
+        return !ec && left == right;
+    };
+    const bool alreadyPersisted = std::any_of(
+        _externalResourceSourceDefinitions.begin(), _externalResourceSourceDefinitions.end(), samePath);
+    if (!alreadyPersisted) {
+        auto updatedDefinitions = _externalResourceSourceDefinitions;
+        updatedDefinitions.push_back({ mounted->id, mounted->name, mounted->selectedPath });
+        if (!project::ExternalResourceSourceStore::save(*_activeProject, updatedDefinitions, &error)) {
+            (void)_externalResourceSources->unmount(mounted->id);
+            QtDialogs::showWarning(this, tr("Could Not Save Reference Source"),
+                tr("The source was mounted temporarily, but MUCK could not save its reference in the project.\n\n%1")
+                    .arg(QString::fromStdString(error)));
+            return;
+        }
+        _externalResourceSourceDefinitions = std::move(updatedDefinitions);
     }
-    showStatusMessage(tr("External resources are available in Object Palette > All Mounted Resources. They do not change the active game's load order."));
+
+    if (_objectPalettePanel) {
+        _objectPalettePanel->refreshObjects();
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->refreshFileList();
+    }
+    showStatusMessage(tr("Mounted %1 as an independent reference source. It does not change the active game's load order.")
+        .arg(QString::fromStdString(mounted->name)));
+}
+
+void MainWindow::unmountExternalResourceSource(const QString& sourceId) {
+    if (sourceId.isEmpty() || !_activeProject || !_externalResourceSources) {
+        return;
+    }
+
+    const auto source = _externalResourceSources->find(sourceId.toStdString());
+    if (!source) {
+        return;
+    }
+
+    auto updatedDefinitions = _externalResourceSourceDefinitions;
+    updatedDefinitions.erase(std::remove_if(updatedDefinitions.begin(), updatedDefinitions.end(),
+        [&sourceId](const project::ExternalResourceSourceDefinition& definition) {
+            return definition.id == sourceId.toStdString();
+        }), updatedDefinitions.end());
+
+    std::string error;
+    if (!project::ExternalResourceSourceStore::save(*_activeProject, updatedDefinitions, &error)) {
+        QtDialogs::showWarning(this, tr("Could Not Unmount Reference Source"),
+            tr("MUCK could not update the project's reference-source list. The source remains mounted.\n\n%1")
+                .arg(QString::fromStdString(error)));
+        return;
+    }
+
+    // ObjectInfo keeps pointers into each source's ResourceRepository. Detach and clear
+    // the palette before releasing that GameResources instance, then reconnect it to the
+    // same manager after the source has been removed.
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (!_externalResourceSources->unmount(sourceId.toStdString())) {
+        // The persisted list is already updated; this should only occur if the manager was
+        // changed re-entrantly. Reload the manager from the committed project metadata.
+        restoreExternalResourceSourcesForActiveProject();
+        if (_objectPalettePanel) {
+            _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
+        }
+        if (_fileBrowserPanel) {
+            _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
+            _fileBrowserPanel->refreshFileList();
+        }
+        return;
+    }
+
+    _externalResourceSourceDefinitions = std::move(updatedDefinitions);
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
+        _fileBrowserPanel->refreshFileList();
+    }
+    showStatusMessage(tr("Unmounted reference source %1.").arg(QString::fromStdString(source->name)));
+}
+
+void MainWindow::restoreExternalResourceSourcesForActiveProject() {
+    // Detach existing panels before releasing the GameResources instances they reference.
+    if (_objectPalettePanel) {
+        _objectPalettePanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (_fileBrowserPanel) {
+        _fileBrowserPanel->setExternalResourceSourceManager(nullptr);
+    }
+    if (!_externalResourceSources) {
+        _externalResourceSources = std::make_shared<resource::ExternalResourceSourceManager>();
+    }
+    _externalResourceSources->clear();
+    _externalResourceSourceDefinitions.clear();
+
+    if (!_activeProject) {
+        return;
+    }
+
+    std::string error;
+    const auto definitions = project::ExternalResourceSourceStore::load(*_activeProject, &error);
+    if (!definitions) {
+        spdlog::warn("MainWindow: could not load project external reference sources: {}", error);
+        QtDialogs::showWarning(this, tr("Reference Sources Not Restored"),
+            tr("MUCK could not read this project's external reference-source list.\n\n%1")
+                .arg(QString::fromStdString(error)));
+        return;
+    }
+
+    _externalResourceSourceDefinitions = *definitions;
+    for (const auto& definition : _externalResourceSourceDefinitions) {
+        std::string mountError;
+        const auto source = _externalResourceSources->mount(
+            definition.path, definition.id, definition.name, &mountError);
+        if (!source) {
+            spdlog::warn("MainWindow: could not restore external reference source '{}' from '{}': {}",
+                definition.name, definition.path.string(), mountError);
+        }
+    }
 }
 
 void MainWindow::connectFileBrowserSignals() {
@@ -2018,8 +2153,10 @@ void MainWindow::connectFileBrowserSignals() {
 
     connect(_fileBrowserPanel, &FileBrowserPanel::statusMessageRequested,
         this, [this](const QString& location) { showStatusMessage(location); });
-    connect(_fileBrowserPanel, &FileBrowserPanel::externalResourceMounted,
-        this, [this](const QString& sourcePath) { addExternalReferenceMount(sourcePath); });
+    connect(_fileBrowserPanel, &FileBrowserPanel::externalResourceMountRequested,
+        this, [this](const QString& sourcePath) { mountExternalResourceSource(sourcePath); });
+    connect(_fileBrowserPanel, &FileBrowserPanel::externalResourceUnmountRequested,
+        this, [this](const QString& sourceId) { unmountExternalResourceSource(sourceId); });
     connect(_fileBrowserPanel, &FileBrowserPanel::projectResourceImported, this,
         [this](const QString& relativePath) {
             if (_resourcesShared) {
@@ -2103,12 +2240,7 @@ void MainWindow::rebuildResourcePanels() {
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject && _activeProject->isFissionMod()
             ? QString::fromStdString(_activeProject->descriptor().internalName) : QString());
-    for (const auto& path : _externalResourceMounts) {
-        QString error;
-        if (!_objectPalettePanel->addExternalReferenceMount(path, &error)) {
-            spdlog::warn("MainWindow: could not restore external reference mount '{}': {}", path.string(), error.toStdString());
-        }
-    }
+    _objectPalettePanel->setExternalResourceSourceManager(_externalResourceSources.get());
     replaceDockPanelWidget(_objectPaletteDock, _objectPalettePanel, QSizePolicy::Expanding);
 
     _fileBrowserPanel = new FileBrowserPanel(_resourcesShared, _settings);
@@ -2116,6 +2248,7 @@ void MainWindow::rebuildResourcePanels() {
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
         _activeProject && _activeProject->isFissionMod());
+    _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     replaceDockPanelWidget(_fileBrowserDock, _fileBrowserPanel, QSizePolicy::Expanding);
     connectFileBrowserSignals();
     connectPanelSignals();
@@ -3167,6 +3300,7 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
                     }
                     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
                     _activeProject = std::move(opened);
+                    restoreExternalResourceSourcesForActiveProject();
                     rebuildGameResourcesFromSettings();
                     updateProjectActions();
                     updateWindowTitle();
@@ -3736,6 +3870,7 @@ void MainWindow::showNewProjectDialog() {
         return;
     }
     _activeProject = std::move(created);
+    restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
@@ -3820,6 +3955,7 @@ void MainWindow::openProjectAtPath(const QString& selectedPath) {
     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
     const std::u8string pathUtf8 = opened->workspace().rootPath().u8string();
     _activeProject = std::move(opened);
+    restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
@@ -4004,6 +4140,7 @@ void MainWindow::closeActiveProject() {
     }
     const QString projectName = QString::fromStdString(_activeProject->descriptor().displayName);
     _activeProject.reset();
+    restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
     updateWindowTitle();
@@ -4556,6 +4693,15 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     const Pro& sourcePro = *objectInfo.pro;
     const Pro::OBJECT_TYPE objectType = sourcePro.type();
 
+    // Critter adoption is intentionally deferred until MUCK can import and validate
+    // both combat-AI and script dependencies. Previewing and browsing critters remains
+    // supported; only copying them into a project is blocked here.
+    if (objectType == Pro::OBJECT_TYPE::CRITTER) {
+        QtDialogs::showWarning(this, tr("Critter Adoption Not Yet Supported"),
+            tr("Critter adoption is deferred until MUCK supports importing and validating the required AI and script dependencies. The critter remains available for preview in All Mounted Resources."));
+        return std::nullopt;
+    }
+
     project::FissionProtoType projectType;
     std::string messageBlockKey;
     switch (objectType) {
@@ -4996,9 +5142,35 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         }
         return bytes;
     };
-    struct SourceArtMember {
-        std::string filenameTail;
-        std::vector<uint8_t> bytes;
+    auto allocateArtStem = [&](unsigned typeValue, const std::string& identity) -> std::optional<std::string> {
+        for (unsigned attempt = 0; attempt < 4096; ++attempt) {
+            const std::string stem = "muck_" + [&]() {
+                std::ostringstream hashText;
+                hashText << std::hex << std::setfill('0') << std::setw(12) << (hash64(identity) & 0xFFFFFFFFFFFFull);
+                return hashText.str();
+            }() + (attempt == 0 ? std::string{} : "_" + std::to_string(attempt));
+            const int index = fission::makeArtIndex(stem);
+            if (pendingArtSlots.contains({ typeValue, index })) {
+                continue;
+            }
+            const uint32_t probeFid = 0x80000000u
+                | (static_cast<uint32_t>(typeValue) << 24)
+                | static_cast<uint32_t>(index - fission::MOD_ART_START);
+            bool occupied = false;
+            try {
+                (void)_resourcesShared->frmResolver().resolve(probeFid);
+                occupied = true;
+            } catch (const std::exception& e) {
+                // An absent registry entry is free; a registered-but-unusable (for example PNG)
+                // slot is still occupied and must not be overwritten by this import.
+                occupied = std::string_view(e.what()).find("is not registered") == std::string_view::npos;
+            }
+            if (!occupied) {
+                pendingArtSlots.emplace(typeValue, index);
+                return stem;
+            }
+        }
+        return std::nullopt;
     };
 
     auto importArtForFid = [&](uint32_t sourceFid) -> std::optional<uint32_t> {
@@ -5034,10 +5206,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             }
             return true;
         };
-
         std::string originalBase = resolvedPath.stem().string();
         std::filesystem::path sourceBasePath = resolvedPath.parent_path() / originalBase;
         std::string variantSuffix;
+
         if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
             if (originalBase.size() <= 2) {
                 return std::nullopt;
@@ -5064,46 +5236,43 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             sourceBasePath = resolvedPath.parent_path() / originalBase;
         }
 
-        // Art identity belongs to the source asset, not to the prototype that happens
-        // to reference it. Different prototypes can share the same FRM family and must
-        // reuse one imported project asset/name.
-        const std::string assetIdentity = sourceMountPath.generic_string() + "|art|"
-            + std::to_string(typeValue) + "|" + sourceBasePath.lexically_normal().generic_string();
+        const std::string assetIdentity = sourceIdentity + "|art|" + std::to_string(typeValue)
+            + "|" + sourceBasePath.lexically_normal().generic_string();
         std::string newStem;
         const auto existingStem = assetStemBySource.find(assetIdentity);
         if (existingStem != assetStemBySource.end()) {
             newStem = existingStem->second;
         } else {
-            std::vector<SourceArtMember> sourceMembers;
-            std::string requestedTail;
-            bool requestedMemberFound = false;
-            const auto appendSourceMember = [&](const std::filesystem::path& sourceFile,
-                                                const std::string& tail) -> bool {
-                const auto bytes = readSourceBytes(sourceFile);
-                if (!bytes) {
-                    return false;
-                }
-                sourceMembers.push_back({ tail, *bytes });
-                if (equalFilename(sourceFile.filename().string(), filename)) {
-                    requestedMemberFound = true;
-                    requestedTail = tail;
-                }
-                return true;
-            };
+            const auto allocated = allocateArtStem(typeValue, assetIdentity);
+            if (!allocated) {
+                return std::nullopt;
+            }
+            newStem = *allocated;
+            assetStemBySource.emplace(assetIdentity, newStem);
 
+            const std::string category(artCategories[typeValue]);
+            bool copiedRequestedAsset = false;
             if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
+                const std::string sourceBase = originalBase;
                 for (const auto& file : sourceResources.files().list("art/critters/*")) {
                     const std::string sourceFilename = file.filename().string();
-                    if (!CritterFrmResolver::matchesCritterBase(originalBase, sourceFilename)) {
+                    if (!CritterFrmResolver::matchesCritterBase(sourceBase, sourceFilename)) {
                         continue;
                     }
-                    // CritterFrmResolver constructs animation names in lowercase at runtime;
-                    // normalize the copied animation suffix and extension to match on case-sensitive hosts.
-                    const std::string tail = lowerAscii(sourceFilename.substr(originalBase.size()));
-                    if (!appendSourceMember(file, tail)) {
-                        spdlog::warn("MainWindow: could not read every animation FRM for external critter '{}'", originalBase);
-                        return std::nullopt;
+                    const auto bytes = readSourceBytes(file);
+                    if (!bytes) {
+                        continue;
                     }
+                    const std::string tail = sourceFilename.substr(sourceBase.size());
+                    pendingArtFiles.push_back({ std::filesystem::path("art/critters") / (newStem + tail), *bytes });
+                    if (equalFilename(sourceFilename, filename)) {
+                        copiedRequestedAsset = true;
+                    }
+                }
+                if (!copiedRequestedAsset) {
+                    const std::string tail = filename.substr(originalBase.size());
+                    pendingArtFiles.push_back({ std::filesystem::path("art/critters") / (newStem + tail), *requestedBytes });
+                    copiedRequestedAsset = true;
                 }
             } else if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
                 for (uint32_t animation = 0; animation < sizeof(headAnimation1) - 1; ++animation) {
@@ -5116,139 +5285,34 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                             suffix.push_back(headAnimation2[animation]);
                         }
                         const std::filesystem::path candidate = resolvedPath.parent_path() / (originalBase + suffix + ".frm");
-                        if (!sourceResources.files().exists(candidate)) {
+                        const auto bytes = readSourceBytes(candidate);
+                        if (!bytes) {
                             continue;
                         }
-                        if (!appendSourceMember(candidate, suffix + ".frm")) {
-                            spdlog::warn("MainWindow: could not read external head animation FRM '{}'", candidate.generic_string());
-                            return std::nullopt;
+                        pendingArtFiles.push_back({ std::filesystem::path("art/heads") / (newStem + suffix + ".frm"), *bytes });
+                        if (equalFilename(candidate.filename().string(), filename)) {
+                            copiedRequestedAsset = true;
                         }
                     }
+                }
+                if (!copiedRequestedAsset) {
+                    pendingArtFiles.push_back({
+                        std::filesystem::path("art/heads") / (newStem + variantSuffix + extension), *requestedBytes });
+                    copiedRequestedAsset = true;
                 }
             } else {
-                sourceMembers.push_back({ extension, *requestedBytes });
-                requestedMemberFound = true;
-                requestedTail = extension;
+                const std::string token = newStem + extension;
+                pendingArtFiles.push_back({ std::filesystem::path("art") / category / token, *requestedBytes });
+                artListEntries[category].push_back(token);
+                copiedRequestedAsset = true;
             }
 
-            if (!requestedMemberFound) {
-                if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)) {
-                    const std::string tail = lowerAscii(filename.substr(originalBase.size()));
-                    sourceMembers.push_back({ tail, *requestedBytes });
-                    requestedMemberFound = true;
-                    requestedTail = tail;
-                } else if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
-                    sourceMembers.push_back({ variantSuffix + extension, *requestedBytes });
-                    requestedMemberFound = true;
-                    requestedTail = variantSuffix + extension;
-                }
-            }
-            if (!requestedMemberFound || sourceMembers.empty()) {
-                return std::nullopt;
-            }
-
-            const std::string category(artCategories[typeValue]);
-            const std::size_t maxStemLength = (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)
-                || typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) ? 31u : 27u;
-            std::string safeOriginalBase;
-            safeOriginalBase.reserve(originalBase.size());
-            for (unsigned char ch : originalBase) {
-                const bool safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-                    || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
-                safeOriginalBase.push_back(safe ? static_cast<char>(ch) : '_');
-            }
-            const uint64_t suffixHash = hash64(assetIdentity);
-            for (unsigned attempt = 0; attempt < 4096; ++attempt) {
-                std::string candidateStem;
-                if (attempt == 0 && !safeOriginalBase.empty() && safeOriginalBase.size() <= maxStemLength) {
-                    // Preserve the source basename whenever it is a valid FISSION art-list
-                    // token, fits the engine's 31-byte name buffer, and does not collide.
-                    candidateStem = safeOriginalBase;
-                } else {
-                    std::ostringstream suffixStream;
-                    suffixStream << '_' << std::hex << std::setfill('0') << std::setw(8)
-                                 << static_cast<uint32_t>(suffixHash & 0xFFFFFFFFu);
-                    if (attempt > 1) {
-                        suffixStream << '_' << std::dec << (attempt - 1);
-                    }
-                    const std::string suffix = suffixStream.str();
-                    if (suffix.size() >= maxStemLength) {
-                        continue;
-                    }
-                    const std::size_t prefixLength = maxStemLength - suffix.size();
-                    candidateStem = safeOriginalBase.substr(0, prefixLength) + suffix;
-                }
-
-                const int index = fission::makeArtIndex(candidateStem);
-                if (pendingArtSlots.contains({ typeValue, index })) {
-                    continue;
-                }
-
-                const uint32_t probeFid = 0x80000000u
-                    | (sourceFid & 0x0FFFF000u)
-                    | static_cast<uint32_t>(index - fission::MOD_ART_START);
-                bool slotOccupied = false;
-                std::string occupiedPath;
-                try {
-                    occupiedPath = _resourcesShared->frmResolver().resolve(probeFid);
-                    slotOccupied = true;
-                } catch (const std::exception& e) {
-                    // Only an absent registry entry is free. Any other resolver error means
-                    // the hashed slot exists but is malformed or otherwise unavailable.
-                    slotOccupied = std::string_view(e.what()).find("is not registered") == std::string_view::npos;
-                }
-
-                const std::filesystem::path expectedRequestedPath = std::filesystem::path("art")
-                    / category / (candidateStem + requestedTail);
-                const bool sameRegisteredAsset = slotOccupied
-                    && equalFilename(std::filesystem::path(occupiedPath).generic_string(), expectedRequestedPath.generic_string());
-                if (slotOccupied && !sameRegisteredAsset) {
-                    continue;
-                }
-
-                bool pathConflict = false;
-                for (const SourceArtMember& member : sourceMembers) {
-                    const std::filesystem::path destination = std::filesystem::path("art")
-                        / category / (candidateStem + member.filenameTail);
-                    const auto existingBytes = _resourcesShared->files().readRawBytes(destination);
-                    if (existingBytes) {
-                        if (*existingBytes != member.bytes) {
-                            pathConflict = true;
-                            break;
-                        }
-                    } else if (_resourcesShared->files().exists(destination)) {
-                        pathConflict = true;
-                        break;
-                    }
-                }
-                if (pathConflict) {
-                    continue;
-                }
-
-                newStem = candidateStem;
-                pendingArtSlots.emplace(typeValue, index);
-                break;
-            }
-            if (newStem.empty()) {
-                return std::nullopt;
-            }
-
-            for (const SourceArtMember& member : sourceMembers) {
-                const std::filesystem::path destination = std::filesystem::path("art")
-                    / category / (newStem + member.filenameTail);
-                const auto existingBytes = _resourcesShared->files().readRawBytes(destination);
-                if (existingBytes && *existingBytes == member.bytes) {
-                    continue; // Identical target artwork can be reused without another project copy.
-                }
-                pendingArtFiles.push_back({ destination, member.bytes });
-            }
-
-            assetStemBySource.emplace(assetIdentity, newStem);
             if (typeValue == static_cast<unsigned>(Frm::FRM_TYPE::CRITTER)
                 || typeValue == static_cast<unsigned>(Frm::FRM_TYPE::HEAD)) {
                 artListEntries[category].push_back(newStem);
-            } else {
-                artListEntries[category].push_back(newStem + extension);
+            }
+            if (!copiedRequestedAsset) {
+                return std::nullopt;
             }
         }
 

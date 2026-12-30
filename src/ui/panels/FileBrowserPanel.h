@@ -36,6 +36,7 @@ namespace geck {
 namespace resource {
     class GameResources;
     class DataFileSystem;
+    class ExternalResourceSourceManager;
 }
 
 class Settings;
@@ -44,15 +45,16 @@ class Settings;
 /// field on its background thread (source labels and PRO names hit the VFS and the proto
 /// repository), so populating the tree on the UI thread is only item construction + appendRow.
 struct FileBrowserEntry {
-    QString path;           //!< raw VFS path, as listed
+    QString path;           //!< unique virtual/display path; external paths include their source namespace
     QString normalizedPath; //!< display path, relative to its providing mount
     QString extension;      //!< lowercase ".ext", empty when the file has none
     QString source;         //!< display label of the mount that provides the file
     QString sourcePath;     //!< physical directory or archive providing the winning copy
     bool fromArchive = false; //!< provided by a .dat archive
     bool fromProject = false; //!< winning source is inside the active project
-    bool external = false; //!< file was discovered outside the mounted resource set
-    bool externalArchive = false; //!< file is inside an independently browsed DAT archive
+    bool external = false; //!< file belongs to an independent reference source
+    QString resourcePath; //!< path inside the owning resource source, without its VFB namespace
+    QString externalSourceId; //!< stable identity of the owning external reference source
 };
 
 /**
@@ -164,6 +166,8 @@ public:
     void setSearchFilter(const QString& filter);
     void setFileTypeFilter(const QString& fileType);
     void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies, bool fissionModProject = false);
+    /// Use the same project-scoped external sources as the Object Palette.
+    void setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager);
 
 signals:
     void fileSelected(const QString& filePath);
@@ -174,15 +178,17 @@ signals:
     void executeScriptRequested(const QString& source);
     /// A resource was copied into the active project; consumers can invalidate parsed data and refresh.
     void projectResourceImported(const QString& projectRelativePath);
-    /// A folder or DAT archive was added as an independent read-only reference mount.
-    void externalResourceMounted(const QString& sourcePath);
+    /// Request that MainWindow mount a folder or DAT as a project reference source.
+    void externalResourceMountRequested(const QString& sourcePath);
+    /// Request that MainWindow unmount a project reference source by stable identity.
+    void externalResourceUnmountRequested(const QString& sourceId);
 
 public slots:
     void onSearchTextChanged(const QString& text);
     void onFileTypeChanged(const QString& fileType);
     void onRefreshClicked();
-    void onBrowseExternalClicked();
-    void onBrowseExternalArchiveClicked();
+    void onMountExternalFolderClicked();
+    void onMountExternalArchiveClicked();
     void onTreeItemClicked(const QModelIndex& index);
     void onTreeItemDoubleClicked(const QModelIndex& index);
 
@@ -217,9 +223,10 @@ private:
     QString getFileIcon(const QString& extension) const;
     void updateFileCount();
     void updateFileTypeComboBox();
-    void exportFile(const QString& filePath);
-    bool importExternalFile(const QString& filePath, const QString& relativePath, bool external, bool externalArchive, const QString& sourcePath, bool refreshBrowser = true);
-    std::size_t appendExternalArchiveEntries(const std::filesystem::path& archivePath, const QString& groupLabel, QString* error = nullptr);
+    void exportFile(const QString& filePath, const QString& externalSourceId = QString(),
+        const QString& externalResourcePath = QString());
+    bool importExternalFile(const QString& filePath, const QString& relativePath, bool external,
+        const QString& externalSourceId, bool refreshBrowser = true);
     void importSelectedResource();
     void updateImportButton();
     bool isEditableResource(const QString& filePath) const;
@@ -253,13 +260,10 @@ private:
     QPushButton* _refreshButton = nullptr;
     QCheckBox* _projectOnlyCheckBox = nullptr;
     QComboBox* _sourceScopeComboBox = nullptr;
-    QPushButton* _browseExternalButton = nullptr;
+    QPushButton* _mountExternalButton = nullptr;
     QPushButton* _importButton = nullptr;
     bool _projectOnly = false;
-    QString _externalRoot;
-    std::vector<QString> _externalRoots;
-    std::vector<FileBrowserEntry> _externalEntries;
-    std::unordered_map<std::string, std::shared_ptr<resource::DataFileSystem>> _externalArchives;
+    resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
     std::filesystem::path _projectRoot;
     std::vector<std::string> _projectDependencies;
     bool _isFissionModProject = false;

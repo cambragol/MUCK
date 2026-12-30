@@ -26,6 +26,7 @@ class Lst;
 class Pro;
 namespace resource {
     class GameResources;
+    class ExternalResourceSourceManager;
 }
 
 class ObjectPalettePanel;
@@ -65,7 +66,9 @@ struct ObjectInfo {
     QString sourceGame; // reserved for imported external-game objects
     QString sourcePath; // resolved physical directory/file or DAT archive plus internal path
     std::filesystem::path sourceVfsPath; // virtual path of the .pro inside its source resource set
-    std::filesystem::path externalMountPath; // independent VFB reference mount, never a game mount
+    std::filesystem::path externalMountPath; // root of the independent reference source
+    std::string externalSourceId; // stable identity of the mounted reference source
+    QString externalSourceName; // source label shown in the palette
     bool externalReference = false; // true when this object comes from a VFB reference mount
     bool requiresProjectAdoption = false; // non-project object selected from All Mounted Resources
     bool projectOwned = false; // true for project additions and overrides
@@ -114,8 +117,8 @@ public:
     void setMap(Map* map) { _map = map; }
     /// Identify project-owned prototypes so additions and overrides can be marked in the palette.
     void setProjectContext(const std::filesystem::path& projectRoot, const QString& fissionModName);
-    /// Mount an external folder or DAT in its own read-only resource set for All Mounted Resources.
-    bool addExternalReferenceMount(const std::filesystem::path& sourcePath, QString* error = nullptr);
+    /// Share the project-scoped external source manager used by the VFB.
+    void setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager);
 
     // Object selection
     int getSelectedObjectIndex() const { return _selectedObjectIndex; }
@@ -186,8 +189,7 @@ private:
     GameLayersProvider _gameLayersProvider;
     std::map<QString, std::unique_ptr<resource::GameResources>> _otherGames;
     std::map<QString, std::vector<std::filesystem::path>> _otherGameLayers; ///< what each was mounted from
-    std::map<std::filesystem::path, std::unique_ptr<resource::GameResources>> _externalReferenceResources;
-    std::map<std::filesystem::path, std::vector<std::filesystem::path>> _externalReferenceLayerPaths;
+    resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
     std::filesystem::path _projectRoot;
     std::unique_ptr<resource::GameResources> _targetResources;
     QComboBox* _sourceScopeCombo = nullptr;

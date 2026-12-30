@@ -1,6 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "format/lst/Lst.h"
+#include "format/pro/Pro.h"
+#include "writer/pro/ProWriter.h"
+#include "resource/ExternalResourceSourceManager.h"
 #include "resource/GameResources.h"
 #include "support/Fixtures.h"
 #include "ui/panels/ObjectPalettePanel.h"
@@ -35,6 +38,7 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTabWidget>
 
 #include <filesystem>
 #include <fstream>
@@ -722,6 +726,110 @@ TEST_CASE("Object palette combines target and project prototypes and identifies 
     CHECK_FALSE(palette.getObjectInfo(0, geck::ObjectCategory::ITEMS)->projectOwned);
     CHECK_FALSE(palette.getObjectInfo(1, geck::ObjectCategory::ITEMS)->projectOwned);
     CHECK(palette.getObjectInfo(2, geck::ObjectCategory::ITEMS) == nullptr);
+}
+
+TEST_CASE("Object palette reads external source prototypes from an isolated multi-layer source", "[qt][palette][external-source]") {
+    QTemporaryDir temp;
+    REQUIRE(temp.isValid());
+    const std::filesystem::path root(temp.path().toStdU16String());
+    const auto target = makeGame(root / "target");
+    const auto sonora = root / "sonora";
+    std::filesystem::create_directories(sonora / "master" / "proto" / "critters");
+    std::filesystem::create_directories(sonora / "master" / "art" / "critters");
+    std::filesystem::create_directories(sonora / "critter" / "art" / "critters");
+    std::filesystem::create_directories(sonora / "data" / "proto" / "ITEMS");
+    std::filesystem::copy_file(geck::test::dataPath("color.pal"), sonora / "master" / "color.pal");
+    std::filesystem::copy_file(geck::test::dataPath("test_item_drug_radx.pro"),
+        sonora / "data" / "proto" / "ITEMS" / "00000001.pro");
+    write(sonora / "data" / "proto" / "ITEMS" / "items.lst", "00000001.pro\r\n");
+
+    // The critter PRO and its category list live in the extracted master layer,
+    // while its animation FRM lives in the separate critter layer.
+    const auto critterProtoPath = sonora / "master" / "proto" / "critters" / "sonora_critter.pro";
+    geck::Pro critterProto(critterProtoPath);
+    critterProto.header.PID = static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::CRITTER, 1));
+    critterProto.header.message_id = 1234;
+    critterProto.header.FID = static_cast<int32_t>(0x01000000u);
+    critterProto.critterData.headFID = 0xFFFFFFFFu;
+    {
+        geck::ProWriter writer;
+        writer.openFile(critterProtoPath);
+        REQUIRE(writer.write(critterProto));
+    }
+    write(sonora / "master" / "proto" / "critters" / "critters.lst", "sonora_critter.pro\r\n");
+    write(sonora / "master" / "art" / "critters" / "critters.lst", "sonora_critter\r\n");
+    std::filesystem::copy_file(geck::test::dataPath("flower.frm"),
+        sonora / "critter" / "art" / "critters" / "sonora_critteraa.frm");
+
+    geck::resource::GameResources targetResources;
+    targetResources.files().addDataPath(target);
+    geck::resource::ExternalResourceSourceManager sources;
+    std::string mountError;
+    const auto mounted = sources.mount(sonora, "source-sonora", "Sonora", &mountError);
+    REQUIRE(mounted.has_value());
+    CHECK(mountError.empty());
+    REQUIRE(mounted->layers.size() == 3);
+
+    geck::ObjectPalettePanel palette(targetResources);
+    palette.setExternalResourceSourceManager(&sources);
+    palette.loadObjects();
+
+    const auto findObject = [&palette](const QString& name, int occurrence) -> const geck::ObjectInfo* {
+        for (int index = 0; index < 1000; ++index) {
+            const auto* info = palette.getObjectInfo(index, geck::ObjectCategory::ITEMS);
+            if (info == nullptr) {
+                break;
+            }
+            if (info->proFileName == name) {
+                if (occurrence-- == 0) {
+                    return info;
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    const auto* targetObject = findObject(QStringLiteral("00000001.pro"), 0);
+    REQUIRE(targetObject != nullptr);
+    CHECK_FALSE(targetObject->requiresProjectAdoption);
+    CHECK(targetObject->resources != mounted->resources);
+
+    const auto* sonoraObject = findObject(QStringLiteral("00000001.pro"), 1);
+    REQUIRE(sonoraObject != nullptr);
+    CHECK(sonoraObject->externalReference);
+    CHECK(sonoraObject->requiresProjectAdoption);
+    CHECK(sonoraObject->externalSourceId == "source-sonora");
+    CHECK(sonoraObject->externalSourceName == QStringLiteral("Sonora"));
+    CHECK(sonoraObject->resources == mounted->resources);
+
+    auto* model = palette.findChild<geck::ui::PaletteModel*>("objectPaletteModel");
+    REQUIRE(model != nullptr);
+    CHECK_FALSE(model->data(model->index(0, 0), Qt::DisplayRole).toString().startsWith(QStringLiteral("* ")));
+    CHECK(model->data(model->index(1, 0), Qt::DisplayRole).toString().startsWith(QStringLiteral("[Sonora] ")));
+
+    // Critters must remain available in the same source at the same time as ordinary
+    // objects. Their PRO/LST are in master; the FID's FRM is in critter.dat/the
+    // extracted critter layer. Resolving that artwork proves both layers share one
+    // private source resolver rather than being merged into the active target.
+    auto* tabs = palette.findChild<QTabWidget*>();
+    REQUIRE(tabs != nullptr);
+    tabs->setCurrentIndex(static_cast<int>(geck::ObjectCategory::CRITTERS));
+    const auto* sonoraCritter = palette.getObjectInfo(0, geck::ObjectCategory::CRITTERS);
+    REQUIRE(sonoraCritter != nullptr);
+    CHECK(sonoraCritter->proFileName == QStringLiteral("sonora_critter.pro"));
+    CHECK(sonoraCritter->externalReference);
+    CHECK(sonoraCritter->resources == mounted->resources);
+    CHECK(sonoraCritter->frmPath == QStringLiteral("art/critters/sonora_critteraa.frm"));
+    CHECK(mounted->resources->files().readRawBytes(sonoraCritter->frmPath.toStdString()).has_value());
+
+    auto* scope = palette.findChild<QComboBox*>("sourceScopePicker");
+    REQUIRE(scope != nullptr);
+    // Scope changes clear the lazily loaded category lists and reload only the
+    // currently selected tab. Return to Items before checking target Items.
+    tabs->setCurrentIndex(static_cast<int>(geck::ObjectCategory::ITEMS));
+    scope->setCurrentIndex(scope->findData(QStringLiteral("target")));
+    CHECK(findObject(QStringLiteral("00000001.pro"), 0) != nullptr);
+    CHECK(findObject(QStringLiteral("00000001.pro"), 1) == nullptr);
 }
 
 TEST_CASE("Make Tiles from Picture asks the tools for what its settings say", "[qt][othergames]") {

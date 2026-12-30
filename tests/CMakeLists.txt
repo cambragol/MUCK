@@ -4,6 +4,8 @@ add_executable(general_tests
     general/test_project_model.cpp
     general/test_utf8_path.cpp
     general/test_project_descriptor_store.cpp
+    general/test_external_resource_source_manager.cpp
+    general/test_external_resource_source_store.cpp
     general/test_fission_map_project.cpp
     general/test_fission_map_project_store.cpp
     general/test_fission_proto_project.cpp

@@ -32,6 +32,7 @@ class QJsonObject;
 
 #include "EditorMode.h"
 #include "project/Project.h"
+#include "project/ExternalResourceSourceStore.h"
 #include "editor/helper/MapClipboard.h"
 
 QT_BEGIN_NAMESPACE
@@ -43,6 +44,7 @@ namespace geck {
 
 namespace resource {
     class GameResources;
+    class ExternalResourceSourceManager;
     struct MapCompletenessReport;
 }
 
@@ -319,7 +321,6 @@ private:
     void applyDefaultDockPlacements();
     void applyDefaultPanelDockLayout();
     void connectFileBrowserSignals();
-    void addExternalReferenceMount(const QString& sourcePath);
     void connectPanelSignals();
     // Open the (non-modal) Spatial Script dialog: editSid empty = add a new script, set = edit that
     // one pre-filled. On accept it applies an undoable add/edit. Shared by the Add button, the
@@ -339,6 +340,9 @@ private:
     void replaceDockPanelWidget(QDockWidget* dock, QWidget* panel, QSizePolicy::Policy verticalPolicy);
     void rebuildResourcePanels();
     void rebuildGameResourcesFromSettings();
+    void mountExternalResourceSource(const QString& sourcePath);
+    void unmountExternalResourceSource(const QString& sourceId);
+    void restoreExternalResourceSourcesForActiveProject();
     [[nodiscard]] std::vector<std::filesystem::path> activeProjectResourcePaths() const;
     bool prepareForProjectSwitch();
     void updateMapActions();
@@ -372,6 +376,8 @@ private:
     QTimer* _gameLoopTimer;
     std::shared_ptr<resource::GameResources> _resourcesShared;
     std::shared_ptr<Settings> _settings;
+    std::shared_ptr<resource::ExternalResourceSourceManager> _externalResourceSources;
+    std::vector<project::ExternalResourceSourceDefinition> _externalResourceSourceDefinitions;
     std::optional<project::Project> _activeProject;
     std::unique_ptr<GameLauncher> _gameLauncher;
     std::unique_ptr<ExternalEditorLauncher> _externalEditorLauncher;
@@ -483,7 +489,6 @@ private:
     TilePalettePanel* _tilePalettePanel;
     ObjectPalettePanel* _objectPalettePanel;
     FileBrowserPanel* _fileBrowserPanel;
-    std::vector<std::filesystem::path> _externalResourceMounts;
 
     // Panel menu actions
     QAction* _mapInfoPanelAction;

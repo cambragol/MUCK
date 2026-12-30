@@ -579,6 +579,8 @@ add_library(gecko_resource STATIC
 
     resource/DataFileSystem.h
     resource/DataFileSystem.cpp
+    resource/ExternalResourceSourceManager.h
+    resource/ExternalResourceSourceManager.cpp
     resource/ResourceRepository.h
     resource/ResourceRepository.cpp
     resource/FrmResolver.h
@@ -610,6 +612,8 @@ add_library(gecko_resource STATIC
 add_library(gecko_project STATIC
     project/Project.h
     project/Project.cpp
+    project/ExternalResourceSourceStore.h
+    project/ExternalResourceSourceStore.cpp
     project/FissionMapProject.h
     project/FissionMapProject.cpp
     project/FissionMapProjectStore.h

@@ -13,8 +13,10 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QDir>
+#include <QMenu>
 
 #include "resource/GameResources.h"
+#include "resource/ExternalResourceSourceManager.h"
 #include "support/Fixtures.h"
 #include "ui/Settings.h"
 #include "ui/panels/FileBrowserPanel.h"
@@ -198,6 +200,153 @@ TEST_CASE("FileBrowserPanel imports mounted reference resources into the project
     const QString importedPath = QDir(projectDirectory.path()).filePath(relativePath);
     CHECK(QFileInfo::exists(importedPath));
     CHECK(QFileInfo(importedPath).size() > 0);
+
+    if (rememberedProjectOnly.isValid()) {
+        QSettings().setValue("fileBrowser/projectOnly", rememberedProjectOnly);
+    } else {
+        QSettings().remove("fileBrowser/projectOnly");
+    }
+}
+
+
+TEST_CASE("FileBrowserPanel shows independent reference namespaces when the target VFS is empty", "[qt][filebrowser][external-source]") {
+    const QVariant rememberedProjectOnly = QSettings().value("fileBrowser/projectOnly");
+    QSettings().setValue("fileBrowser/projectOnly", false);
+
+    QTemporaryDir root;
+    REQUIRE(root.isValid());
+    const QString sonoraPath = QDir(root.path()).filePath(QStringLiteral("Sonora"));
+    const QString restorationPath = QDir(root.path()).filePath(QStringLiteral("Restoration"));
+    REQUIRE(QDir().mkpath(QDir(sonoraPath).filePath(QStringLiteral("proto/items"))));
+    REQUIRE(QDir().mkpath(QDir(restorationPath).filePath(QStringLiteral("proto/items"))));
+    QFile sonoraList(QDir(sonoraPath).filePath(QStringLiteral("proto/items/items.lst")));
+    REQUIRE(sonoraList.open(QIODevice::WriteOnly));
+    REQUIRE(sonoraList.write("sonora_item.pro\r\n") > 0);
+    sonoraList.close();
+    QFile restorationList(QDir(restorationPath).filePath(QStringLiteral("proto/items/items.lst")));
+    REQUIRE(restorationList.open(QIODevice::WriteOnly));
+    REQUIRE(restorationList.write("restoration_item.pro\r\n") > 0);
+    restorationList.close();
+
+    auto resources = std::make_shared<resource::GameResources>();
+    auto settings = std::make_shared<Settings>();
+    resource::ExternalResourceSourceManager externalSources;
+    std::string error;
+    const auto sonora = externalSources.mount(
+        std::filesystem::path(sonoraPath.toStdU16String()), "source-sonora", "Sonora", &error);
+    REQUIRE(sonora.has_value());
+    CHECK(error.empty());
+    const auto restoration = externalSources.mount(
+        std::filesystem::path(restorationPath.toStdU16String()), "source-restoration", "Restoration", &error);
+    REQUIRE(restoration.has_value());
+    CHECK(error.empty());
+
+    FileBrowserPanel panel(resources, settings);
+    // Attaching the manager starts the initial population, including its private sources.
+    panel.setExternalResourceSourceManager(&externalSources);
+    REQUIRE(waitForPopulation(panel, 15000));
+
+    auto* tree = panel.findChild<QTreeView*>();
+    REQUIRE(tree != nullptr);
+    const QAbstractItemModel* model = tree->model();
+    CHECK(modelContains(model, 0, QStringLiteral("Sonora")));
+    CHECK(modelContains(model, 0, QStringLiteral("Restoration")));
+    CHECK(modelContains(model, 0, QStringLiteral("items.lst")));
+
+    const auto findSourceFile = [model](auto&& self, const QString& fileName, const QString& sourceId,
+        const QModelIndex& parent) -> QModelIndex {
+        for (int row = 0; row < model->rowCount(parent); ++row) {
+            const QModelIndex index = model->index(row, 0, parent);
+            if (index.data(Qt::DisplayRole).toString() == fileName
+                && index.data(Qt::UserRole + 5).toString() == sourceId) {
+                return index;
+            }
+            const QModelIndex nested = self(self, fileName, sourceId, index);
+            if (nested.isValid()) {
+                return nested;
+            }
+        }
+        return {};
+    };
+
+    const QModelIndex sonoraIndex = findSourceFile(findSourceFile,
+        QStringLiteral("items.lst"), QStringLiteral("source-sonora"), QModelIndex());
+    const QModelIndex restorationIndex = findSourceFile(findSourceFile,
+        QStringLiteral("items.lst"), QStringLiteral("source-restoration"), QModelIndex());
+    REQUIRE(sonoraIndex.isValid());
+    REQUIRE(restorationIndex.isValid());
+    CHECK(sonoraIndex.data(Qt::UserRole + 2).toString() == QStringLiteral("proto/items/items.lst"));
+    CHECK(restorationIndex.data(Qt::UserRole + 2).toString() == QStringLiteral("proto/items/items.lst"));
+    CHECK(sonoraIndex.data(Qt::UserRole + 5).toString() != restorationIndex.data(Qt::UserRole + 5).toString());
+
+    QPushButton* mountButton = nullptr;
+    for (auto* button : panel.findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("Mount Resources...")) {
+            mountButton = button;
+            break;
+        }
+    }
+    REQUIRE(mountButton != nullptr);
+    REQUIRE(mountButton->menu() != nullptr);
+    CHECK(mountButton->menu()->actions().size() == 2);
+    CHECK(mountButton->menu()->actions().at(0)->text() == QStringLiteral("Mount Folder..."));
+    CHECK(mountButton->menu()->actions().at(1)->text() == QStringLiteral("Mount .DAT Archive..."));
+
+    if (rememberedProjectOnly.isValid()) {
+        QSettings().setValue("fileBrowser/projectOnly", rememberedProjectOnly);
+    } else {
+        QSettings().remove("fileBrowser/projectOnly");
+    }
+}
+
+TEST_CASE("FileBrowserPanel displays nested files from extracted master.dat folder layers", "[qt][filebrowser][external-source]") {
+    const QVariant rememberedProjectOnly = QSettings().value("fileBrowser/projectOnly");
+    QSettings().setValue("fileBrowser/projectOnly", false);
+
+    QTemporaryDir root;
+    REQUIRE(root.isValid());
+    const QString sonoraPath = QDir(root.path()).filePath(QStringLiteral("Sonora"));
+    const auto writeFixture = [](const QString& path, const QByteArray& contents) {
+        REQUIRE(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QFile file(path);
+        REQUIRE(file.open(QIODevice::WriteOnly));
+        REQUIRE(file.write(contents) == contents.size());
+        file.close();
+    };
+    writeFixture(QDir(sonoraPath).filePath(QStringLiteral("master.dat/proto/items/items.lst")), {});
+    writeFixture(QDir(sonoraPath).filePath(QStringLiteral("critter.dat/art/critters/00000001.frm")), "frm");
+    writeFixture(QDir(sonoraPath).filePath(QStringLiteral("data/maps/worldmap.txt")), "map list");
+
+    auto resources = std::make_shared<resource::GameResources>();
+    auto settings = std::make_shared<Settings>();
+    resource::ExternalResourceSourceManager externalSources;
+    std::string error;
+    const auto sonora = externalSources.mount(
+        std::filesystem::path(QDir(sonoraPath).filePath(QStringLiteral("master.dat")).toStdU16String()),
+        "source-sonora-folder", "Sonora", &error);
+    REQUIRE(sonora.has_value());
+    CHECK(error.empty());
+    REQUIRE(sonora->layers.size() == 3);
+
+    FileBrowserPanel panel(resources, settings);
+    panel.setExternalResourceSourceManager(&externalSources);
+    REQUIRE(waitForPopulation(panel, 15000));
+
+    auto* tree = panel.findChild<QTreeView*>();
+    REQUIRE(tree != nullptr);
+    const QAbstractItemModel* model = tree->model();
+    const QModelIndex itemsList = findFileIndex(model, QStringLiteral("items.lst"));
+    const QModelIndex critterFrm = findFileIndex(model, QStringLiteral("00000001.frm"));
+    const QModelIndex worldmapList = findFileIndex(model, QStringLiteral("worldmap.txt"));
+    REQUIRE(itemsList.isValid());
+    REQUIRE(critterFrm.isValid());
+    REQUIRE(worldmapList.isValid());
+    CHECK(model->index(itemsList.row(), 3, itemsList.parent()).data().toString()
+        == QStringLiteral("proto/items/items.lst"));
+    CHECK(model->index(critterFrm.row(), 3, critterFrm.parent()).data().toString()
+        == QStringLiteral("art/critters/00000001.frm"));
+    CHECK(model->index(worldmapList.row(), 3, worldmapList.parent()).data().toString()
+        == QStringLiteral("maps/worldmap.txt"));
 
     if (rememberedProjectOnly.isValid()) {
         QSettings().setValue("fileBrowser/projectOnly", rememberedProjectOnly);

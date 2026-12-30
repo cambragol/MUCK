@@ -1,5 +1,6 @@
 #include "FileBrowserPanel.h"
 #include "resource/GameResources.h"
+#include "resource/ExternalResourceSourceManager.h"
 #include "project/FissionProjectResourcePolicy.h"
 #include "ui/QtDialogs.h"
 #include "ui/Settings.h"
@@ -186,11 +187,11 @@ void FileLoaderWorker::loadFiles() {
         }
         spdlog::debug("FileLoaderWorker: Got {} files from data paths", allFiles.size());
 
+        // An empty target/dependency stack must not prevent project reference sources
+        // from appearing. onFilesLoaded() appends those independent source catalogues
+        // after this worker emits the (possibly empty) target entry list.
         if (allFiles.empty()) {
-            spdlog::warn("FileLoaderWorker: Data filesystem returned no files - data may not be loaded yet");
-            Q_EMIT loadingError("No files found - data paths may not be loaded yet");
-            Q_EMIT loadingComplete();
-            return;
+            spdlog::debug("FileLoaderWorker: Target/dependency filesystem is empty; continuing so reference sources can be displayed");
         }
 
         Q_EMIT loadingProgress(50, 100, "Processing file list...");
@@ -212,6 +213,10 @@ void FileLoaderWorker::loadFiles() {
 
             FileBrowserEntry entry;
             entry.path = QString::fromStdString(file);
+            entry.resourcePath = entry.path;
+            while (entry.resourcePath.startsWith('/')) {
+                entry.resourcePath.remove(0, 1);
+            }
             entry.normalizedPath = normalizeForDisplay(entry.path, _nativeDirectories);
 
             QString suffix = QFileInfo(entry.path).suffix().toLower();
@@ -254,6 +259,9 @@ void FileLoaderWorker::loadFiles() {
                 entry.source = QStringLiteral("Unknown");
             }
 
+            const QString namespaceName = entry.fromProject
+                ? QStringLiteral("Project") : QStringLiteral("Target & Dependencies");
+            entry.normalizedPath = namespaceName + QLatin1Char('/') + entry.normalizedPath;
             entries.push_back(std::move(entry));
 
             if (++processed % 1000 == 0) {
@@ -500,15 +508,15 @@ void FileBrowserPanel::setupFilterControls() {
     });
     sourceLayout->addWidget(_sourceScopeComboBox, 1);
 
-    _browseExternalButton = new QPushButton("Browse Resources...", this);
-    _browseExternalButton->setToolTip("Browse a resource folder or DAT archive from another game, mod, or location.");
-    auto* browseMenu = new QMenu(_browseExternalButton);
-    QAction* browseFolderAction = browseMenu->addAction("Browse Folder...");
-    QAction* browseArchiveAction = browseMenu->addAction("Browse DAT Archive...");
-    connect(browseFolderAction, &QAction::triggered, this, &FileBrowserPanel::onBrowseExternalClicked);
-    connect(browseArchiveAction, &QAction::triggered, this, &FileBrowserPanel::onBrowseExternalArchiveClicked);
-    _browseExternalButton->setMenu(browseMenu);
-    _browseExternalButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    _mountExternalButton = new QPushButton("Mount Resources...", this);
+    _mountExternalButton->setToolTip("Mount an independent, read-only resource source from another game, mod, or folder.");
+    auto* mountMenu = new QMenu(_mountExternalButton);
+    QAction* mountFolderAction = mountMenu->addAction("Mount Folder...");
+    QAction* mountArchiveAction = mountMenu->addAction("Mount .DAT Archive...");
+    connect(mountFolderAction, &QAction::triggered, this, &FileBrowserPanel::onMountExternalFolderClicked);
+    connect(mountArchiveAction, &QAction::triggered, this, &FileBrowserPanel::onMountExternalArchiveClicked);
+    _mountExternalButton->setMenu(mountMenu);
+    _mountExternalButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     _importButton = new QPushButton("Import into Project", this);
     _importButton->setIcon(createIcon(":/icons/actions/save.svg"));
@@ -522,7 +530,7 @@ void FileBrowserPanel::setupFilterControls() {
     // substantially narrower without forcing every tabified palette to the same width.
     QVBoxLayout* resourceActionsLayout = new QVBoxLayout();
     resourceActionsLayout->setSpacing(ui::constants::SPACING_TIGHT);
-    resourceActionsLayout->addWidget(_browseExternalButton);
+    resourceActionsLayout->addWidget(_mountExternalButton);
     resourceActionsLayout->addWidget(_importButton);
     filterGroupLayout->addLayout(resourceActionsLayout);
 
@@ -711,17 +719,56 @@ void FileBrowserPanel::insertFileRow(FileTreeItem* rootItem, const FileBrowserEn
         return;
 
     FileTreeItem* currentParent = rootItem;
-    for (int i = 0; i < pathComponents.size() - 1; ++i) {
+    int firstDirectory = 0;
+    if (entry.external && !entry.externalSourceId.isEmpty()) {
+        // The first component is the source namespace root (for example, Sonora/).
+        // It must remain a distinct root even if the target has a directory with the
+        // same display name. The source ID, not the label, identifies this namespace.
+        const QString sourceNamespace = pathComponents.front();
+        for (int row = 0; row < rootItem->rowCount(); ++row) {
+            auto* candidate = dynamic_cast<FileTreeItem*>(rootItem->child(row, 0));
+            if (candidate && candidate->getType() == FileTreeItem::Directory
+                && candidate->text().compare(sourceNamespace, Qt::CaseInsensitive) == 0
+                && candidate->data(Qt::UserRole + 5).toString() == entry.externalSourceId) {
+                currentParent = candidate;
+                break;
+            }
+        }
+        if (currentParent == rootItem) {
+            currentParent = new FileTreeItem(sourceNamespace, FileTreeItem::Directory);
+            auto* typeItem = new QStandardItem("Directory");
+            auto* sourceItem = new QStandardItem(entry.source);
+            auto* pathItem = new QStandardItem(entry.sourcePath);
+            auto* proNameItem = new QStandardItem();
+            typeItem->setEditable(false);
+            sourceItem->setEditable(false);
+            pathItem->setEditable(false);
+            proNameItem->setEditable(false);
+            rootItem->appendRow(QList<QStandardItem*>()
+                << currentParent << typeItem << sourceItem << pathItem << proNameItem);
+        }
+        currentParent->setData(true, Qt::UserRole + 1);
+        currentParent->setData(entry.externalSourceId, Qt::UserRole + 5);
+        currentParent->setData(entry.sourcePath, Qt::UserRole + 4);
+        currentParent->setData(entry.source, Qt::UserRole + 6);
+        currentParent->setToolTip(entry.sourcePath);
+        if (QStandardItem* sourceCell = _treeModel->item(currentParent->row(), 2)) {
+            sourceCell->setText(entry.source);
+            sourceCell->setToolTip(entry.sourcePath);
+        }
+        firstDirectory = 1;
+    }
+    for (int i = firstDirectory; i < pathComponents.size() - 1; ++i) {
         currentParent = findOrCreateDirectory(currentParent, pathComponents[i]);
     }
 
     FileTreeItem* fileItem = new FileTreeItem(pathComponents.last(), FileTreeItem::File);
     fileItem->setFilePath(entry.path);
     fileItem->setData(entry.external, Qt::UserRole + 1);
-    fileItem->setData(entry.normalizedPath, Qt::UserRole + 2);
+    fileItem->setData(entry.resourcePath, Qt::UserRole + 2);
     fileItem->setData(entry.fromProject, Qt::UserRole + 3);
     fileItem->setData(entry.sourcePath, Qt::UserRole + 4);
-    fileItem->setData(entry.externalArchive, Qt::UserRole + 5);
+    fileItem->setData(entry.externalSourceId, Qt::UserRole + 5);
 
     QStandardItem* typeItem = new QStandardItem(entry.extension);
     typeItem->setEditable(false);
@@ -732,7 +779,7 @@ void FileBrowserPanel::insertFileRow(FileTreeItem* rootItem, const FileBrowserEn
         sourceItem->setToolTip(entry.sourcePath);
     }
 
-    QStandardItem* pathItem = new QStandardItem(entry.normalizedPath);
+    QStandardItem* pathItem = new QStandardItem(entry.resourcePath);
     pathItem->setEditable(false);
 
     QStandardItem* proNameItem = new QStandardItem();
@@ -760,12 +807,11 @@ std::vector<FileBrowserEntry> FileBrowserPanel::filterEntriesForDisplay(
     std::vector<FileBrowserEntry> filteredEntries;
     filteredEntries.reserve(entries.size());
 
-    // Collapse case-only virtual-path aliases within one resource source, but never
-    // hide a copy supplied by a different source. This matters for All Mounted
-    // Resources: Fallout 2's proto/items/items.lst and Sonora's proto/ITEMS/items.lst
-    // are distinct source files even though the virtual paths compare case-insensitively.
-    std::unordered_map<std::string, std::string> firstSpellingBySourceAndFoldedPath;
-    firstSpellingBySourceAndFoldedPath.reserve(entries.size());
+    // Collapse case-only path aliases within the displayed namespace. External
+    // sources already carry independent virtual roots, so identical internal paths
+    // from different sources remain separate entries in All Mounted Resources.
+    std::unordered_map<std::string, std::string> firstSpellingByFoldedPath;
+    firstSpellingByFoldedPath.reserve(entries.size());
     for (const auto& entry : entries) {
         if (_currentFileTypeFilter != "All Files" && entry.extension != _currentFileTypeFilter) {
             continue;
@@ -776,21 +822,16 @@ std::vector<FileBrowserEntry> FileBrowserPanel::filterEntriesForDisplay(
 
         const QString normalizedPath = QDir::cleanPath(QDir::fromNativeSeparators(entry.normalizedPath));
         const std::string spelling = normalizedPath.toUtf8().toStdString();
-        std::string foldedPath = spelling;
-        std::transform(foldedPath.begin(), foldedPath.end(), foldedPath.begin(), [](unsigned char ch) {
+        std::string folded = spelling;
+        std::transform(folded.begin(), folded.end(), folded.begin(), [](unsigned char ch) {
             return ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch);
         });
-
-        QString sourceIdentity = entry.sourcePath.isEmpty() ? entry.source : entry.sourcePath;
-        sourceIdentity = QDir::cleanPath(QDir::fromNativeSeparators(sourceIdentity)).toCaseFolded();
-        const std::string sourceKey = sourceIdentity.toUtf8().toStdString();
-        const std::string deduplicationKey = sourceKey + '\x1f' + foldedPath;
-        const auto [first, inserted] = firstSpellingBySourceAndFoldedPath.emplace(deduplicationKey, spelling);
-        if (!inserted) {
-            if (first->second != spelling) {
-                spdlog::debug("FileBrowserPanel: hiding case-only duplicate '{}' from '{}' (using '{}')",
-                    spelling, sourceIdentity.toStdString(), first->second);
-            }
+        const auto [first, inserted] = firstSpellingByFoldedPath.emplace(folded, spelling);
+        if (!inserted && first->second != spelling) {
+            // Primary mounted resources arrive before raw external browse entries,
+            // so retain the path spelling used by the active resource stack.
+            spdlog::debug("FileBrowserPanel: hiding case-only duplicate '{}' (using '{}')",
+                spelling, first->second);
             continue;
         }
         filteredEntries.push_back(entry);
@@ -958,6 +999,16 @@ void FileBrowserPanel::onTreeItemClicked(const QModelIndex& index) {
     QStandardItem* item = _treeModel->itemFromIndex(sourceIndex);
     FileTreeItem* treeItem = static_cast<FileTreeItem*>(item);
 
+    if (treeItem && treeItem->getType() == FileTreeItem::Directory) {
+        const QString sourceId = treeItem->data(Qt::UserRole + 5).toString();
+        if (!sourceId.isEmpty()) {
+            const QString sourceName = treeItem->data(Qt::UserRole + 6).toString();
+            const QString sourcePath = treeItem->data(Qt::UserRole + 4).toString();
+            Q_EMIT statusMessageRequested(QStringLiteral("%1 :: %2").arg(sourceName, sourcePath));
+        }
+        return;
+    }
+
     if (treeItem && treeItem->getType() == FileTreeItem::File) {
         QString filePath = treeItem->getFilePath();
         spdlog::debug("FileBrowserPanel: File selected: {}", filePath.toStdString());
@@ -965,8 +1016,9 @@ void FileBrowserPanel::onTreeItemClicked(const QModelIndex& index) {
 
         const QString sourcePath = treeItem->data(Qt::UserRole + 4).toString();
         const QString relativePath = treeItem->data(Qt::UserRole + 2).toString();
+        const QString externalSourceId = treeItem->data(Qt::UserRole + 5).toString();
         QString physicalPath;
-        if (treeItem->data(Qt::UserRole + 5).toBool()) {
+        if (!externalSourceId.isEmpty()) {
             physicalPath = QStringLiteral("%1 :: %2").arg(sourcePath, relativePath);
         } else if (treeItem->data(Qt::UserRole + 1).toBool()) {
             physicalPath = QDir(sourcePath).absoluteFilePath(relativePath);
@@ -1025,8 +1077,7 @@ void FileBrowserPanel::onTreeItemDoubleClicked(const QModelIndex& index) {
                 return;
             }
             if (importExternalFile(filePath, relativePath, true,
-                    treeItem->data(Qt::UserRole + 5).toBool(),
-                    treeItem->data(Qt::UserRole + 4).toString(), false)) {
+                    treeItem->data(Qt::UserRole + 5).toString(), false)) {
                 if (editable) {
                     if (relativePath.endsWith(".pro", Qt::CaseInsensitive)) {
                         openProEditor(relativePath);
@@ -1045,8 +1096,7 @@ void FileBrowserPanel::onTreeItemDoubleClicked(const QModelIndex& index) {
         if (scope != QLatin1String("target") || !isEditableResource(filePath)) {
             return;
         }
-        if (importExternalFile(filePath, relativePath, external, treeItem->data(Qt::UserRole + 5).toBool(),
-                treeItem->data(Qt::UserRole + 4).toString(), false)) {
+        if (importExternalFile(filePath, relativePath, external, treeItem->data(Qt::UserRole + 5).toString(), false)) {
             if (filePath.endsWith(".pro", Qt::CaseInsensitive)) {
                 openProEditor(filePath);
             } else {
@@ -1073,10 +1123,49 @@ void FileBrowserPanel::updateFileDisplay() {
 }
 
 void FileBrowserPanel::onFilesLoaded(const std::vector<FileBrowserEntry>& entries) {
-    spdlog::debug("FileBrowserPanel::onFilesLoaded called with {} entries", entries.size());
+    spdlog::debug("FileBrowserPanel::onFilesLoaded called with {} target/project entries", entries.size());
     _allEntries = entries;
-    _allEntries.insert(_allEntries.end(), _externalEntries.begin(), _externalEntries.end());
 
+    if (_externalResourceSources != nullptr) {
+        for (const resource::ExternalResourceSourceInfo& source : _externalResourceSources->sources()) {
+            if (source.resources == nullptr) {
+                continue;
+            }
+            const auto sourceFiles = source.resources->files().list();
+            for (const auto& sourceFile : sourceFiles) {
+                QString resourcePath = QString::fromStdString(sourceFile.generic_string());
+                while (resourcePath.startsWith('/')) {
+                    resourcePath.remove(0, 1);
+                }
+                if (resourcePath.isEmpty()
+                    || resourcePath.startsWith(QStringLiteral(".git/"), Qt::CaseInsensitive)
+                    || resourcePath.startsWith(QStringLiteral(".muck/"), Qt::CaseInsensitive)) {
+                    continue;
+                }
+
+                FileBrowserEntry entry;
+                const QString sourceNamespace = QString::fromStdString(source.name);
+                entry.path = sourceNamespace + QLatin1Char('/') + resourcePath;
+                entry.resourcePath = resourcePath;
+                entry.normalizedPath = entry.path;
+                const QString suffix = QFileInfo(resourcePath).suffix().toLower();
+                if (!suffix.isEmpty()) {
+                    entry.extension = QLatin1Char('.') + suffix;
+                    _fileTypes.insert(entry.extension.toStdString());
+                }
+                entry.source = tr("Reference: %1").arg(QString::fromStdString(source.name));
+                entry.sourcePath = QString::fromStdString(source.rootPath.string());
+                entry.external = true;
+                entry.externalSourceId = QString::fromStdString(source.id);
+                if (const auto mountInfo = source.resources->files().sourceInfo(resourcePath.toStdString())) {
+                    entry.fromArchive = mountInfo->kind == resource::MountedSourceInfo::Kind::Dat;
+                }
+                _allEntries.push_back(std::move(entry));
+            }
+        }
+    }
+
+    updateFileTypeComboBox();
     buildFileTreeProgressive(_allEntries);
 }
 
@@ -1193,7 +1282,24 @@ void FileBrowserPanel::onCustomContextMenuRequested(const QPoint& pos) {
     QModelIndex sourceIndex = _proxyModel->mapToSource(index);
     QModelIndex nameIndex = sourceIndex.sibling(sourceIndex.row(), 0);
     FileTreeItem* item = static_cast<FileTreeItem*>(_treeModel->itemFromIndex(nameIndex));
-    if (!item || item->getType() != FileTreeItem::File) {
+    if (!item) {
+        return;
+    }
+
+    if (item->getType() == FileTreeItem::Directory) {
+        const QString sourceId = item->data(Qt::UserRole + 5).toString();
+        if (sourceId.isEmpty()) {
+            return;
+        }
+        QMenu contextMenu(this);
+        QAction* unmountAction = contextMenu.addAction(tr("Unmount Reference Source"));
+        QAction* selectedAction = contextMenu.exec(_treeView->viewport()->mapToGlobal(pos));
+        if (selectedAction == unmountAction) {
+            Q_EMIT externalResourceUnmountRequested(sourceId);
+        }
+        return;
+    }
+    if (item->getType() != FileTreeItem::File) {
         return;
     }
 
@@ -1239,9 +1345,8 @@ void FileBrowserPanel::onCustomContextMenuRequested(const QPoint& pos) {
         exportAction = contextMenu.addAction("Export");
         exportAction->setIcon(createIcon(":/icons/actions/save.svg"));
     } else {
-        // Every reference source is read-only. The combined view and external sources
-        // offer import only; the target/dependency view additionally offers an edit
-        // operation that first creates the project's override.
+        // Every reference source is read-only. It can be imported into the project or
+        // exported as a standalone file, but is never opened for in-place editing.
         importAction = contextMenu.addAction("Import into Project");
         importAction->setIcon(createIcon(":/icons/actions/save.svg"));
         const bool managedRegistry = _isFissionModProject
@@ -1254,6 +1359,8 @@ void FileBrowserPanel::onCustomContextMenuRequested(const QPoint& pos) {
             editInProjectAction = contextMenu.addAction("Edit in Project");
             editInProjectAction->setIcon(createIcon(":/icons/actions/open.svg"));
         }
+        exportAction = contextMenu.addAction("Export");
+        exportAction->setIcon(createIcon(":/icons/actions/save.svg"));
     }
 
     QAction* selectedAction = contextMenu.exec(_treeView->viewport()->mapToGlobal(pos));
@@ -1268,10 +1375,9 @@ void FileBrowserPanel::onCustomContextMenuRequested(const QPoint& pos) {
     } else if (selectedAction == editProAction) {
         openProEditor(filePath);
     } else if (selectedAction == importAction) {
-        importExternalFile(filePath, relativePath, external, item->data(Qt::UserRole + 5).toBool(), item->data(Qt::UserRole + 4).toString());
+        importExternalFile(filePath, relativePath, external, item->data(Qt::UserRole + 5).toString());
     } else if (selectedAction == editInProjectAction) {
-        if (importExternalFile(filePath, relativePath, external, item->data(Qt::UserRole + 5).toBool(),
-                item->data(Qt::UserRole + 4).toString(), false)) {
+        if (importExternalFile(filePath, relativePath, external, item->data(Qt::UserRole + 5).toString(), false)) {
             if (filePath.endsWith(".pro", Qt::CaseInsensitive)) {
                 openProEditor(filePath);
             } else {
@@ -1280,11 +1386,16 @@ void FileBrowserPanel::onCustomContextMenuRequested(const QPoint& pos) {
             refreshFileList();
         }
     } else if (selectedAction == exportAction) {
-        exportFile(filePath);
+        exportFile(filePath,
+            external ? item->data(Qt::UserRole + 5).toString() : QString(),
+            external ? relativePath : QString());
     }
 }
 
-void FileBrowserPanel::exportFile(const QString& filePath) {
+void FileBrowserPanel::exportFile(
+    const QString& filePath,
+    const QString& externalSourceId,
+    const QString& externalResourcePath) {
     try {
         _statusLabel->setText(QString("Exporting %1...").arg(filePath));
 
@@ -1304,7 +1415,12 @@ void FileBrowserPanel::exportFile(const QString& filePath) {
             saveFilePath += "." + fileInfo.suffix();
         }
 
-        auto buffer = _resourcesShared->files().readRawBytes(filePath.toStdString());
+        const auto buffer = externalSourceId.isEmpty()
+            ? _resourcesShared->files().readRawBytes(filePath.toStdString())
+            : (_externalResourceSources != nullptr
+                ? _externalResourceSources->readRawBytes(externalSourceId.toStdString(),
+                    (externalResourcePath.isEmpty() ? filePath : externalResourcePath).toStdString())
+                : std::nullopt);
         if (!buffer) {
             QMessageBox::critical(this, "Export Error",
                 QString("Failed to open file from data paths: %1").arg(filePath));
@@ -1566,6 +1682,16 @@ void FileBrowserPanel::setProjectContext(const std::filesystem::path& root, cons
     }
 }
 
+void FileBrowserPanel::setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager) {
+    if (_externalResourceSources == manager) {
+        return;
+    }
+    _externalResourceSources = manager;
+    if (manager != nullptr && _loaderThread == nullptr) {
+        refreshFileList();
+    }
+}
+
 bool FileBrowserPanel::entryMatchesScope(const FileBrowserEntry& entry) const {
     if (_projectOnly && !_projectRoot.empty() && !entry.fromProject) {
         return false;
@@ -1577,308 +1703,26 @@ bool FileBrowserPanel::entryMatchesScope(const FileBrowserEntry& entry) const {
     if (scope == QLatin1String("target")) {
         return !entry.fromProject && !entry.external;
     }
-    // All Mounted Resources is the unified import staging view. Resources found
-    // through Browse Resources are appended to this same view.
+    // All Mounted Resources is the source-aware catalogue: project, target/dependencies,
+    // and each independently mounted reference namespace are shown together.
     return true;
 }
 
-std::size_t FileBrowserPanel::appendExternalArchiveEntries(
-    const std::filesystem::path& archivePath, const QString& groupLabel, QString* error)
-{
-    std::error_code pathError;
-    const std::filesystem::path absoluteArchive = std::filesystem::absolute(archivePath, pathError).lexically_normal();
-    if (pathError) {
-        if (error) *error = QString::fromStdString(pathError.message());
-        return 0;
+void FileBrowserPanel::onMountExternalFolderClicked() {
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, tr("Mount Resource Folder"), QDir::homePath());
+    if (!directory.isEmpty()) {
+        Q_EMIT externalResourceMountRequested(directory);
     }
-
-    const std::string archiveKey = absoluteArchive.string();
-    if (_externalArchives.find(archiveKey) != _externalArchives.end()) {
-        if (error) error->clear();
-        return 0;
-    }
-
-    auto archiveFiles = std::make_shared<resource::DataFileSystem>();
-    std::vector<std::filesystem::path> archivePaths;
-    try {
-        archiveFiles->addDataPath(absoluteArchive);
-        if (archiveFiles->mounts().empty()) {
-            if (error) *error = tr("MUCK could not mount this DAT archive.");
-            return 0;
-        }
-        archivePaths = archiveFiles->list();
-    } catch (const std::exception& e) {
-        if (error) *error = QString::fromUtf8(e.what());
-        spdlog::warn("FileBrowserPanel: failed to index external DAT archive '{}': {}",
-            absoluteArchive.string(), e.what());
-        return 0;
-    }
-
-    if (archivePaths.empty()) {
-        if (error) *error = tr("MUCK could not read any resources from this DAT archive.");
-        return 0;
-    }
-
-    const QString sourcePath = QString::fromStdString(archiveKey);
-    const QString sourceLabel = tr("External: %1 (%2)")
-        .arg(groupLabel, QString::fromStdString(absoluteArchive.filename().string()));
-    _externalArchives.emplace(archiveKey, archiveFiles);
-
-    std::size_t added = 0;
-    for (const auto& path : archivePaths) {
-        FileBrowserEntry entry;
-        entry.path = QString::fromStdString(path.generic_string());
-        entry.normalizedPath = QDir::fromNativeSeparators(normalizeForDisplay(entry.path, {}));
-        entry.extension = QFileInfo(entry.normalizedPath).suffix().isEmpty()
-            ? QString() : QStringLiteral(".") + QFileInfo(entry.normalizedPath).suffix().toLower();
-        entry.source = sourceLabel;
-        entry.sourcePath = sourcePath;
-        entry.fromArchive = true;
-        entry.external = true;
-        entry.externalArchive = true;
-        _externalEntries.push_back(std::move(entry));
-        if (!_externalEntries.back().extension.isEmpty()) {
-            _fileTypes.insert(_externalEntries.back().extension.toStdString());
-        }
-        ++added;
-    }
-
-    if (error) error->clear();
-    spdlog::info("FileBrowserPanel: indexed {} resources from external DAT archive '{}'",
-        added, absoluteArchive.string());
-    return added;
 }
 
-void FileBrowserPanel::onBrowseExternalClicked() {
-    const QString directory = QFileDialog::getExistingDirectory(this, tr("Browse Resource Folder"),
-        _externalRoot.isEmpty() ? QDir::homePath() : _externalRoot);
-    if (directory.isEmpty()) {
-        return;
+void FileBrowserPanel::onMountExternalArchiveClicked() {
+    const QString archivePath = QFileDialog::getOpenFileName(
+        this, tr("Mount .DAT Archive"), QDir::homePath(),
+        tr("DAT Archives (*.dat *.DAT);;All Files (*.*)"));
+    if (!archivePath.isEmpty()) {
+        Q_EMIT externalResourceMountRequested(archivePath);
     }
-
-    _externalRoot = directory;
-    std::error_code rootError;
-    const std::filesystem::path selectedRoot = std::filesystem::absolute(
-        std::filesystem::path(directory.toStdString()), rootError).lexically_normal();
-    if (rootError) {
-        QMessageBox::warning(this, tr("Unable to Read Resource Folder"), QString::fromStdString(rootError.message()));
-        return;
-    }
-
-    const QString selectedRootText = QString::fromStdString(selectedRoot.string());
-    if (std::find(_externalRoots.begin(), _externalRoots.end(), selectedRootText) != _externalRoots.end()) {
-        QMessageBox::information(this, tr("Resources Already Added"),
-            tr("This resource folder is already included in All Mounted Resources."));
-        return;
-    }
-
-    // Keep the selected game root intact for the Object Palette's grouped reference mount.
-    // The VFB independently enumerates each layer: DAT archive contents become virtual-path
-    // entries, while extracted master/critter/data directories are scanned as loose layers.
-    const auto lowerFilename = [](const std::filesystem::path& path) {
-        std::string value = path.filename().string();
-        std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-            return static_cast<char>(std::tolower(ch));
-        });
-        return value;
-    };
-    const auto findChildIgnoreCase = [&](const std::filesystem::path& parent,
-                                         const std::vector<std::string>& names) {
-        std::error_code ec;
-        std::filesystem::directory_iterator it(parent, ec);
-        if (ec) {
-            return std::filesystem::path{};
-        }
-        for (const auto& item : it) {
-            const std::string childName = lowerFilename(item.path());
-            if (std::find(names.begin(), names.end(), childName) != names.end()) {
-                return item.path();
-            }
-        }
-        return std::filesystem::path{};
-    };
-    const auto isEngineLayerName = [](const std::string& name) {
-        return name == "master" || name == "master.dat" || name == "critter" || name == "critter.dat";
-    };
-
-    std::filesystem::path groupRoot = selectedRoot;
-    const std::string selectedName = lowerFilename(selectedRoot);
-    const bool selectedIsLayer = selectedName == "data" || isEngineLayerName(selectedName);
-    if (selectedIsLayer) {
-        const std::filesystem::path parent = selectedRoot.parent_path();
-        if (!findChildIgnoreCase(parent, { "master", "master.dat", "critter", "critter.dat" }).empty()) {
-            groupRoot = parent;
-        }
-    }
-
-    std::vector<std::filesystem::path> looseRoots;
-    const auto appendLooseRoot = [&looseRoots](const std::filesystem::path& path) {
-        if (path.empty()) return;
-        std::error_code ec;
-        if (!std::filesystem::is_directory(path, ec) || ec) return;
-        const auto normalized = std::filesystem::absolute(path).lexically_normal();
-        if (std::find(looseRoots.begin(), looseRoots.end(), normalized) == looseRoots.end()) {
-            looseRoots.push_back(normalized);
-        }
-    };
-
-    if (groupRoot != selectedRoot) {
-        // A selected data/master/critter layer belongs to the containing game. Include all
-        // extracted sibling layers as well; sibling DAT files are indexed separately below.
-        appendLooseRoot(selectedRoot);
-        for (const std::string& name : { "master", "master.dat", "critter", "critter.dat", "data" }) {
-            appendLooseRoot(findChildIgnoreCase(groupRoot, { name }));
-        }
-    } else {
-        // A game root can contain DAT files, extracted archive directories, and a loose data
-        // directory. Add each resource layer at the VFS root instead of exposing master.dat/ or
-        // critter.dat/ as a path prefix in the browser.
-        bool foundLayer = false;
-        for (const std::string& name : { "master", "master.dat", "critter", "critter.dat", "data" }) {
-            const auto child = findChildIgnoreCase(selectedRoot, { name });
-            if (!child.empty()) {
-                foundLayer = true;
-                appendLooseRoot(child);
-            }
-        }
-        if (!foundLayer) {
-            appendLooseRoot(selectedRoot);
-        }
-    }
-    if (looseRoots.empty()) {
-        appendLooseRoot(selectedRoot);
-    }
-
-    QString groupLabel = QFileInfo(QString::fromStdString(groupRoot.string())).fileName();
-    if (groupLabel.isEmpty()) {
-        groupLabel = QString::fromStdString(groupRoot.string());
-    }
-
-    // Index every top-level DAT in the selected game's resource root. This includes master.dat,
-    // critter.dat and auxiliary archives such as worldmap.dat. A folder scan alone only sees
-    // these archive files, not the resources stored inside them.
-    std::vector<std::filesystem::path> archivePaths;
-    std::error_code iteratorError;
-    std::filesystem::directory_iterator archiveIterator(groupRoot, iteratorError);
-    if (!iteratorError) {
-        for (const auto& item : archiveIterator) {
-            std::error_code typeError;
-            if (!item.is_regular_file(typeError) || typeError) {
-                continue;
-            }
-            std::string extension = item.path().extension().string();
-            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char ch) {
-                return static_cast<char>(std::tolower(ch));
-            });
-            if (extension == ".dat") {
-                archivePaths.push_back(std::filesystem::absolute(item.path()).lexically_normal());
-            }
-        }
-    } else {
-        spdlog::warn("FileBrowserPanel: could not enumerate external archive folder '{}': {}",
-            groupRoot.string(), iteratorError.message());
-    }
-
-    _externalRoots.push_back(selectedRootText);
-    const std::size_t previousExternalCount = _externalEntries.size();
-
-    // Scan each extracted/loose layer from its own virtual root. This keeps paths such as
-    // proto/ITEMS/items.lst identical to the paths returned by the resource VFS.
-    for (const auto& looseRoot : looseRoots) {
-        QDirIterator looseIterator(QString::fromStdString(looseRoot.string()),
-            QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-        while (looseIterator.hasNext()) {
-            const QString absolutePath = looseIterator.next();
-            const std::filesystem::path physicalPath = std::filesystem::absolute(
-                std::filesystem::path(absolutePath.toStdString())).lexically_normal();
-            if (std::find(archivePaths.begin(), archivePaths.end(), physicalPath) != archivePaths.end()) {
-                continue;
-            }
-
-            const QString relativePath = QDir(QString::fromStdString(looseRoot.string())).relativeFilePath(absolutePath);
-            if (relativePath.startsWith(".git/") || relativePath.startsWith(".muck/")) {
-                continue;
-            }
-            FileBrowserEntry entry;
-            entry.path = absolutePath;
-            entry.normalizedPath = QDir::fromNativeSeparators(relativePath);
-            entry.extension = QFileInfo(absolutePath).suffix().isEmpty()
-                ? QString() : QStringLiteral(".") + QFileInfo(absolutePath).suffix().toLower();
-            entry.source = tr("External: %1 (%2 loose)")
-                .arg(groupLabel, QString::fromStdString(looseRoot.filename().string()));
-            entry.sourcePath = QString::fromStdString(looseRoot.string());
-            entry.external = true;
-            _externalEntries.push_back(std::move(entry));
-            if (!_externalEntries.back().extension.isEmpty()) {
-                _fileTypes.insert(_externalEntries.back().extension.toStdString());
-            }
-        }
-    }
-
-    std::size_t indexedArchiveFiles = 0;
-    for (const auto& archivePath : archivePaths) {
-        QString archiveError;
-        indexedArchiveFiles += appendExternalArchiveEntries(archivePath, groupLabel, &archiveError);
-        if (!archiveError.isEmpty()) {
-            spdlog::warn("FileBrowserPanel: skipped external archive '{}': {}",
-                archivePath.string(), archiveError.toStdString());
-        }
-    }
-    spdlog::info("FileBrowserPanel: external folder '{}' contributed {} archive resource(s) from {} DAT file(s)",
-        selectedRoot.string(), indexedArchiveFiles, archivePaths.size());
-
-    updateFileTypeComboBox();
-    _sourceScopeComboBox->setCurrentIndex(_sourceScopeComboBox->findData("all"));
-    _allEntries.erase(std::remove_if(_allEntries.begin(), _allEntries.end(),
-        [](const FileBrowserEntry& entry) { return entry.external; }), _allEntries.end());
-    _allEntries.insert(_allEntries.end(), _externalEntries.begin(), _externalEntries.end());
-    buildFileTreeProgressive(_allEntries);
-    _statusLabel->setText(tr("Added %1 loose and archived resources from %2")
-        .arg(static_cast<qulonglong>(_externalEntries.size() - previousExternalCount))
-        .arg(selectedRootText));
-    Q_EMIT externalResourceMounted(selectedRootText);
-}
-
-void FileBrowserPanel::onBrowseExternalArchiveClicked() {
-    const QString archivePath = QFileDialog::getOpenFileName(this, tr("Browse DAT Archive"),
-        _externalRoot.isEmpty() ? QDir::homePath() : _externalRoot,
-        tr("DAT Archives (*.dat);;All Files (*.*)"));
-    if (archivePath.isEmpty()) {
-        return;
-    }
-
-    _externalRoot = QFileInfo(archivePath).absolutePath();
-    const std::filesystem::path absoluteArchive = std::filesystem::absolute(
-        std::filesystem::path(archivePath.toStdString())).lexically_normal();
-    const QString archiveKey = QString::fromStdString(absoluteArchive.string());
-    if (std::find(_externalRoots.begin(), _externalRoots.end(), archiveKey) != _externalRoots.end()
-        || _externalArchives.find(absoluteArchive.string()) != _externalArchives.end()) {
-        QMessageBox::information(this, tr("Resources Already Added"),
-            tr("This DAT archive is already included in All Mounted Resources."));
-        return;
-    }
-
-    const std::size_t previousExternalCount = _externalEntries.size();
-    QString error;
-    const QFileInfo archiveInfo(QString::fromStdString(absoluteArchive.string()));
-    const QString groupLabel = QFileInfo(archiveInfo.absolutePath()).fileName();
-    const std::size_t added = appendExternalArchiveEntries(absoluteArchive, groupLabel, &error);
-    if (added == 0) {
-        QMessageBox::warning(this, tr("Unable to Read DAT Archive"),
-            error.isEmpty() ? tr("This DAT archive is already included in All Mounted Resources.") : error);
-        return;
-    }
-
-    _externalRoots.push_back(archiveKey);
-    updateFileTypeComboBox();
-    _sourceScopeComboBox->setCurrentIndex(_sourceScopeComboBox->findData("all"));
-    _allEntries.erase(std::remove_if(_allEntries.begin(), _allEntries.end(),
-        [](const FileBrowserEntry& entry) { return entry.external; }), _allEntries.end());
-    _allEntries.insert(_allEntries.end(), _externalEntries.begin(), _externalEntries.end());
-    buildFileTreeProgressive(_allEntries);
-    _statusLabel->setText(tr("Added %1 resources from %2 to All Mounted Resources")
-        .arg(static_cast<qulonglong>(_externalEntries.size() - previousExternalCount)).arg(archivePath));
-    Q_EMIT externalResourceMounted(archivePath);
 }
 
 bool FileBrowserPanel::isEditableResource(const QString& filePath) const {
@@ -1926,12 +1770,11 @@ void FileBrowserPanel::importSelectedResource() {
         return;
     }
     importExternalFile(item->getFilePath(), item->data(Qt::UserRole + 2).toString(),
-        item->data(Qt::UserRole + 1).toBool(), item->data(Qt::UserRole + 5).toBool(),
-        item->data(Qt::UserRole + 4).toString());
+        item->data(Qt::UserRole + 1).toBool(), item->data(Qt::UserRole + 5).toString());
 }
 
 bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString& relativePath,
-    bool external, bool externalArchive, const QString& sourcePath, bool refreshBrowser) {
+    bool external, const QString& externalSourceId, bool refreshBrowser) {
     if (_projectRoot.empty()) {
         QMessageBox::information(this, tr("No Active Project"), tr("Open or create a project before importing resources."));
         return false;
@@ -1965,44 +1808,25 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
             tr("The project already contains %1. Replace it?").arg(relativePath),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
         if (answer != QMessageBox::Yes) {
-            // The existing project copy is already the effective resource. It is safe
-            // to continue into its editor without replacing it with the reference.
-            if (external) {
-                const auto isSelectedExternal = [&filePath, &sourcePath](const FileBrowserEntry& entry) {
-                    return entry.path == filePath && entry.sourcePath == sourcePath;
-                };
-                _externalEntries.erase(std::remove_if(_externalEntries.begin(), _externalEntries.end(), isSelectedExternal),
-                    _externalEntries.end());
-                _allEntries.erase(std::remove_if(_allEntries.begin(), _allEntries.end(), isSelectedExternal),
-                    _allEntries.end());
-                if (refreshBrowser) {
-                    buildFileTreeProgressive(_allEntries);
-                }
-            }
+            // Keep the reference source mounted; the project copy already wins in the
+            // Project namespace and the source remains available for other objects.
             return true;
         }
     }
 
     QByteArray contents;
-    if (externalArchive) {
-        const auto archive = _externalArchives.find(sourcePath.toStdString());
-        if (archive == _externalArchives.end()) {
-            QMessageBox::critical(this, tr("Import Failed"), tr("The source DAT archive is no longer available."));
+    if (external) {
+        if (_externalResourceSources == nullptr) {
+            QMessageBox::critical(this, tr("Import Failed"), tr("The external resource source is no longer available."));
             return false;
         }
-        const auto bytes = archive->second->readRawBytes(filePath.toStdString());
+        const auto bytes = _externalResourceSources->readRawBytes(
+            externalSourceId.toStdString(), relative.generic_string());
         if (!bytes) {
-            QMessageBox::critical(this, tr("Import Failed"), tr("Could not read the selected resource from the DAT archive."));
+            QMessageBox::critical(this, tr("Import Failed"), tr("Could not read the selected resource from its reference source."));
             return false;
         }
         contents = QByteArray(reinterpret_cast<const char*>(bytes->data()), static_cast<qsizetype>(bytes->size()));
-    } else if (external) {
-        QFile source(filePath);
-        if (!source.open(QIODevice::ReadOnly)) {
-            QMessageBox::critical(this, tr("Import Failed"), tr("Could not read the selected external resource."));
-            return false;
-        }
-        contents = source.readAll();
     } else {
         const auto bytes = _resourcesShared->files().readRawBytes(filePath.toStdString());
         if (!bytes) {
@@ -2018,12 +1842,6 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
         return false;
     }
 
-    if (external) {
-        _externalEntries.erase(std::remove_if(_externalEntries.begin(), _externalEntries.end(),
-            [&filePath, &sourcePath](const FileBrowserEntry& entry) {
-                return entry.path == filePath && entry.sourcePath == sourcePath;
-            }), _externalEntries.end());
-    }
     _resourcesShared->files().refresh();
     Q_EMIT projectResourceImported(QString::fromStdString(relative.generic_string()));
     if (refreshBrowser) {
@@ -2047,6 +1865,10 @@ std::vector<std::filesystem::path> FileBrowserPanel::getNativeDirectoryPaths() c
         if (std::filesystem::exists(path) && std::filesystem::is_directory(path)) {
             nativeDirectories.push_back(path);
         }
+    }
+    if (!_projectRoot.empty() && std::filesystem::exists(_projectRoot)
+        && std::filesystem::is_directory(_projectRoot)) {
+        nativeDirectories.push_back(_projectRoot);
     }
 
     return nativeDirectories;
