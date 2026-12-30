@@ -1,5 +1,7 @@
 #include "FissionScriptProjectDialog.h"
 
+#include "FissionScriptSourceEditorDialog.h"
+
 #include "project/FissionScriptProject.h"
 
 #include "fission/FissionIds.h"
@@ -194,10 +196,13 @@ void FissionScriptProjectDialog::setupUi()
     newButton->setObjectName(QStringLiteral("newFissionScriptButton"));
     _editButton = new QPushButton(tr("Edit Properties..."), this);
     _editButton->setObjectName(QStringLiteral("editFissionScriptPropertiesButton"));
+    _editSourceButton = new QPushButton(tr("Edit Source..."), this);
+    _editSourceButton->setObjectName(QStringLiteral("editFissionScriptSourceButton"));
     _removeButton = new QPushButton(tr("Remove Script"), this);
     _removeButton->setObjectName(QStringLiteral("removeFissionScriptButton"));
     actions->addWidget(newButton);
     actions->addWidget(_editButton);
+    actions->addWidget(_editSourceButton);
     actions->addWidget(_removeButton);
     actions->addStretch(1);
     layout->addLayout(actions);
@@ -212,6 +217,7 @@ void FissionScriptProjectDialog::setupUi()
         [this] { updateSelection(); });
     connect(newButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::createScript);
     connect(_editButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::editSelectedScript);
+    connect(_editSourceButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::editSelectedSource);
     connect(_removeButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::removeSelectedScript);
     connect(buttons, &QDialogButtonBox::accepted, this, &FissionScriptProjectDialog::acceptChanges);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -283,6 +289,7 @@ void FissionScriptProjectDialog::updateSelection()
 {
     const bool selected = selectedScriptIndex() >= 0;
     if (_editButton != nullptr) _editButton->setEnabled(selected);
+    if (_editSourceButton != nullptr) _editSourceButton->setEnabled(selected);
     if (_removeButton != nullptr) _removeButton->setEnabled(selected);
 }
 
@@ -333,6 +340,21 @@ void FissionScriptProjectDialog::editSelectedScript()
     _workingCopy = std::move(candidate);
     _changed = true;
     refreshScriptList(index);
+}
+
+
+void FissionScriptProjectDialog::editSelectedSource()
+{
+    const int index = selectedScriptIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.scripts.size()) {
+        return;
+    }
+
+    const std::string scriptName = _workingCopy.scripts[static_cast<std::size_t>(index)].name;
+    FissionScriptSourceEditorDialog dialog(_project, scriptName, this);
+    if (dialog.exec() == QDialog::Accepted) {
+        refreshScriptList(index);
+    }
 }
 
 void FissionScriptProjectDialog::removeSelectedScript()

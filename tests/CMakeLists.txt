@@ -144,6 +144,7 @@ add_executable(qt_tests
     qt/test_fission_map_project_dialog.cpp
     qt/test_fission_prototype_project_dialog.cpp
     qt/test_fission_script_project_dialog.cpp
+    qt/test_fission_script_source_editor.cpp
     qt/test_critter_art_set_selector.cpp
     qt/test_dat_archive.cpp
     # GameLauncher is an app-layer Qt class, so its ddraw.ini test links gecko::app.

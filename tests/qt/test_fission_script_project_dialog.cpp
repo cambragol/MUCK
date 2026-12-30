@@ -10,6 +10,7 @@
 #include <QDialog>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTemporaryDir>
@@ -55,15 +56,18 @@ TEST_CASE("FISSION script project dialog creates and edits project script regist
     auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("fissionScriptProjectTree"));
     auto* newButton = dialog.findChild<QPushButton*>(QStringLiteral("newFissionScriptButton"));
     auto* editButton = dialog.findChild<QPushButton*>(QStringLiteral("editFissionScriptPropertiesButton"));
+    auto* editSourceButton = dialog.findChild<QPushButton*>(QStringLiteral("editFissionScriptSourceButton"));
     auto* removeButton = dialog.findChild<QPushButton*>(QStringLiteral("removeFissionScriptButton"));
     REQUIRE(tree != nullptr);
     REQUIRE(newButton != nullptr);
     REQUIRE(editButton != nullptr);
+    REQUIRE(editSourceButton != nullptr);
     REQUIRE(removeButton != nullptr);
 
     CHECK(tree->columnCount() == 6);
     CHECK(tree->topLevelItemCount() == 0);
     CHECK_FALSE(editButton->isEnabled());
+    CHECK_FALSE(editSourceButton->isEnabled());
     CHECK_FALSE(removeButton->isEnabled());
     CHECK_FALSE(dialog.changed());
 
@@ -88,7 +92,27 @@ TEST_CASE("FISSION script project dialog creates and edits project script regist
     CHECK(tree->topLevelItem(0)->text(0) == QStringLiteral("my_new_script"));
     CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("Created on Save"));
     CHECK(editButton->isEnabled());
+    CHECK(editSourceButton->isEnabled());
     CHECK(removeButton->isEnabled());
+
+    bool sourceSaved = false;
+    QTimer::singleShot(0, [&sourceSaved] {
+        auto* sourceDialog = QApplication::activeModalWidget();
+        if (sourceDialog == nullptr) return;
+        auto* sourceEditor = sourceDialog->findChild<QPlainTextEdit*>(QStringLiteral("fissionScriptSourceTextEdit"));
+        auto* saveSource = sourceDialog->findChild<QPushButton*>(QStringLiteral("saveFissionScriptSourceButton"));
+        if (!sourceEditor || !saveSource) return;
+        sourceEditor->setPlainText(QStringLiteral("// edited source from the script manager\n"));
+        sourceSaved = true;
+        saveSource->click();
+    });
+    editSourceButton->click();
+    CHECK(sourceSaved);
+    const auto createdSourceRelative = project::fissionScriptSourceRelativePath("my_new_script");
+    REQUIRE(createdSourceRelative.has_value());
+    const auto createdSourcePath = project.workspace().resolveContentPath(*createdSourceRelative);
+    REQUIRE(createdSourcePath.has_value());
+    CHECK(std::filesystem::is_regular_file(*createdSourcePath));
 
     bool edited = false;
     QTimer::singleShot(0, [&edited] {

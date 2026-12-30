@@ -34,6 +34,7 @@ public:
 private slots:
     void createScript();
     void editSelectedScript();
+    void editSelectedSource();
     void removeSelectedScript();
     void updateSelection();
     void acceptChanges();
@@ -50,6 +51,7 @@ private:
     std::optional<project::FissionScriptProject> _updatedProject;
     QTreeWidget* _scriptTree = nullptr;
     QPushButton* _editButton = nullptr;
+    QPushButton* _editSourceButton = nullptr;
     QPushButton* _removeButton = nullptr;
     bool _changed = false;
 };
