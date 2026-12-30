@@ -43,6 +43,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <system_error>
 
 // The object palette's Game list shows another game's pieces from a resource set of its own, and
 // bringing one into the mod mounts an overlay whose lists replace the ones already read.
@@ -695,13 +696,17 @@ TEST_CASE("Object palette combines target and project prototypes and identifies 
     REQUIRE(overridden != nullptr);
     CHECK(overridden->proFileName == "00000001.pro");
     CHECK(overridden->projectOwned);
-    CHECK(overridden->sourcePath.contains(QString::fromStdString(project.string())));
+    const auto sourcePathMatches = [](const QString& reportedPath, const std::filesystem::path& expectedPath) {
+        std::error_code error;
+        return std::filesystem::equivalent(std::filesystem::path(reportedPath.toStdString()), expectedPath, error);
+    };
+    CHECK(sourcePathMatches(overridden->sourcePath, project / "proto" / "items" / "00000001.pro"));
 
     const auto* inherited = palette.getObjectInfo(1, geck::ObjectCategory::ITEMS);
     REQUIRE(inherited != nullptr);
     CHECK(inherited->proFileName == "00000002.pro");
     CHECK_FALSE(inherited->projectOwned);
-    CHECK(inherited->sourcePath.contains(QString::fromStdString(target.string())));
+    CHECK(sourcePathMatches(inherited->sourcePath, target / "proto" / "items" / "00000002.pro"));
 
     const auto* added = palette.getObjectInfo(2, geck::ObjectCategory::ITEMS);
     REQUIRE(added != nullptr);
