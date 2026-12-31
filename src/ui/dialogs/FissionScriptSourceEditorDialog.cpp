@@ -405,7 +405,7 @@ FissionScriptSourceEditorDialog::FissionScriptSourceEditorDialog(
 
     auto* layout = new QVBoxLayout(this);
     auto* note = new QLabel(
-        tr("Edit the project's SSL source here. Saving writes the .ssl file; compilation is handled in a later step."),
+        tr("Edit the project's SSL source here. Save writes the .ssl file. Use Compile to build its .int program."),
         this);
     note->setWordWrap(true);
     layout->addWidget(note);
@@ -429,14 +429,22 @@ FissionScriptSourceEditorDialog::FissionScriptSourceEditorDialog(
         saveButton->setObjectName(QStringLiteral("saveFissionScriptSourceButton"));
         saveButton->setDefault(true);
     }
+    auto* compileButton = new QPushButton(tr("Compile"), this);
+    compileButton->setObjectName(QStringLiteral("compileFissionScriptSourceButton"));
+    buttons->addButton(compileButton, QDialogButtonBox::ActionRole);
+
     connect(buttons, &QDialogButtonBox::accepted, this, &FissionScriptSourceEditorDialog::saveSource);
     connect(buttons, &QDialogButtonBox::rejected, this, &FissionScriptSourceEditorDialog::reject);
+    connect(compileButton, &QPushButton::clicked, this, &FissionScriptSourceEditorDialog::compileSource);
     connect(_editor, &QPlainTextEdit::textChanged, this, &FissionScriptSourceEditorDialog::updateModifiedState);
     layout->addWidget(buttons);
 
     _loadSucceeded = loadSource();
-    if (!_loadSucceeded && saveButton != nullptr) {
-        saveButton->setEnabled(false);
+    if (!_loadSucceeded) {
+        if (saveButton != nullptr) {
+            saveButton->setEnabled(false);
+        }
+        compileButton->setEnabled(false);
     }
 }
 
@@ -625,6 +633,7 @@ void FissionScriptSourceEditorDialog::compileSource()
     }
 
     if (result.success) {
+        Q_EMIT compiledOutputChanged();
         const auto relative = project::fissionScriptProgramRelativePath(_scriptName);
         const auto path = relative ? _project.workspace().resolveContentPath(*relative) : std::nullopt;
         _statusLabel->setText(path ? tr("Compiled successfully  %1").arg(pathText(*path))

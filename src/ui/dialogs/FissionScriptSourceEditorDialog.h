@@ -15,8 +15,7 @@ QT_END_NAMESPACE
 
 namespace geck {
 
-/// Edits one project-owned FISSION SSL source file.
-/// The file is saved atomically inside the project workspace; this dialog does not compile it.
+/// Edits and compiles one project-owned FISSION SSL source file.
 class FissionScriptSourceEditorDialog final : public QDialog {
     Q_OBJECT
 
@@ -27,6 +26,9 @@ public:
         QWidget* parent = nullptr);
 
     [[nodiscard]] const std::filesystem::path& sourcePath() const noexcept { return _sourcePath; }
+
+signals:
+    void compiledOutputChanged();
 
 public slots:
     void reject() override;

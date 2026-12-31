@@ -31,6 +31,9 @@ public:
     [[nodiscard]] bool changed() const noexcept { return _changed; }
     [[nodiscard]] std::optional<project::FissionScriptProject> takeUpdatedProject();
 
+signals:
+    void compiledOutputsChanged();
+
 private slots:
     void createScript();
     void editSelectedScript();

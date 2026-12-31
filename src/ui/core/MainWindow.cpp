@@ -4122,6 +4122,11 @@ void MainWindow::showFissionScriptProjectDialog() {
     }
 
     FissionScriptProjectDialog dialog(*_activeProject, *existing, vanillaScriptCount, this);
+    connect(&dialog, &FissionScriptProjectDialog::compiledOutputsChanged, this, [this] {
+        if (_fileBrowserPanel != nullptr) {
+            _fileBrowserPanel->refreshFileList();
+        }
+    });
     if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
         return;
     }

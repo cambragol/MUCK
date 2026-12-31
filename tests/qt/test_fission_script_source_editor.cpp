@@ -292,3 +292,56 @@ TEST_CASE("FISSION SSL compiler builds project scripts and preserves existing by
     CHECK_FALSE(failed.success);
     CHECK(readTextFile(*programPath) == originalBytecode);
 }
+
+TEST_CASE("FISSION SSL source editor compiles from its Compile button", "[qt][project][fission][scripts][compiler]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "SslCompilerUiProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const auto sourceRelative = project::fissionScriptSourceRelativePath("comp_ui_test");
+    const auto programRelative = project::fissionScriptProgramRelativePath("comp_ui_test");
+    REQUIRE(sourceRelative.has_value());
+    REQUIRE(programRelative.has_value());
+    const auto sourcePath = project.workspace().resolveContentPath(*sourceRelative);
+    const auto programPath = project.workspace().resolveContentPath(*programRelative);
+    REQUIRE(sourcePath.has_value());
+    REQUIRE(programPath.has_value());
+    std::filesystem::create_directories(sourcePath->parent_path());
+
+    {
+        std::ofstream source(*sourcePath, std::ios::binary);
+        REQUIRE(source.is_open());
+        source << "procedure start begin\nend\n";
+        REQUIRE(source.good());
+    }
+
+    FissionScriptSourceEditorDialog dialog(project, "comp_ui_test");
+    auto* compileButton =
+        dialog.findChild<QPushButton*>(QStringLiteral("compileFissionScriptSourceButton"));
+    REQUIRE(compileButton != nullptr);
+    CHECK(compileButton->isEnabled());
+
+    bool outputChanged = false;
+    QObject::connect(&dialog, &FissionScriptSourceEditorDialog::compiledOutputChanged,
+        [&outputChanged] {
+            outputChanged = true;
+        });
+
+    QTimer::singleShot(0, [] {
+        auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (message != nullptr) {
+            message->accept();
+        }
+    });
+    compileButton->click();
+
+    CHECK(outputChanged);
+    REQUIRE(std::filesystem::is_regular_file(*programPath));
+    CHECK_FALSE(readTextFile(*programPath).empty());
+}

@@ -365,6 +365,8 @@ void FissionScriptProjectDialog::editSelectedSource()
 
     const std::string scriptName = _workingCopy.scripts[static_cast<std::size_t>(index)].name;
     FissionScriptSourceEditorDialog dialog(_project, scriptName, this);
+    connect(&dialog, &FissionScriptSourceEditorDialog::compiledOutputChanged,
+        this, &FissionScriptProjectDialog::compiledOutputsChanged);
     if (dialog.exec() == QDialog::Accepted) {
         refreshScriptList(index);
     }
@@ -402,6 +404,10 @@ void FissionScriptProjectDialog::compileAllScripts()
     }
 
     refreshScriptList(selectedScriptIndex());
+    if (succeeded > 0) {
+        Q_EMIT compiledOutputsChanged();
+    }
+
     const QString summary = tr("Compilation finished: %1 succeeded, %2 failed.")
         .arg(succeeded).arg(failed);
     const QString details = diagnostics.join(QStringLiteral("\n\n"));
