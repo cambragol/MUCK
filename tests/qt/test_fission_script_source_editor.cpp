@@ -3,12 +3,19 @@
 #include "project/FissionScriptProject.h"
 #include "ui/dialogs/FissionScriptSourceEditorDialog.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 
 #include <QPlainTextEdit>
+#include <QKeyEvent>
+#include <QFont>
+#include <QTextCursor>
+#include <QTextBlock>
+#include <QTextLayout>
+#include <QWidget>
 #include <QPushButton>
 #include <QMessageBox>
 #include <QApplication>
@@ -152,4 +159,86 @@ TEST_CASE("FISSION script source editor asks before discarding unsaved changes",
 
     CHECK(dialog.result() == QDialog::Rejected);
     CHECK(readTextFile(*sourcePath) == "// original contents\n");
+}
+
+
+TEST_CASE("FISSION SSL source editor highlights language elements and configures line numbers", "[qt][project][fission][scripts]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "SslEditorHighlightProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    FissionScriptSourceEditorDialog dialog(project, "highlight");
+    auto* editor = dialog.findChild<QPlainTextEdit*>(QStringLiteral("fissionScriptSourceTextEdit"));
+    auto* gutter = dialog.findChild<QWidget*>(QStringLiteral("fissionScriptLineNumberArea"));
+    REQUIRE(editor != nullptr);
+    REQUIRE(gutter != nullptr);
+    editor->setPlainText(QStringLiteral(
+        "procedure start begin\n"
+        "    int count = 42;\n"
+        "    display_msg(\"hello\"); // note\n"));
+    CHECK(gutter->sizeHint().width() > 0);
+    CHECK(editor->extraSelections().size() == 1);
+
+    const QTextBlock firstLine = editor->document()->firstBlock();
+    REQUIRE(firstLine.isValid());
+    const auto firstFormats = firstLine.layout()->formats();
+    const auto keyword = std::find_if(firstFormats.begin(), firstFormats.end(), [](const QTextLayout::FormatRange& range) {
+        return range.start == 0 && range.length == 9;
+    });
+    REQUIRE(keyword != firstFormats.end());
+    CHECK(keyword->format.fontWeight() == QFont::Bold);
+
+    const QTextBlock thirdLine = firstLine.next().next();
+    REQUIRE(thirdLine.isValid());
+    const auto thirdFormats = thirdLine.layout()->formats();
+    const int stringStart = thirdLine.text().indexOf(QStringLiteral("\"hello\""));
+    const int commentStart = thirdLine.text().indexOf(QStringLiteral("//"));
+    const auto string = std::find_if(thirdFormats.begin(), thirdFormats.end(), [stringStart](const QTextLayout::FormatRange& range) {
+        return range.start == stringStart && range.length == 7;
+    });
+    const auto comment = std::find_if(thirdFormats.begin(), thirdFormats.end(), [commentStart](const QTextLayout::FormatRange& range) {
+        return range.start == commentStart && range.format.fontItalic();
+    });
+    CHECK(string != thirdFormats.end());
+    CHECK(comment != thirdFormats.end());
+
+    QTextCursor cursor(thirdLine);
+    cursor.movePosition(QTextCursor::EndOfBlock);
+    editor->setTextCursor(cursor);
+    REQUIRE(editor->extraSelections().size() == 1);
+    CHECK(editor->extraSelections().front().cursor.blockNumber() == thirdLine.blockNumber());
+}
+
+TEST_CASE("FISSION SSL source editor auto-indents and inserts spaces for Tab", "[qt][project][fission][scripts]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "SslEditorIndentProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    FissionScriptSourceEditorDialog dialog(project, "indent_test");
+    auto* editor = dialog.findChild<QPlainTextEdit*>(QStringLiteral("fissionScriptSourceTextEdit"));
+    REQUIRE(editor != nullptr);
+    editor->setPlainText(QStringLiteral("procedure start begin"));
+    QTextCursor cursor = editor->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    editor->setTextCursor(cursor);
+
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(editor, &enter);
+    CHECK(editor->toPlainText() == QStringLiteral("procedure start begin\n    "));
+
+    QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    QApplication::sendEvent(editor, &tab);
+    CHECK(editor->toPlainText() == QStringLiteral("procedure start begin\n        "));
 }

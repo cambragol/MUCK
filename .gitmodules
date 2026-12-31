@@ -1,3 +1,7 @@
 [submodule "vendor/vfspp"]
 	path = vendor/vfspp
 	url = https://github.com/cambragol/vfspp.git
+[submodule "vendor/sslc"]
+	path = vendor/sslc
+	url = https://github.com/cambragol/sslc.git
+	branch = muck-portability

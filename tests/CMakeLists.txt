@@ -292,3 +292,16 @@ else()
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources $<TARGET_FILE_DIR:qt_tests>/resources
     )
 endif()
+
+
+# Keep the bundled SSL compiler beside the Qt test executable as well, so
+# compiler-service tests exercise the same runtime discovery path as the app.
+if(TARGET qt_tests)
+    add_dependencies(qt_tests sslc)
+    add_custom_command(TARGET qt_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:sslc>"
+            "$<TARGET_FILE_DIR:qt_tests>"
+        COMMENT "Staging bundled SSL compiler beside qt_tests"
+        VERBATIM)
+endif()

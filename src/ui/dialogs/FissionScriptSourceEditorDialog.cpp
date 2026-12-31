@@ -3,8 +3,22 @@
 #include "project/FissionScriptProject.h"
 
 #include <QByteArray>
+#include <QColor>
 #include <QDialogButtonBox>
+#include <QKeyEvent>
+#include <QPainter>
+#include <QPaintEvent>
+#include <QPalette>
+#include <QResizeEvent>
+#include <QSyntaxHighlighter>
+#include <QStringList>
+#include <QTextBlock>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextEdit>
+#include <QTextFormat>
 #include <QFile>
+#include <QFont>
 #include <QFontDatabase>
 #include <QLabel>
 #include <QMessageBox>
@@ -16,6 +30,7 @@
 
 #include <filesystem>
 #include <system_error>
+#include <algorithm>
 #include <utility>
 
 namespace geck {
@@ -30,6 +45,338 @@ QString pathText(const std::filesystem::path& path)
 {
     const auto value = path.u8string();
     return QString::fromUtf8(reinterpret_cast<const char*>(value.data()), static_cast<qsizetype>(value.size()));
+}
+
+QTextCharFormat syntaxFormat(const QColor& color, bool bold = false, bool italic = false)
+{
+    QTextCharFormat format;
+    format.setForeground(color);
+    if (bold) format.setFontWeight(QFont::Bold);
+    if (italic) format.setFontItalic(true);
+    return format;
+}
+
+bool isIdentifierStart(QChar character)
+{
+    return character.isLetter() || character == QLatin1Char('_');
+}
+
+bool isIdentifierPart(QChar character)
+{
+    return character.isLetterOrNumber() || character == QLatin1Char('_');
+}
+
+class SslSyntaxHighlighter final : public QSyntaxHighlighter {
+public:
+    SslSyntaxHighlighter(QTextDocument* document, const QPalette& palette)
+        : QSyntaxHighlighter(document)
+    {
+        setObjectName(QStringLiteral("fissionSslSyntaxHighlighter"));
+        const bool dark = qGray(palette.color(QPalette::Base).rgb()) < 128;
+        _keyword = syntaxFormat(dark ? QColor(145, 185, 255) : QColor(45, 85, 175), true);
+        _type = syntaxFormat(dark ? QColor(105, 205, 205) : QColor(0, 115, 135), true);
+        _string = syntaxFormat(dark ? QColor(230, 180, 125) : QColor(150, 75, 20));
+        _number = syntaxFormat(dark ? QColor(195, 165, 235) : QColor(115, 75, 155));
+        _comment = syntaxFormat(dark ? QColor(135, 185, 140) : QColor(75, 125, 80), false, true);
+        _preprocessor = syntaxFormat(dark ? QColor(220, 155, 220) : QColor(145, 75, 145), true);
+        _function = syntaxFormat(dark ? QColor(145, 195, 225) : QColor(45, 100, 145));
+        _constant = syntaxFormat(dark ? QColor(235, 145, 175) : QColor(145, 65, 95), true);
+    }
+
+protected:
+    void highlightBlock(const QString& text) override
+    {
+        setCurrentBlockState(0);
+        int first = 0;
+        while (first < text.size() && text.at(first).isSpace()) ++first;
+        if (first < text.size() && text.at(first) == QLatin1Char('#')) {
+            setFormat(first, text.size() - first, _preprocessor);
+            return;
+        }
+
+        static const QStringList keywords = {
+            QStringLiteral("procedure"), QStringLiteral("begin"), QStringLiteral("end"),
+            QStringLiteral("if"), QStringLiteral("then"), QStringLiteral("else"),
+            QStringLiteral("endif"), QStringLiteral("while"), QStringLiteral("do"),
+            QStringLiteral("endwhile"), QStringLiteral("for"), QStringLiteral("to"),
+            QStringLiteral("step"), QStringLiteral("switch"), QStringLiteral("case"),
+            QStringLiteral("default"), QStringLiteral("break"), QStringLiteral("continue"),
+            QStringLiteral("return"), QStringLiteral("exit"), QStringLiteral("repeat"),
+            QStringLiteral("until"), QStringLiteral("and"), QStringLiteral("or"),
+            QStringLiteral("not"), QStringLiteral("call"), QStringLiteral("import"),
+            QStringLiteral("export"), QStringLiteral("variables")
+        };
+        static const QStringList types = {
+            QStringLiteral("int"), QStringLiteral("string"), QStringLiteral("float")
+        };
+        static const QStringList constants = {
+            QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("null"),
+            QStringLiteral("NULL")
+        };
+
+        int index = 0;
+        bool inBlockComment = previousBlockState() == 1;
+        while (index < text.size()) {
+            if (inBlockComment) {
+                const int close = text.indexOf(QStringLiteral("*/"), index);
+                if (close < 0) {
+                    setFormat(index, text.size() - index, _comment);
+                    setCurrentBlockState(1);
+                    return;
+                }
+                setFormat(index, close + 2 - index, _comment);
+                index = close + 2;
+                inBlockComment = false;
+                continue;
+            }
+
+            if (text.mid(index, 2) == QStringLiteral("//")) {
+                setFormat(index, text.size() - index, _comment);
+                break;
+            }
+            if (text.mid(index, 2) == QStringLiteral("/*")) {
+                const int close = text.indexOf(QStringLiteral("*/"), index + 2);
+                if (close < 0) {
+                    setFormat(index, text.size() - index, _comment);
+                    setCurrentBlockState(1);
+                    return;
+                }
+                setFormat(index, close + 2 - index, _comment);
+                index = close + 2;
+                continue;
+            }
+
+            const QChar character = text.at(index);
+            if (character == QLatin1Char('"') || character == QLatin1Char('\'')) {
+                const QChar quote = character;
+                const int start = index++;
+                bool escaped = false;
+                while (index < text.size()) {
+                    const QChar current = text.at(index++);
+                    if (escaped) {
+                        escaped = false;
+                    } else if (current == QLatin1Char('\\')) {
+                        escaped = true;
+                    } else if (current == quote) {
+                        break;
+                    }
+                }
+                setFormat(start, index - start, _string);
+                continue;
+            }
+
+            if (isIdentifierStart(character)) {
+                const int start = index++;
+                while (index < text.size() && isIdentifierPart(text.at(index))) ++index;
+                const QString word = text.mid(start, index - start);
+                if (keywords.contains(word, Qt::CaseInsensitive)) {
+                    setFormat(start, index - start, _keyword);
+                } else if (types.contains(word, Qt::CaseInsensitive)) {
+                    setFormat(start, index - start, _type);
+                } else if (constants.contains(word, Qt::CaseInsensitive)) {
+                    setFormat(start, index - start, _constant);
+                } else {
+                    int next = index;
+                    while (next < text.size() && text.at(next).isSpace()) ++next;
+                    if (next < text.size() && text.at(next) == QLatin1Char('(')) {
+                        setFormat(start, index - start, _function);
+                    }
+                }
+                continue;
+            }
+
+            if (character.isDigit()) {
+                const int start = index++;
+                if (character == QLatin1Char('0') && index < text.size()
+                    && (text.at(index) == QLatin1Char('x') || text.at(index) == QLatin1Char('X'))) {
+                    ++index;
+                    while (index < text.size() && text.at(index).isDigit()) ++index;
+                    while (index < text.size() && text.at(index).toLower() >= QLatin1Char('a')
+                        && text.at(index).toLower() <= QLatin1Char('f')) ++index;
+                } else {
+                    while (index < text.size() && text.at(index).isDigit()) ++index;
+                    if (index + 1 < text.size() && text.at(index) == QLatin1Char('.') && text.at(index + 1).isDigit()) {
+                        ++index;
+                        while (index < text.size() && text.at(index).isDigit()) ++index;
+                    }
+                }
+                setFormat(start, index - start, _number);
+                continue;
+            }
+            ++index;
+        }
+    }
+
+private:
+    QTextCharFormat _keyword;
+    QTextCharFormat _type;
+    QTextCharFormat _string;
+    QTextCharFormat _number;
+    QTextCharFormat _comment;
+    QTextCharFormat _preprocessor;
+    QTextCharFormat _function;
+    QTextCharFormat _constant;
+};
+
+class SslCodeEditor;
+
+class LineNumberArea final : public QWidget {
+public:
+    explicit LineNumberArea(SslCodeEditor* editor);
+    QSize sizeHint() const override;
+protected:
+    void paintEvent(QPaintEvent* event) override;
+private:
+    SslCodeEditor* _editor;
+};
+
+class SslCodeEditor final : public QPlainTextEdit {
+public:
+    explicit SslCodeEditor(QWidget* parent = nullptr)
+        : QPlainTextEdit(parent)
+    {
+        _lineNumberArea = new LineNumberArea(this);
+        _lineNumberArea->setObjectName(QStringLiteral("fissionScriptLineNumberArea"));
+        new SslSyntaxHighlighter(document(), palette());
+
+        connect(this, &QPlainTextEdit::blockCountChanged, this,
+            [this](int) { updateLineNumberAreaWidth(); });
+        connect(this, &QPlainTextEdit::updateRequest, this,
+            [this](const QRect& rect, int dy) { updateLineNumberArea(rect, dy); });
+        connect(this, &QPlainTextEdit::cursorPositionChanged, this,
+            [this] { highlightCurrentLine(); });
+        updateLineNumberAreaWidth();
+        highlightCurrentLine();
+    }
+
+    int lineNumberAreaWidth() const
+    {
+        const int digits = QString::number(qMax(1, blockCount())).size();
+        return 10 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    }
+
+    void paintLineNumberArea(QPaintEvent* event)
+    {
+        QPainter painter(_lineNumberArea);
+        painter.fillRect(event->rect(), palette().alternateBase());
+        QTextBlock block = firstVisibleBlock();
+        int blockNumber = block.blockNumber();
+        int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+        int bottom = top + qRound(blockBoundingRect(block).height());
+        while (block.isValid() && top <= event->rect().bottom()) {
+            if (block.isVisible() && bottom >= event->rect().top()) {
+                painter.setPen(palette().color(QPalette::PlaceholderText));
+                painter.drawText(0, top, _lineNumberArea->width() - 5, fontMetrics().height(),
+                    Qt::AlignRight, QString::number(blockNumber + 1));
+            }
+            block = block.next();
+            top = bottom;
+            bottom = top + qRound(blockBoundingRect(block).height());
+            ++blockNumber;
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QPlainTextEdit::resizeEvent(event);
+        const QRect rect = contentsRect();
+        _lineNumberArea->setGeometry(QRect(rect.left(), rect.top(), lineNumberAreaWidth(), rect.height()));
+    }
+
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (event->key() == Qt::Key_Tab && !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier))) {
+            QTextCursor cursor = textCursor();
+            cursor.insertText(QStringLiteral("    "));
+            setTextCursor(cursor);
+            return;
+        }
+        if (event->key() == Qt::Key_Backtab) {
+            QTextCursor cursor = textCursor();
+            const int position = cursor.positionInBlock();
+            const QString line = cursor.block().text();
+            int spaces = 0;
+            while (spaces < 4 && spaces < line.size() && line.at(spaces) == QLatin1Char(' ')) ++spaces;
+            if (spaces > 0 && position >= spaces) {
+                cursor.movePosition(QTextCursor::StartOfBlock);
+                cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, spaces);
+                cursor.removeSelectedText();
+                setTextCursor(cursor);
+            }
+            return;
+        }
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            const QString line = textCursor().block().text();
+            int indentLength = 0;
+            while (indentLength < line.size()
+                && (line.at(indentLength) == QLatin1Char(' ') || line.at(indentLength) == QLatin1Char('\t'))) {
+                ++indentLength;
+            }
+            QString indentation = line.left(indentLength);
+            const QString trimmed = line.trimmed();
+            if (trimmed.endsWith(QStringLiteral("begin"), Qt::CaseInsensitive)
+                || trimmed.endsWith(QStringLiteral("then"), Qt::CaseInsensitive)
+                || trimmed.endsWith(QStringLiteral("do"), Qt::CaseInsensitive)) {
+                indentation += QStringLiteral("    ");
+            }
+            QTextCursor cursor = textCursor();
+            cursor.insertText(QStringLiteral("\n") + indentation);
+            setTextCursor(cursor);
+            return;
+        }
+        QPlainTextEdit::keyPressEvent(event);
+    }
+
+private:
+    void updateLineNumberAreaWidth()
+    {
+        setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
+    }
+
+    void updateLineNumberArea(const QRect& rect, int dy)
+    {
+        if (dy != 0) {
+            _lineNumberArea->scroll(0, dy);
+        } else {
+            _lineNumberArea->update(0, rect.y(), _lineNumberArea->width(), rect.height());
+        }
+        // The gutter width changes only when the document's block count changes.
+        // Resetting viewport margins from updateRequest can trigger another full-viewport
+        // updateRequest and keep the event queue busy indefinitely on some Qt platforms.
+    }
+
+    void highlightCurrentLine()
+    {
+        QList<QTextEdit::ExtraSelection> selections;
+        if (!isReadOnly()) {
+            QTextEdit::ExtraSelection selection;
+            selection.format.setBackground(palette().alternateBase());
+            selection.format.setProperty(QTextFormat::FullWidthSelection, true);
+            selection.cursor = textCursor();
+            selection.cursor.clearSelection();
+            selections.append(selection);
+        }
+        setExtraSelections(selections);
+    }
+
+    LineNumberArea* _lineNumberArea = nullptr;
+};
+
+LineNumberArea::LineNumberArea(SslCodeEditor* editor)
+    : QWidget(editor)
+    , _editor(editor)
+{
+}
+
+QSize LineNumberArea::sizeHint() const
+{
+    return QSize(_editor->lineNumberAreaWidth(), 0);
+}
+
+void LineNumberArea::paintEvent(QPaintEvent* event)
+{
+    _editor->paintLineNumberArea(event);
 }
 
 } // namespace
@@ -67,7 +414,7 @@ FissionScriptSourceEditorDialog::FissionScriptSourceEditorDialog(
     _statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(_statusLabel);
 
-    _editor = new QPlainTextEdit(this);
+    _editor = new SslCodeEditor(this);
     _editor->setObjectName(QStringLiteral("fissionScriptSourceTextEdit"));
     _editor->setLineWrapMode(QPlainTextEdit::NoWrap);
     _editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));

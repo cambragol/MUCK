@@ -905,6 +905,16 @@ target_include_directories(gecko_app PUBLIC
 
 target_link_libraries(${PROJECT_NAME} PRIVATE gecko_app)
 
+# Build and stage the bundled SSL compiler beside the application executable.
+add_dependencies(${PROJECT_NAME} sslc)
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:sslc>"
+        "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+    COMMENT "Staging bundled SSL compiler beside ${PROJECT_NAME}"
+    VERBATIM)
+
+
 # Windows runtime DLLs are staged by the single copy_runtime_dlls target (top-level CMakeLists),
 # which copies the union of every executable's runtime DLLs once. Doing it per-target here raced
 # with the test executables' identical copies into the shared output dir.
