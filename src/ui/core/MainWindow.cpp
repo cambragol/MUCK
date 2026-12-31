@@ -76,6 +76,7 @@
 #include "project/FissionProjectResourcePolicy.h"
 #include "fission/FissionIds.h"
 #include "fission/FissionScriptDependencyAnalyzer.h"
+#include "fission/FissionScriptDependencyCompatibility.h"
 #include "resource/CritterFrmResolver.h"
 #include "writer/pro/ProWriter.h"
 #include "format/frm/Frm.h"
@@ -5339,6 +5340,9 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                 analysis.complete = false;
             }
 
+            const auto targetCompatibility = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+                analysis, sourceResources, *_resourcesShared);
+
             const auto displaySourcePath = [&analysis](const std::filesystem::path& path) {
                 const auto relative = path.lexically_relative(analysis.sourceRoot);
                 return QString::fromStdString(
@@ -5369,7 +5373,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                 analysis.dependencies.begin(), analysis.dependencies.end(), [&](const auto& dependency) {
                     return hasDirectUse(dependency) && hasIncludedUse(dependency);
                 }));
+            const std::string_view targetProfileName = project.targetProfile().displayName;
             detailLines << tr("Read-only SSL dependency scan")
+                << tr("Target profile: %1")
+                    .arg(QString::fromUtf8(targetProfileName.data(), static_cast<qsizetype>(targetProfileName.size())))
                 << tr("Files inspected: %1").arg(static_cast<qulonglong>(analysis.filesVisited));
             if (analysis.preprocessingSucceeded) {
                 detailLines << tr("Files contributing active code: %1")
@@ -5390,8 +5397,17 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                     ? tr("Conditional compilation: evaluated by bundled sslc.")
                     : (analysis.hasConditionalCompilation
                         ? tr("Conditional compilation: present; preprocessing was unavailable.")
-                        : tr("Conditional compilation: no conditional directives found.")))
-                << tr("Target compatibility: not evaluated.");
+                        : tr("Conditional compilation: no conditional directives found.")));
+            if (targetCompatibility.evaluated) {
+                detailLines << tr("Target compatibility: %1 compatible, %2 remappable, %3 missing, %4 different, %5 unverified.")
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Compatible)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Remappable)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Missing)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Different)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Unverified)));
+            } else {
+                detailLines << tr("Target compatibility: not evaluated because compiler preprocessing did not complete.");
+            }
 
             if (!analysis.includes.empty()) {
                 detailLines << QString() << tr("Include files:");
@@ -5464,13 +5480,26 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                             useLocations.join(QStringLiteral(", ")), definitionLocation);
                 }
             }
+            if (targetCompatibility.evaluated && !targetCompatibility.dependencies.empty()) {
+                detailLines << QString() << tr("Target resource checks (identity-level; transitive dependencies are not yet checked):");
+                for (const auto& dependency : targetCompatibility.dependencies) {
+                    const QString targetValue = dependency.targetValue
+                        ? QStringLiteral(" -> %1").arg(static_cast<qlonglong>(*dependency.targetValue))
+                        : QString();
+                    detailLines << QStringLiteral("  %1: %2 = %3%4 - %5")
+                        .arg(QString::fromLatin1(fission::fissionScriptTargetStatusName(dependency.status)),
+                            QString::fromLatin1(fission::fissionScriptDependencyKindName(dependency.kind)),
+                            QString::fromStdString(dependency.symbol), targetValue,
+                            QString::fromStdString(dependency.detail));
+                }
+            }
             for (const auto& warning : analysis.warnings) {
                 detailLines << tr("Warning: %1").arg(QString::fromStdString(warning));
             }
             dependencyDetails = detailLines.join(QLatin1Char('\n'));
             sourceStatus += analysis.preprocessingSucceeded
-                ? tr("\n\nThe source was preprocessed with bundled sslc. The report now lists resource references from active code only; target compatibility has not yet been evaluated.")
-                : tr("\n\nThe source was found, but compiler-aware preprocessing did not complete. Resource candidates are therefore unfiltered. See Details for diagnostics.");
+                ? tr("\n\nThe source was preprocessed with bundled sslc. The report lists active-code references and conservatively compares supported resource types with the currently mounted target. Unverified references still require manual review.")
+                : tr("\n\nThe source was found, but compiler-aware preprocessing did not complete. Resource candidates are therefore unfiltered and target compatibility was not evaluated. See Details for diagnostics.");
         } else if (sourceAvailable) {
             dependencyDetails = tr("The source file is available through a read-only archive mount. Native source-tree analysis is not available for this location yet.");
             sourceStatus += tr("\n\nSource-side dependency analysis is unavailable for this archive-only copy.");

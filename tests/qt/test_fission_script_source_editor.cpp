@@ -2,6 +2,9 @@
 
 #include "project/FissionScriptProject.h"
 #include "fission/FissionScriptDependencyAnalyzer.h"
+#include "fission/FissionScriptDependencyCompatibility.h"
+#include "fission/FissionIds.h"
+#include "resource/GameResources.h"
 #include "ui/FissionScriptCompiler.h"
 #include "ui/dialogs/FissionScriptSourceEditorDialog.h"
 
@@ -10,6 +13,9 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include <QDialog>
 #include <QPlainTextEdit>
@@ -459,4 +465,522 @@ TEST_CASE("FISSION SSL dependency preprocessing follows active conditional branc
     CHECK(*includedReference->numericValue == 51);
     CHECK(includedReference->locations.size() == 1);
     CHECK(std::filesystem::equivalent(includedReference->locations.front().file, nestedHeaderPath));
+}
+
+namespace {
+
+void writeDependencyCompatibilityFixture(
+    const std::filesystem::path& root,
+    const std::string& prototypeBytes,
+    int changedGvarDefault = -1)
+{
+    std::filesystem::create_directories(root / "proto/items");
+    {
+        std::ofstream list(root / "proto/items/items.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << "item001.pro\n";
+        REQUIRE(list.good());
+    }
+    {
+        std::ofstream proto(root / "proto/items/item001.pro", std::ios::binary);
+        REQUIRE(proto.is_open());
+        proto << prototypeBytes;
+        REQUIRE(proto.good());
+    }
+    {
+        std::ofstream gam(root / "vault13.gam", std::ios::binary);
+        REQUIRE(gam.is_open());
+        gam << "GAME_GLOBAL_VARS\n";
+        for (int index = 0; index < 150; ++index) {
+            const int value = index == changedGvarDefault ? 1 : 0;
+            gam << index << "=" << value << "\n";
+        }
+        REQUIRE(gam.good());
+    }
+}
+
+fission::FissionScriptDependencyAnalysis makeTargetCheckAnalysis()
+{
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+
+    fission::FissionScriptDependencyReference prototype;
+    prototype.symbol = "PID_TEST_ITEM";
+    prototype.kind = fission::FissionScriptDependencyKind::Prototype;
+    prototype.numericValue = 1;
+    analysis.dependencies.push_back(prototype);
+
+    fission::FissionScriptDependencyReference gvar;
+    gvar.symbol = "GVAR_TEST_STATE";
+    gvar.kind = fission::FissionScriptDependencyKind::GlobalVariable;
+    gvar.numericValue = 101;
+    analysis.dependencies.push_back(gvar);
+    return analysis;
+}
+
+std::string scriptNameWithDifferentVanillaOffsets()
+{
+    for (const std::string candidate : { "scriptdep", "scriptprobe", "targetdep", "sonoradep" }) {
+        if (fission::makeScriptIndex(candidate, 0) != fission::makeScriptIndex(candidate, 1)) {
+            return candidate;
+        }
+    }
+    return "scriptprobe";
+}
+
+void writeScriptRegistryFixture(
+    const std::filesystem::path& root,
+    int vanillaCount,
+    std::string_view scriptName,
+    std::string_view programBytes)
+{
+    std::filesystem::create_directories(root / "scripts");
+    {
+        std::ofstream vanilla(root / "scripts" / "scripts.lst", std::ios::binary);
+        REQUIRE(vanilla.is_open());
+        for (int index = 0; index < vanillaCount; ++index) {
+            vanilla << "vanilla" << index << ".int\n";
+        }
+        REQUIRE(vanilla.good());
+    }
+    {
+        std::ofstream list(root / "scripts" / "scripts_sonora.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << scriptName << ".int # local_vars=0\n";
+        REQUIRE(list.good());
+    }
+    {
+        std::ofstream program(root / "scripts" / (std::string(scriptName) + ".int"), std::ios::binary);
+        REQUIRE(program.is_open());
+        program.write(programBytes.data(), static_cast<std::streamsize>(programBytes.size()));
+        REQUIRE(program.good());
+    }
+}
+
+void writeModProtoFixture(const std::filesystem::path& root, std::string_view protoBytes)
+{
+    std::filesystem::create_directories(root / "proto/items");
+    {
+        std::ofstream list(root / "proto/items/items_sonora.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << "holodisk\n";
+        REQUIRE(list.good());
+    }
+    {
+        std::ofstream proto(root / "proto/items/holodisk.pro", std::ios::binary);
+        REQUIRE(proto.is_open());
+        proto.write(protoBytes.data(), static_cast<std::streamsize>(protoBytes.size()));
+        REQUIRE(proto.good());
+    }
+}
+
+void writeModGvarFixture(const std::filesystem::path& root, std::string_view symbol)
+{
+    std::ofstream list(root / "gvar_sonora.txt", std::ios::binary);
+    REQUIRE(list.is_open());
+    list << symbol << " = 0\n";
+    REQUIRE(list.good());
+}
+
+void writeModAiFixture(const std::filesystem::path& root, int aggression)
+{
+    {
+        std::ofstream vanilla(root / "ai.txt", std::ios::binary);
+        REQUIRE(vanilla.is_open());
+        REQUIRE(vanilla.good());
+    }
+    std::ofstream list(root / "ai_sonora.txt", std::ios::binary);
+    REQUIRE(list.is_open());
+    list << "[Test Packet]\n"
+         << "max_dist = 0\n"
+         << "min_to_hit = 0\n"
+         << "min_hp = 0\n"
+         << "aggression = " << aggression << "\n"
+         << "secondary_freq = 0\n"
+         << "called_freq = 0\n"
+         << "font = 0\n"
+         << "color = 0\n"
+         << "outline_color = 0\n"
+         << "chance = 0\n"
+         << "run_start = 0\n"
+         << "run_end = 0\n"
+         << "move_start = 0\n"
+         << "move_end = 0\n"
+         << "attack_start = 0\n"
+         << "attack_end = 0\n"
+         << "miss_start = 0\n"
+         << "miss_end = 0\n"
+         << "hit_head_start = 0\n"
+         << "hit_head_end = 0\n"
+         << "hit_left_arm_start = 0\n"
+         << "hit_left_arm_end = 0\n"
+         << "hit_right_arm_start = 0\n"
+         << "hit_right_arm_end = 0\n"
+         << "hit_torso_start = 0\n"
+         << "hit_torso_end = 0\n"
+         << "hit_right_leg_start = 0\n"
+         << "hit_right_leg_end = 0\n"
+         << "hit_left_leg_start = 0\n"
+         << "hit_left_leg_end = 0\n"
+         << "hit_eyes_start = 0\n"
+         << "hit_eyes_end = 0\n"
+         << "hit_groin_start = 0\n"
+         << "hit_groin_end = 0\n"
+         << "disposition = aggressive\n"
+         << "run_away_mode = none\n"
+         << "area_attack_mode = none\n"
+         << "best_weapon = ranged\n"
+         << "distance = charge\n";
+    REQUIRE(list.good());
+}
+
+void writeMapRegistryFixture(
+    const std::filesystem::path& root,
+    const std::vector<std::pair<std::string, std::string>>& maps)
+{
+    std::filesystem::create_directories(root / "maps");
+    std::ofstream list(root / "maps_sonora.txt", std::ios::binary);
+    REQUIRE(list.is_open());
+    for (std::size_t index = 0; index < maps.size(); ++index) {
+        list << "[Map " << index << "]\n"
+             << "lookup_name = " << maps[index].first << "\n"
+             << "map_name = " << maps[index].second << "\n";
+        std::ofstream map(root / "maps" / (maps[index].second + ".map"), std::ios::binary);
+        REQUIRE(map.is_open());
+        map << "map-data:" << maps[index].second;
+        REQUIRE(map.good());
+    }
+    REQUIRE(list.good());
+}
+
+} // namespace
+
+TEST_CASE("FISSION script target compatibility verifies identical prototype and vanilla GVAR data",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeDependencyCompatibilityFixture(sourceRoot, "same-prototype-data");
+    writeDependencyCompatibilityFixture(targetRoot, "same-prototype-data");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        makeTargetCheckAnalysis(), source, target);
+    CHECK(result.evaluated);
+    CHECK(result.dependencies.size() == 2);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Compatible) == 1);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Unverified) == 1);
+}
+
+TEST_CASE("FISSION script target compatibility does not trust differing numeric resource slots",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeDependencyCompatibilityFixture(sourceRoot, "source-prototype-data");
+    writeDependencyCompatibilityFixture(targetRoot, "different-target-prototype-data", 101);
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        makeTargetCheckAnalysis(), source, target);
+    CHECK(result.evaluated);
+    CHECK(result.dependencies.size() == 2);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Different) == 1);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Unverified) == 1);
+}
+
+TEST_CASE("FISSION script target compatibility maps an identical program with a different index",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    const std::string scriptName = scriptNameWithDifferentVanillaOffsets();
+    writeScriptRegistryFixture(sourceRoot, 0, scriptName, "identical-int-program");
+    writeScriptRegistryFixture(targetRoot, 1, scriptName, "identical-int-program");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourceScript = source.fissionScriptByName(scriptName);
+    const auto targetScript = target.fissionScriptByName(scriptName);
+    REQUIRE(sourceScript.has_value());
+    REQUIRE(targetScript.has_value());
+    REQUIRE(sourceScript->programAvailable);
+    REQUIRE(targetScript->programAvailable);
+    REQUIRE(sourceScript->index != targetScript->index);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference script;
+    script.symbol = "SCRIPT_TEST_DEPENDENCY";
+    script.kind = fission::FissionScriptDependencyKind::Script;
+    script.numericValue = sourceScript->index;
+    analysis.dependencies.push_back(script);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Remappable);
+    CHECK(result.dependencies.front().targetValue == targetScript->index);
+}
+
+TEST_CASE("FISSION script target compatibility rejects a same-name script with different bytecode",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    const std::string scriptName = scriptNameWithDifferentVanillaOffsets();
+    writeScriptRegistryFixture(sourceRoot, 0, scriptName, "source-int-program");
+    writeScriptRegistryFixture(targetRoot, 0, scriptName, "different-target-int-program");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourceScript = source.fissionScriptByName(scriptName);
+    REQUIRE(sourceScript.has_value());
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference script;
+    script.symbol = "SCRIPT_TEST_DEPENDENCY";
+    script.kind = fission::FissionScriptDependencyKind::Script;
+    script.numericValue = sourceScript->index;
+    analysis.dependencies.push_back(script);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Different);
+}
+
+TEST_CASE("FISSION script target compatibility remaps maps by lookup name and filename",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    std::filesystem::create_directories(sourceRoot);
+    std::filesystem::create_directories(targetRoot);
+    writeMapRegistryFixture(sourceRoot, {{ "shared_map", "shared" }});
+    writeMapRegistryFixture(targetRoot, {{ "other_map", "other" }, { "shared_map", "shared" }});
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourceMap = source.fissionMapByLookupName("shared_map");
+    const auto targetMap = target.fissionMapByLookupName("shared_map");
+    REQUIRE(sourceMap.has_value());
+    REQUIRE(targetMap.has_value());
+    REQUIRE(sourceMap->index != targetMap->index);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference map;
+    map.symbol = "MAP_SHARED_MAP";
+    map.kind = fission::FissionScriptDependencyKind::Map;
+    map.numericValue = sourceMap->index;
+    analysis.dependencies.push_back(map);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Remappable);
+    CHECK(result.dependencies.front().targetValue == targetMap->index);
+}
+
+TEST_CASE("FISSION script target compatibility rejects a map with matching names but different map data",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeMapRegistryFixture(sourceRoot, {{ "shared_map", "shared" }});
+    writeMapRegistryFixture(targetRoot, {{ "shared_map", "shared" }});
+    {
+        std::ofstream targetMap(targetRoot / "maps" / "shared.map", std::ios::binary | std::ios::trunc);
+        REQUIRE(targetMap.is_open());
+        targetMap << "different-map-data";
+        REQUIRE(targetMap.good());
+    }
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourceMap = source.fissionMapByLookupName("shared_map");
+    REQUIRE(sourceMap.has_value());
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference map;
+    map.symbol = "MAP_SHARED_MAP";
+    map.kind = fission::FissionScriptDependencyKind::Map;
+    map.numericValue = sourceMap->index;
+    analysis.dependencies.push_back(map);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Different);
+}
+
+TEST_CASE("FISSION script target compatibility resolves mod prototypes by identity rather than numeric PID alone",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeModProtoFixture(sourceRoot, "identical-mod-prototype");
+    writeModProtoFixture(targetRoot, "identical-mod-prototype");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourceEntries = source.fissionPrototypes("sonora");
+    REQUIRE(sourceEntries.size() == 1);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference prototype;
+    prototype.symbol = "PID_HOLODISK_TEST";
+    prototype.kind = fission::FissionScriptDependencyKind::Prototype;
+    prototype.numericValue = sourceEntries.front().pid;
+    analysis.dependencies.push_back(prototype);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Compatible);
+    CHECK(result.dependencies.front().targetValue == sourceEntries.front().pid);
+}
+
+TEST_CASE("FISSION script target compatibility resolves mod GVARs by symbolic identity",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeDependencyCompatibilityFixture(sourceRoot, "source-prototype-data");
+    writeDependencyCompatibilityFixture(targetRoot, "target-prototype-data");
+    writeModGvarFixture(sourceRoot, "GVAR_TEST_STATE");
+    writeModGvarFixture(targetRoot, "GVAR_TEST_STATE");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourceGvar = source.fissionGvarByName("sonora", "GVAR_TEST_STATE");
+    REQUIRE(sourceGvar.has_value());
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference gvar;
+    gvar.symbol = "GVAR_TEST_STATE";
+    gvar.kind = fission::FissionScriptDependencyKind::GlobalVariable;
+    gvar.numericValue = sourceGvar->index;
+    analysis.dependencies.push_back(gvar);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Compatible);
+    CHECK(result.dependencies.front().targetValue == sourceGvar->index);
+}
+
+TEST_CASE("FISSION script target compatibility compares combat-AI packet identity and settings",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    std::filesystem::create_directories(sourceRoot);
+    std::filesystem::create_directories(targetRoot);
+    writeModAiFixture(sourceRoot, 40);
+    writeModAiFixture(targetRoot, 60);
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourcePackets = source.fissionAiPackets();
+    REQUIRE(sourcePackets.size() == 1);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference ai;
+    ai.symbol = "AI_TEST_PACKET";
+    ai.kind = fission::FissionScriptDependencyKind::CombatAi;
+    ai.numericValue = sourcePackets.front().packet.packetNum;
+    analysis.dependencies.push_back(ai);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Different);
+}
+
+TEST_CASE("FISSION script target compatibility is not evaluated for an incomplete source scan",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.preprocessingSucceeded = true;
+    analysis.complete = false;
+
+    resource::GameResources source;
+    resource::GameResources target;
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target);
+    CHECK_FALSE(result.evaluated);
+    CHECK(result.dependencies.empty());
 }
