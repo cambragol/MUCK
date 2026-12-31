@@ -284,7 +284,7 @@ TEST_CASE("FISSION compiled-only script dependencies cannot be edited or compile
     auto* diagnosticTree = diagnostics.findChild<QTreeWidget*>(QStringLiteral("fissionScriptDiagnosticsTree"));
     REQUIRE(diagnosticTree != nullptr);
     REQUIRE(diagnosticTree->columnCount() == 6);
-    CHECK_FALSE(diagnosticTree->header()->stretchLastSection());
+    CHECK(diagnosticTree->header()->stretchLastSection());
     for (int column = 0; column < diagnosticTree->columnCount(); ++column) {
         CHECK(diagnosticTree->header()->sectionResizeMode(column) == QHeaderView::Interactive);
     }

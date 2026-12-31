@@ -88,6 +88,7 @@ namespace {
                 info && info->kind == MountedSourceInfo::Kind::Directory) {
                 // sourceInfo() reports the winning mount's root; the file itself sits at
                 // root/<vfs path>.
+                location.sourceRoot = info->sourcePath;
                 location.diskPath = info->sourcePath / vfsPath;
             } else {
                 // A DAT mount, or an unresolvable source: treat as read-only either way.
@@ -155,6 +156,7 @@ std::vector<ScriptFileLocation> findScriptSources(const DataFileSystem& files, c
         location.vfsPath = relativePath;
         if (const auto info = files.sourceInfo(listedPath);
             info && info->kind == MountedSourceInfo::Kind::Directory) {
+            location.sourceRoot = info->sourcePath;
             location.diskPath = info->sourcePath / relativePath;
         } else {
             // A DAT source (or a source whose mount cannot be resolved) remains readable

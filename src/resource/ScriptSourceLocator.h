@@ -34,6 +34,7 @@ std::optional<ScriptSourceInRoot> findScriptSourceInExternalRoot(const std::file
 struct ScriptFileLocation {
     std::filesystem::path vfsPath;  // VFS path with generic separators, e.g. "scripts/artemple.ssl"
     std::filesystem::path diskPath; // native path when the winning mount is a directory, else empty
+    std::filesystem::path sourceRoot; // native root of the winning directory mount, else empty
     bool insideDat = false;         // the winning mount is a DAT archive (read-only)
 };
 

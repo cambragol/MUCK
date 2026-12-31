@@ -123,6 +123,7 @@ TEST_CASE("findScriptSources searches mounted source-tree layouts and reports ev
     CHECK(matches[0].vfsPath.generic_string() == "BIS_mapper/scripts/sonora_test.ssl");
     CHECK(matches[1].vfsPath.generic_string() == "scripts_src/newreno/Sonora_Test.SSL");
     CHECK_FALSE(matches[0].insideDat);
+    CHECK(fs::equivalent(matches[0].sourceRoot, dataRoot));
     CHECK(fs::equivalent(matches[0].diskPath, dataRoot / "BIS_mapper" / "scripts" / "sonora_test.ssl"));
     CHECK(resource::findScriptSources(files, "missing_script").empty());
 

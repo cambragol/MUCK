@@ -75,6 +75,7 @@
 #include "project/FissionProtoProject.h"
 #include "project/FissionProjectResourcePolicy.h"
 #include "fission/FissionIds.h"
+#include "fission/FissionScriptDependencyAnalyzer.h"
 #include "resource/CritterFrmResolver.h"
 #include "writer/pro/ProWriter.h"
 #include "format/frm/Frm.h"
@@ -118,6 +119,7 @@
 #include <QMenuBar>
 #include <QToolBar>
 #include <QDockWidget>
+#include <QStringList>
 #include <QTabBar>
 #include <QLabel>
 #include <QCloseEvent>
@@ -5180,6 +5182,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         bool sourceAvailable = false;
         bool sourceAmbiguous = false;
         QString sourceLocation;
+        std::filesystem::path sourceDiskPath;
+        std::filesystem::path sourceRootPath;
 
         const auto sourceScriptReport = sourceResources.rebuildFissionScriptRegistry();
         if (sourceScriptIndex <= static_cast<std::uint32_t>(std::numeric_limits<int>::max())
@@ -5205,6 +5209,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                         if (input && input.peek() != std::ifstream::traits_type::eof()) {
                             sourceAvailable = true;
                             sourceLocation = QString::fromStdString(match->file.string());
+                            sourceDiskPath = match->file;
+                            sourceRootPath = match->sourceRoot;
                         }
                         break;
                     }
@@ -5218,6 +5224,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                     if (bytes && !bytes->empty()) {
                         sourceAvailable = true;
                         sourceLocation = QString::fromStdString(mountedSources.front().vfsPath.generic_string());
+                        sourceDiskPath = mountedSources.front().diskPath;
+                        sourceRootPath = mountedSources.front().sourceRoot;
                     }
                 } else if (mountedSources.size() > 1) {
                     sourceAmbiguous = true;
@@ -5240,6 +5248,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                     if (input && input.peek() != std::ifstream::traits_type::eof()) {
                         sourceAvailable = true;
                         sourceLocation = QString::fromStdString(match->file.string());
+                        sourceDiskPath = match->file;
+                        sourceRootPath = match->sourceRoot;
                     }
                 }
             }
@@ -5273,6 +5283,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                         sourceLocation = tr("%1: %2")
                             .arg(QString::fromStdString(match.source.name),
                                 QString::fromStdString(match.location.vfsPath.generic_string()));
+                        sourceDiskPath = match.location.diskPath;
+                        sourceRootPath = match.location.sourceRoot;
                     }
                 } else if (matches.size() > 1) {
                     sourceAmbiguous = true;
@@ -5297,6 +5309,96 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             omissionReason = "No matching SSL source was found in mounted resources, external source-tree folders, other mounted reference folders, or marked script-source folders.";
         }
 
+        QString dependencyDetails;
+        if (sourceAvailable && !sourceDiskPath.empty()) {
+            std::vector<std::filesystem::path> additionalRoots =
+                _settings ? _settings->getScriptSourcePaths() : std::vector<std::filesystem::path>{};
+            const auto analysis = fission::FissionScriptDependencyAnalyzer::analyze(
+                sourceDiskPath,
+                sourceRootPath.empty() ? sourceDiskPath.parent_path() : sourceRootPath,
+                additionalRoots);
+
+            const auto displaySourcePath = [&analysis](const std::filesystem::path& path) {
+                const auto relative = path.lexically_relative(analysis.sourceRoot);
+                return QString::fromStdString(
+                    relative.empty() ? path.generic_string() : relative.generic_string());
+            };
+            QStringList detailLines;
+            detailLines << tr("Read-only SSL dependency scan")
+                << tr("Files inspected: %1").arg(static_cast<qulonglong>(analysis.filesVisited))
+                << tr("Include directives: %1").arg(static_cast<qulonglong>(analysis.includes.size()))
+                << tr("Resource symbols: %1").arg(static_cast<qulonglong>(analysis.dependencies.size()))
+                << (analysis.complete ? tr("Literal include tree: complete") : tr("Literal include tree: incomplete"))
+                << (analysis.hasConditionalCompilation
+                    ? tr("Conditional compilation: present; #if branches have not been evaluated.")
+                    : tr("Conditional compilation: no conditional directives found."))
+                << tr("Target compatibility: not evaluated.");
+
+            if (!analysis.includes.empty()) {
+                detailLines << QString() << tr("Include files:");
+                for (const auto& include : analysis.includes) {
+                    const QString requested = QString::fromStdString(include.requestedPath);
+                    const QString includeLocation = QStringLiteral("%1:%2")
+                        .arg(displaySourcePath(include.includingFile))
+                        .arg(static_cast<qulonglong>(include.line));
+                    QString state;
+                    switch (include.status) {
+                    case fission::FissionScriptInclude::Status::Resolved:
+                        state = tr("Resolved: %1").arg(displaySourcePath(include.resolvedFile));
+                        break;
+                    case fission::FissionScriptInclude::Status::Missing:
+                        state = tr("Missing");
+                        break;
+                    case fission::FissionScriptInclude::Status::Ambiguous:
+                        state = tr("Ambiguous");
+                        break;
+                    case fission::FissionScriptInclude::Status::OutsideSourceRoots:
+                        state = tr("Outside allowed source roots");
+                        break;
+                    case fission::FissionScriptInclude::Status::UnsupportedDirective:
+                        state = tr("Unsupported include directive");
+                        break;
+                    }
+                    detailLines << QStringLiteral("  %1: include \"%2\" - %3")
+                        .arg(includeLocation, requested, state);
+                }
+            }
+
+            if (!analysis.dependencies.empty()) {
+                detailLines << QString() << tr("Resource references:");
+                for (const auto& dependency : analysis.dependencies) {
+                    QString value = dependency.numericValue
+                        ? QString::number(static_cast<qlonglong>(*dependency.numericValue))
+                        : (dependency.definitionExpression.empty()
+                            ? tr("definition not found")
+                            : QString::fromStdString(dependency.definitionExpression));
+                    const QString useLocation = dependency.locations.empty()
+                        ? QString()
+                        : QStringLiteral("%1:%2")
+                            .arg(displaySourcePath(dependency.locations.front().file))
+                            .arg(static_cast<qulonglong>(dependency.locations.front().line));
+                    const QString definitionLocation = dependency.definitionFile.empty()
+                        ? tr("definition not found")
+                        : QStringLiteral("%1:%2")
+                            .arg(displaySourcePath(dependency.definitionFile))
+                            .arg(static_cast<qulonglong>(dependency.definitionLine));
+                    detailLines << QStringLiteral("  %1: %2 = %3 [used at %4; defined at %5]")
+                        .arg(QString::fromLatin1(fission::fissionScriptDependencyKindName(dependency.kind)),
+                            QString::fromStdString(dependency.symbol), value, useLocation, definitionLocation);
+                }
+            }
+            for (const auto& warning : analysis.warnings) {
+                detailLines << tr("Warning: %1").arg(QString::fromStdString(warning));
+            }
+            dependencyDetails = detailLines.join(QLatin1Char('\n'));
+            sourceStatus += analysis.complete
+                ? tr("\n\nThe SSL include tree was scanned. This is a source-side inventory only; target compatibility has not yet been evaluated.")
+                : tr("\n\nThe SSL source was found, but its include tree could not be fully scanned. See Details for missing or ambiguous includes.");
+        } else if (sourceAvailable) {
+            dependencyDetails = tr("The source file is available through a read-only archive mount. Native source-tree analysis is not available for this location yet.");
+            sourceStatus += tr("\n\nSource-side dependency analysis is unavailable for this archive-only copy.");
+        }
+
         QMessageBox scriptChoice(QMessageBox::Warning,
             tr("Prototype Has an External Script"),
             tr("This prototype references script '%1' at source index %2.\n\n"
@@ -5310,6 +5412,9 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         auto* cancelAdoption = scriptChoice.addButton(QMessageBox::Cancel);
         scriptChoice.setDefaultButton(cancelAdoption);
         scriptChoice.setEscapeButton(cancelAdoption);
+        if (!dependencyDetails.isEmpty()) {
+            scriptChoice.setDetailedText(dependencyDetails);
+        }
         scriptChoice.exec();
         if (scriptChoice.clickedButton() != adoptWithoutScript) {
             return std::nullopt;

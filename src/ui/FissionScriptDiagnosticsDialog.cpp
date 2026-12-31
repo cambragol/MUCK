@@ -55,8 +55,10 @@ FissionScriptDiagnosticsDialog::FissionScriptDiagnosticsDialog(
     tree->setRootIsDecorated(false);
     tree->setAlternatingRowColors(true);
     tree->setSortingEnabled(false);
-    tree->header()->setStretchLastSection(false);
+    // Keep every column user-resizable, but let the description column consume the
+    // remaining viewport so long diagnostics are not pushed beyond the visible table.
     tree->header()->setSectionResizeMode(QHeaderView::Interactive);
+    tree->header()->setStretchLastSection(true);
     tree->header()->resizeSection(0, 84);
     tree->header()->resizeSection(1, 120);
     tree->header()->resizeSection(2, 180);
