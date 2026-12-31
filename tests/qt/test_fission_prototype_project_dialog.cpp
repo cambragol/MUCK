@@ -85,7 +85,7 @@ TEST_CASE("FISSION object project dialog presents a simple project object workfl
     REQUIRE(editProperties != nullptr);
     REQUIRE(editText != nullptr);
 
-    CHECK(tree->columnCount() == 3);
+    CHECK(tree->columnCount() == 4);
     CHECK(tree->topLevelItemCount() == 0);
     CHECK(newButton->text() == QStringLiteral("New Object..."));
     CHECK(editProperties->text() == QStringLiteral("Edit Properties..."));
@@ -95,6 +95,41 @@ TEST_CASE("FISSION object project dialog presents a simple project object workfl
     CHECK_FALSE(dialog.changed());
 }
 
+
+
+TEST_CASE("FISSION object project dialog shows deliberately omitted script dependencies", "[qt][project][fission][objects][scripts]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ObjectScriptOmissionProject";
+    project::Project project = project::Project::create(makeDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    project::FissionProtoProject protoProject;
+    project::FissionProtoDefinition definition;
+    definition.type = project::FissionProtoType::Item;
+    definition.protoName = "scripted_item";
+    definition.displayName = "Scripted Item";
+    definition.omittedScript = project::FissionProtoScriptOmission{
+        47, "mcrat", true, "SSL source found, but target resource references are not yet remapped." };
+    protoProject.prototypes.push_back(definition);
+
+    resource::GameResources resources;
+    FissionPrototypeProjectDialog dialog(project, protoProject, resources);
+    auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("fissionObjectTree"));
+    REQUIRE(tree != nullptr);
+    REQUIRE(tree->columnCount() == 4);
+    REQUIRE(tree->topLevelItemCount() == 1);
+
+    const QTreeWidgetItem* item = tree->topLevelItem(0);
+    REQUIRE(item != nullptr);
+    CHECK(item->text(3) == QStringLiteral("Omitted: mcrat"));
+    CHECK(item->toolTip(3).contains(QStringLiteral("source index 47")));
+    CHECK(item->toolTip(3).contains(QStringLiteral("SSL source found")));
+}
 
 TEST_CASE("Object palette includes objects authored by the active FISSION project", "[qt][project][fission][objects][palette]")
 {

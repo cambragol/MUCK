@@ -9,12 +9,18 @@
 
 namespace geck::project {
 
-/// One project-owned FISSION script registration. The script source is stored
-/// at scripts/<name>.ssl; FISSION loads the compiled scripts/<name>.int file.
+/// One project-owned FISSION script registration. Editable scripts have
+/// scripts/<name>.ssl source; imported compiled-only entries have only the
+/// opaque scripts/<name>.int program that FISSION loads.
 struct FissionScriptDefinition {
     std::string name;
     std::string description;
     int localVarsCount = 0;
+    // Imported compiled-only dependencies have no editable SSL source. They are
+    // still registered with FISSION through their opaque .int program.
+    bool sourceAvailable = true;
+    // Stable identity of the external compiled program, used to deduplicate imports.
+    std::string sourceKey;
 };
 
 /// Ordered scripts authored by one FISSION mod. Order is preserved in the

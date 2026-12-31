@@ -243,6 +243,29 @@ std::vector<FissionProtoProjectIssue> validateFissionProtoProject(
             }
         }
 
+        if (proto.omittedScript) {
+            const bool supportsScript = proto.type == FissionProtoType::Item
+                || proto.type == FissionProtoType::Critter
+                || proto.type == FissionProtoType::Scenery
+                || proto.type == FissionProtoType::Wall;
+            if (!supportsScript) {
+                addIssue(issues, field + ".omittedScript", "Only script-capable prototypes can record an omitted script dependency");
+            }
+            const auto validScriptName = [](std::string_view value) {
+                return value.size() <= 13
+                    && std::all_of(value.begin(), value.end(), [](unsigned char ch) {
+                        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                            || (ch >= '0' && ch <= '9') || ch == '_';
+                    });
+            };
+            if (!validScriptName(proto.omittedScript->sourceName)) {
+                addIssue(issues, field + ".omittedScript.sourceName", "Source script name must be empty or contain at most 13 ASCII letters, digits or underscores");
+            }
+            if (proto.omittedScript->reason.empty() || proto.omittedScript->reason.size() > 1024) {
+                addIssue(issues, field + ".omittedScript.reason", "Script omission reason must contain 1-1024 characters");
+            }
+        }
+
         if (!validMessageText(proto.displayName, false)) {
             addIssue(issues, field + ".displayName", "Display name must contain 1-1023 characters and cannot contain line breaks or a closing brace");
         }

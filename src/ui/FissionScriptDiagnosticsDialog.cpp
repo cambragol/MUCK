@@ -40,7 +40,7 @@ FissionScriptDiagnosticsDialog::FissionScriptDiagnosticsDialog(
     : QDialog(parent)
 {
     setWindowTitle(tr("FISSION Script Diagnostics"));
-    resize(900, 560);
+    resize(960, 560);
 
     auto* layout = new QVBoxLayout(this);
     auto* summaryLabel = new QLabel(summary, this);
@@ -55,12 +55,14 @@ FissionScriptDiagnosticsDialog::FissionScriptDiagnosticsDialog(
     tree->setRootIsDecorated(false);
     tree->setAlternatingRowColors(true);
     tree->setSortingEnabled(false);
-    tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    tree->header()->setSectionResizeMode(2, QHeaderView::Stretch);
-    tree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-    tree->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-    tree->header()->setSectionResizeMode(5, QHeaderView::Stretch);
+    tree->header()->setStretchLastSection(false);
+    tree->header()->setSectionResizeMode(QHeaderView::Interactive);
+    tree->header()->resizeSection(0, 84);
+    tree->header()->resizeSection(1, 120);
+    tree->header()->resizeSection(2, 180);
+    tree->header()->resizeSection(3, 58);
+    tree->header()->resizeSection(4, 60);
+    tree->header()->resizeSection(5, 340);
     for (const FissionScriptDiagnostic& diagnostic : diagnostics) {
         auto* item = new QTreeWidgetItem(tree);
         item->setText(0, severityText(diagnostic.severity));

@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -69,6 +70,7 @@ public:
         const project::FissionScriptDefinition* existing,
         QWidget* parent)
         : QDialog(parent)
+        , _existing(existing != nullptr ? std::optional<project::FissionScriptDefinition>(*existing) : std::nullopt)
     {
         setWindowTitle(existing ? tr("Script Properties") : tr("New FISSION Script"));
         setModal(true);
@@ -104,12 +106,17 @@ public:
             _name->setToolTip(tr("The script name is fixed after creation because it determines the runtime script index and source filename."));
             _description->setText(fromUtf8(existing->description));
             _localVars->setValue(existing->localVarsCount);
+            if (!existing->sourceAvailable) {
+                _localVars->setEnabled(false);
+                _localVars->setToolTip(tr("The local variable count belongs to the imported compiled program and cannot be changed without its SSL source."));
+            }
         }
 
         layout->addLayout(form);
-        auto* note = new QLabel(
-            tr("MUCK creates a starter .ssl source file when you save the project. Use Compile or Compile All to generate .int programs once the source files are available."),
-            this);
+        const QString noteText = existing != nullptr && !existing->sourceAvailable
+            ? tr("This is an imported compiled .int dependency. Its SSL source is unavailable, so its local variable count is fixed. You can still edit its description.")
+            : tr("MUCK creates a starter .ssl source file when you save the project. Use Compile or Compile All to generate .int programs once the source files are available.");
+        auto* note = new QLabel(noteText, this);
         note->setWordWrap(true);
         layout->addWidget(note);
 
@@ -132,14 +139,15 @@ public:
 
     [[nodiscard]] project::FissionScriptDefinition definition() const
     {
-        return {
-            toUtf8(_name->text().trimmed()),
-            toUtf8(_description->text().trimmed()),
-            _localVars->value()
-        };
+        project::FissionScriptDefinition result = _existing.value_or(project::FissionScriptDefinition{});
+        result.name = toUtf8(_name->text().trimmed());
+        result.description = toUtf8(_description->text().trimmed());
+        result.localVarsCount = _localVars->value();
+        return result;
     }
 
 private:
+    std::optional<project::FissionScriptDefinition> _existing;
     QLineEdit* _name = nullptr;
     QLineEdit* _description = nullptr;
     QSpinBox* _localVars = nullptr;
@@ -276,7 +284,8 @@ void FissionScriptProjectDialog::refreshScriptList(int selectedIndex)
         }
         const bool pendingSource = std::any_of(_pendingSourceNames.begin(), _pendingSourceNames.end(),
             [&script](const std::string& name) { return sameName(name, script.name); });
-        item->setText(4, sourcePresent ? tr("Present") : pendingSource ? tr("Created on Save") : tr("Missing"));
+        item->setText(4, !script.sourceAvailable ? tr("Imported INT only")
+            : sourcePresent ? tr("Present") : pendingSource ? tr("Created on Save") : tr("Missing"));
         item->setText(5, programPresent ? tr("Available") : tr("Not built"));
     }
 
@@ -296,16 +305,29 @@ int FissionScriptProjectDialog::selectedScriptIndex() const
 
 void FissionScriptProjectDialog::updateSelection()
 {
-    const bool selected = selectedScriptIndex() >= 0;
+    const int index = selectedScriptIndex();
+    const bool selected = index >= 0 && static_cast<std::size_t>(index) < _workingCopy.scripts.size();
+    const bool sourceAvailable = selected && _workingCopy.scripts[static_cast<std::size_t>(index)].sourceAvailable;
     if (_editButton != nullptr) _editButton->setEnabled(selected);
-    if (_editSourceButton != nullptr) _editSourceButton->setEnabled(selected);
+    if (_editSourceButton != nullptr) {
+        _editSourceButton->setEnabled(sourceAvailable);
+        _editSourceButton->setToolTip(selected && !sourceAvailable
+            ? tr("This dependency was imported as a compiled .int program and has no editable SSL source.")
+            : QString());
+    }
     if (_compileAllButton != nullptr) {
         _compileAllButton->setEnabled(!_workingCopy.scripts.empty());
         _compileAllButton->setToolTip(_workingCopy.scripts.empty()
             ? tr("Add a script before compiling.")
-            : tr("Compile every registered script. Scripts without a saved .ssl source will be reported as failures."));
+            : tr("Compile registered scripts that have editable SSL source. Imported compiled-only dependencies are retained and skipped."));
     }
-    if (_removeButton != nullptr) _removeButton->setEnabled(selected);
+    const bool removable = selected && sourceAvailable;
+    if (_removeButton != nullptr) {
+        _removeButton->setEnabled(removable);
+        _removeButton->setToolTip(selected && !sourceAvailable
+            ? tr("This compiled dependency is required by an adopted prototype and cannot be removed independently.")
+            : QString());
+    }
 }
 
 void FissionScriptProjectDialog::createScript()
@@ -365,7 +387,13 @@ void FissionScriptProjectDialog::editSelectedSource()
         return;
     }
 
-    const std::string scriptName = _workingCopy.scripts[static_cast<std::size_t>(index)].name;
+    const auto& script = _workingCopy.scripts[static_cast<std::size_t>(index)];
+    if (!script.sourceAvailable) {
+        QMessageBox::information(this, tr("Source Not Available"),
+            tr("This dependency was imported as a compiled .int program. MUCK does not have its SSL source to edit."));
+        return;
+    }
+    const std::string scriptName = script.name;
     FissionScriptSourceEditorDialog dialog(_project, scriptName, this);
     connect(&dialog, &FissionScriptSourceEditorDialog::compiledOutputChanged,
         this, &FissionScriptProjectDialog::compiledOutputsChanged);
@@ -383,9 +411,23 @@ void FissionScriptProjectDialog::compileAllScripts()
 
     int succeeded = 0;
     int failed = 0;
+    int skipped = 0;
     std::vector<FissionScriptDiagnostic> diagnostics;
     QStringList compilerOutput;
     for (const auto& script : _workingCopy.scripts) {
+        if (!script.sourceAvailable) {
+            ++skipped;
+            FissionScriptDiagnostic diagnostic;
+            diagnostic.severity = FissionScriptDiagnosticSeverity::Message;
+            diagnostic.scriptName = script.name;
+            diagnostic.file = script.name + ".int";
+            diagnostic.message = "Skipped: imported compiled-only dependency has no editable SSL source.";
+            diagnostics.push_back(std::move(diagnostic));
+            compilerOutput.push_back(QStringLiteral("%1: %2")
+                .arg(fromUtf8(script.name), tr("Skipped (compiled .int dependency)")));
+            continue;
+        }
+
         const auto result = FissionScriptCompiler::compile(_project, script.name);
         if (result.success) {
             ++succeeded;
@@ -416,8 +458,8 @@ void FissionScriptProjectDialog::compileAllScripts()
         [](const FissionScriptDiagnostic& diagnostic) {
             return diagnostic.severity == FissionScriptDiagnosticSeverity::Warning;
         }));
-    const QString summary = tr("Compilation finished: %1 succeeded, %2 failed, %3 warnings.")
-        .arg(succeeded).arg(failed).arg(warningCount);
+    const QString summary = tr("Compilation finished: %1 succeeded, %2 failed, %3 skipped, %4 warnings.")
+        .arg(succeeded).arg(failed).arg(skipped).arg(warningCount);
     FissionScriptDiagnosticsDialog dialog(summary, diagnostics,
         compilerOutput.join(QStringLiteral("\n\n")), this);
     dialog.exec();
@@ -431,8 +473,14 @@ void FissionScriptProjectDialog::removeSelectedScript()
     }
 
     const auto& script = _workingCopy.scripts[static_cast<std::size_t>(index)];
-    const QString prompt = tr("Remove '%1' from this mod's script registrations?\n\nIts .ssl source file will be kept in the project folder.")
-        .arg(fromUtf8(script.name));
+    if (!script.sourceAvailable) {
+        QMessageBox::information(this, tr("Imported Dependency"),
+            tr("This compiled dependency is required by an adopted prototype. It cannot be removed independently."));
+        return;
+    }
+    const QString retainedFile = tr("Its .ssl source file will be kept in the project folder.");
+    const QString prompt = tr("Remove '%1' from this mod's script registrations?\n\n%2")
+        .arg(fromUtf8(script.name), retainedFile);
     if (QMessageBox::question(this, tr("Remove FISSION Script"), prompt,
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
         return;

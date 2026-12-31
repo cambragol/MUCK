@@ -2,11 +2,13 @@
 
 #include "ui/dialogs/FissionScriptProjectDialog.h"
 #include "project/FissionScriptProject.h"
+#include "ui/FissionScriptDiagnosticsDialog.h"
 
 #include <filesystem>
 #include <fstream>
 
 #include <QApplication>
+#include <QHeaderView>
 #include <QDialog>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -205,4 +207,85 @@ TEST_CASE("FISSION script project dialog removes a registration without deleting
     REQUIRE(updated.has_value());
     CHECK(updated->scripts.empty());
     CHECK(std::filesystem::is_regular_file(*sourcePath));
+}
+
+TEST_CASE("FISSION compiled-only script dependencies cannot be edited or compiled", "[qt][project][fission][scripts][dependency]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ScriptBinaryOnlyProject";
+    project::Project project = project::Project::create(makeDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const auto programRelative = project::fissionScriptProgramRelativePath("importeddep");
+    REQUIRE(programRelative.has_value());
+    const auto programPath = project.workspace().resolveContentPath(*programRelative);
+    REQUIRE(programPath.has_value());
+    std::filesystem::create_directories(programPath->parent_path());
+    {
+        std::ofstream program(*programPath, std::ios::binary);
+        REQUIRE(program.is_open());
+        const char bytes[] = { 0x01, 0x02, 0x00, static_cast<char>(0xFE) };
+        program.write(bytes, sizeof(bytes));
+        REQUIRE(program.good());
+    }
+
+    project::FissionScriptDefinition imported;
+    imported.name = "importeddep";
+    imported.description = "Imported compiled dependency";
+    imported.localVarsCount = 2;
+    imported.sourceAvailable = false;
+    imported.sourceKey = "0123456789abcdef";
+    project::FissionScriptProject initial;
+    initial.scripts.push_back(imported);
+
+    FissionScriptProjectDialog dialog(project, initial, 2);
+    auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("fissionScriptProjectTree"));
+    auto* editButton = dialog.findChild<QPushButton*>(QStringLiteral("editFissionScriptPropertiesButton"));
+    auto* editSourceButton = dialog.findChild<QPushButton*>(QStringLiteral("editFissionScriptSourceButton"));
+    auto* compileAllButton = dialog.findChild<QPushButton*>(QStringLiteral("compileAllFissionScriptsButton"));
+    auto* removeButton = dialog.findChild<QPushButton*>(QStringLiteral("removeFissionScriptButton"));
+    REQUIRE(tree != nullptr);
+    REQUIRE(editButton != nullptr);
+    REQUIRE(editSourceButton != nullptr);
+    REQUIRE(compileAllButton != nullptr);
+    REQUIRE(removeButton != nullptr);
+    REQUIRE(tree->topLevelItemCount() == 1);
+    CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("Imported INT only"));
+    CHECK_FALSE(editSourceButton->isEnabled());
+    CHECK(compileAllButton->isEnabled());
+    CHECK_FALSE(removeButton->isEnabled());
+    CHECK(removeButton->toolTip().contains(QStringLiteral("cannot be removed independently")));
+
+    bool importedLocalVarsLocked = false;
+    QTimer::singleShot(0, [&importedLocalVarsLocked] {
+        auto* properties = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (properties == nullptr) return;
+        auto* localVars = properties->findChild<QSpinBox*>(QStringLiteral("fissionScriptLocalVarsSpin"));
+        if (localVars != nullptr) {
+            importedLocalVarsLocked = !localVars->isEnabled() && localVars->value() == 2;
+        }
+        properties->reject();
+    });
+    editButton->click();
+    CHECK(importedLocalVarsLocked);
+
+    QTimer::singleShot(0, [] {
+        auto* diagnostics = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (diagnostics != nullptr) diagnostics->accept();
+    });
+    compileAllButton->click();
+
+    FissionScriptDiagnosticsDialog diagnostics(
+        QStringLiteral("Resize test"), {}, QStringLiteral("Compiler output"));
+    auto* diagnosticTree = diagnostics.findChild<QTreeWidget*>(QStringLiteral("fissionScriptDiagnosticsTree"));
+    REQUIRE(diagnosticTree != nullptr);
+    REQUIRE(diagnosticTree->columnCount() == 6);
+    CHECK_FALSE(diagnosticTree->header()->stretchLastSection());
+    for (int column = 0; column < diagnosticTree->columnCount(); ++column) {
+        CHECK(diagnosticTree->header()->sectionResizeMode(column) == QHeaderView::Interactive);
+    }
 }

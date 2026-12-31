@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kFormatId = "muck-fission-script-project";
-constexpr unsigned kSchemaVersion = 1;
+constexpr unsigned kSchemaVersion = 2;
 
 void setError(std::string* error, std::string message)
 {
@@ -35,6 +35,16 @@ bool readString(const Json& object, const char* key, std::string& value)
         return false;
     }
     value = it->get<std::string>();
+    return true;
+}
+
+bool readBool(const Json& object, const char* key, bool& value)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_boolean()) {
+        return false;
+    }
+    value = it->get<bool>();
     return true;
 }
 
@@ -72,6 +82,8 @@ Json serializeScriptProject(const FissionScriptProject& scriptProject)
         item["name"] = script.name;
         item["description"] = script.description;
         item["localVarsCount"] = script.localVarsCount;
+        item["sourceAvailable"] = script.sourceAvailable;
+        item["sourceKey"] = script.sourceKey;
         root["scripts"].push_back(std::move(item));
     }
     return root;
@@ -87,14 +99,19 @@ bool deserializeScriptProject(const Json& root, FissionScriptProject& result, st
     const auto format = root.find("format");
     const auto version = root.find("schemaVersion");
     const auto scripts = root.find("scripts");
-    bool supportedVersion = false;
+    unsigned schemaVersion = 0;
     if (version != root.end() && version->is_number_integer()) {
         if (version->is_number_unsigned()) {
-            supportedVersion = version->get<std::uint64_t>() == kSchemaVersion;
+            const auto raw = version->get<std::uint64_t>();
+            if (raw <= kSchemaVersion) schemaVersion = static_cast<unsigned>(raw);
         } else {
-            supportedVersion = version->get<std::int64_t>() == kSchemaVersion;
+            const auto raw = version->get<std::int64_t>();
+            if (raw >= 1 && raw <= static_cast<std::int64_t>(kSchemaVersion)) {
+                schemaVersion = static_cast<unsigned>(raw);
+            }
         }
     }
+    const bool supportedVersion = schemaVersion == 1 || schemaVersion == kSchemaVersion;
     if (format == root.end() || !format->is_string() || format->get<std::string>() != kFormatId
         || !supportedVersion || scripts == root.end() || !scripts->is_array()) {
         setError(error, "Unsupported or invalid FISSION script project metadata format");
@@ -109,6 +126,12 @@ bool deserializeScriptProject(const Json& root, FissionScriptProject& result, st
             || !readString(item, "description", script.description)
             || !readInt(item, "localVarsCount", script.localVarsCount)) {
             setError(error, "Invalid script definition in FISSION script project metadata");
+            return false;
+        }
+        if (schemaVersion >= 2
+            && (!readBool(item, "sourceAvailable", script.sourceAvailable)
+                || !readString(item, "sourceKey", script.sourceKey))) {
+            setError(error, "Invalid source metadata in FISSION script project definition");
             return false;
         }
         parsed.scripts.push_back(std::move(script));
@@ -229,14 +252,14 @@ bool regularFileInsideWorkspace(const Project& project, const std::string& relat
 {
     const auto resolved = project.workspace().resolveContentPath(relativePath);
     if (!resolved || !project.workspace().isSafeContentPath(*resolved)) {
-        setError(error, "FISSION script source path is not safe inside the project workspace: " + relativePath);
+        setError(error, "FISSION script resource path is not safe inside the project workspace: " + relativePath);
         return false;
     }
 
     std::error_code ec;
     const fs::file_status status = fs::symlink_status(*resolved, ec);
     if (ec || status.type() != fs::file_type::regular) {
-        setError(error, "The project script source is missing or is not a regular project-owned file: " + resolved->string());
+        setError(error, "The project script resource is missing or is not a regular project-owned file: " + resolved->string());
         return false;
     }
     return true;
@@ -343,7 +366,9 @@ bool FissionScriptProjectStore::save(
     }
 
     for (const FissionScriptDefinition& script : scriptProject.scripts) {
-        const auto relative = fissionScriptSourceRelativePath(script.name);
+        const auto relative = script.sourceAvailable
+            ? fissionScriptSourceRelativePath(script.name)
+            : fissionScriptProgramRelativePath(script.name);
         if (!relative || !regularFileInsideWorkspace(project, *relative, error)) {
             return false;
         }

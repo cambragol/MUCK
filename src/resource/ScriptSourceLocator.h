@@ -23,6 +23,12 @@ struct ScriptSourceInRoot {
 std::optional<ScriptSourceInRoot> findScriptSourceInRoots(const std::vector<std::filesystem::path>& sourceRoots,
     const std::string& baseName, bool* ambiguous = nullptr);
 
+/// Find a script source under common source-tree directories at an external game root.
+/// External game mounts may expose only their loose data/ directory to the VFS, while
+/// source trees such as BIS_mapper/ or scripts_src/ live beside it.
+std::optional<ScriptSourceInRoot> findScriptSourceInExternalRoot(const std::filesystem::path& externalRoot,
+    const std::string& baseName, bool* ambiguous = nullptr);
+
 /// A script file resolved through the VFS: where its winning copy lives and whether it can be
 /// edited/overwritten in place.
 struct ScriptFileLocation {
@@ -39,5 +45,10 @@ std::string scriptBaseName(const std::string& lstEntry);
 /// The .ssl source for `baseName`, probing scripts/<base>.ssl then scripts/source/<base>.ssl
 /// (both layouts appear in modder toolchains). nullopt when no mounted source exists.
 std::optional<ScriptFileLocation> locateScriptSource(const DataFileSystem& files, const std::string& baseName);
+
+/// Find every mounted .ssl whose filename stem matches `baseName` (case-insensitive).
+/// Unlike locateScriptSource(), this also searches source-tree layouts such as BIS_mapper
+/// and scripts_src. Multiple results are returned so callers can reject ambiguous matches.
+std::vector<ScriptFileLocation> findScriptSources(const DataFileSystem& files, const std::string& baseName);
 
 } // namespace geck::resource

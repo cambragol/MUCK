@@ -89,6 +89,7 @@
 #include "format/msg/Msg.h"
 #include "format/pro/Pro.h"
 #include "resource/ResourcePaths.h"
+#include "resource/ScriptSourceLocator.h"
 #include "util/ProHelper.h"
 #include "format/map/MapObject.h"
 #include "editor/Object.h"
@@ -4886,19 +4887,11 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
 
     // Only ITEM, CRITTER, SCENERY and WALL PRO records contain the common SID
     // field. MISC deliberately skips it in ProReader, leaving the in-memory
-    // field zeroed; interpreting that zero as a script ID would reject every
-    // miscellaneous prototype. Do not carry source-game script indices into
-    // the target project until script dependency adoption is implemented.
+    // field zeroed; interpreting that zero as a script ID would be incorrect.
     const bool hasScriptId = objectType == Pro::OBJECT_TYPE::ITEM
         || objectType == Pro::OBJECT_TYPE::CRITTER
         || objectType == Pro::OBJECT_TYPE::SCENERY
         || objectType == Pro::OBJECT_TYPE::WALL;
-    if (hasScriptId && sourcePro.commonItemData.SID != 0xFFFFFFFFu) {
-        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
-            tr("This external object references script ID %1. Script dependencies are not yet imported by Object Palette adoption, so the object was not added.")
-                .arg(sourcePro.commonItemData.SID));
-        return std::nullopt;
-    }
 
     const auto prototypeMatchesTarget = [&](int32_t dependencyPid) {
         if (dependencyPid < 0) {
@@ -5069,6 +5062,14 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             verificationError = "the existing project prototype could not be loaded with its generated PID";
             return std::nullopt;
         }
+        if (hasScriptId && existingPro->commonItemData.SID != 0xFFFFFFFFu) {
+            const auto script = _resourcesShared->fissionScript(
+                static_cast<int>(existingPro->commonItemData.SID));
+            if (!script || !script->programAvailable) {
+                verificationError = "the existing project prototype's compiled script dependency is missing from the target script registry";
+                return std::nullopt;
+            }
+        }
 
         const int nameMessageId = static_cast<int>(existingPro->header.message_id);
         const auto nameMessage = _resourcesShared->fissionProtoMessage(objectType, nameMessageId);
@@ -5167,6 +5168,159 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             return std::nullopt;
         }
         return existingPid;
+    }
+
+    std::optional<project::FissionProtoScriptOmission> omittedScript;
+    if (hasScriptId && sourcePro.commonItemData.SID != 0xFFFFFFFFu) {
+        // Binary PRO SIDs pack the script type in the high byte. FISSION's
+        // proto-list script overrides are normalized to a zero-based index by
+        // FissionProtoLoader, so extracting the low 24 bits handles both forms.
+        const std::uint32_t sourceScriptIndex = MapScript::sidIndex(sourcePro.commonItemData.SID);
+        std::string sourceScriptName;
+        bool sourceAvailable = false;
+        bool sourceAmbiguous = false;
+        QString sourceLocation;
+
+        const auto sourceScriptReport = sourceResources.rebuildFissionScriptRegistry();
+        if (sourceScriptIndex <= static_cast<std::uint32_t>(std::numeric_limits<int>::max())
+            && sourceScriptReport.vanillaListFound && sourceScriptReport.vanillaListValid) {
+            if (const auto sourceEntry = sourceResources.fissionScript(static_cast<int>(sourceScriptIndex))) {
+                sourceScriptName = sourceEntry->name;
+            }
+        }
+
+        if (!sourceScriptName.empty()) {
+            // Respect the user's explicitly marked SSL source roots first, matching
+            // ScriptSourceService's source-editor lookup order.
+            if (_settings) {
+                for (const auto& root : _settings->getScriptSourcePaths()) {
+                    bool rootAmbiguous = false;
+                    const auto match = resource::findScriptSourceInRoots({ root }, sourceScriptName, &rootAmbiguous);
+                    if (rootAmbiguous) {
+                        sourceAmbiguous = true;
+                        break;
+                    }
+                    if (match) {
+                        std::ifstream input(match->file, std::ios::binary);
+                        if (input && input.peek() != std::ifstream::traits_type::eof()) {
+                            sourceAvailable = true;
+                            sourceLocation = QString::fromStdString(match->file.string());
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (!sourceAvailable && !sourceAmbiguous) {
+                const auto mountedSources = resource::findScriptSources(sourceResources.files(), sourceScriptName);
+                if (mountedSources.size() == 1) {
+                    const auto bytes = sourceResources.files().readRawBytes(mountedSources.front().vfsPath);
+                    if (bytes && !bytes->empty()) {
+                        sourceAvailable = true;
+                        sourceLocation = QString::fromStdString(mountedSources.front().vfsPath.generic_string());
+                    }
+                } else if (mountedSources.size() > 1) {
+                    sourceAmbiguous = true;
+                }
+            }
+
+            // An installation mount with engine DATs and a loose data/ directory
+            // exposes data/ through GameResources, but source trees such as
+            // BIS_mapper/ and scripts_src/ commonly live beside data/. Search those
+            // known source roots directly without mounting the whole installation
+            // root into the runtime resource VFS.
+            if (!sourceAvailable && !sourceAmbiguous && !objectInfo.externalMountPath.empty()) {
+                bool rootAmbiguous = false;
+                const auto match = resource::findScriptSourceInExternalRoot(
+                    objectInfo.externalMountPath, sourceScriptName, &rootAmbiguous);
+                if (rootAmbiguous) {
+                    sourceAmbiguous = true;
+                } else if (match) {
+                    std::ifstream input(match->file, std::ios::binary);
+                    if (input && input.peek() != std::ifstream::traits_type::eof()) {
+                        sourceAvailable = true;
+                        sourceLocation = QString::fromStdString(match->file.string());
+                    }
+                }
+            }
+
+            // A modder may mount a dedicated SSL source folder as another read-only
+            // reference source in the VFB. Those folders are intentionally separate
+            // GameResources instances, so search the other mounted sources as well.
+            if (!sourceAvailable && !sourceAmbiguous && _externalResourceSources) {
+                struct MountedSourceMatch {
+                    resource::ExternalResourceSourceInfo source;
+                    resource::ScriptFileLocation location;
+                };
+                std::vector<MountedSourceMatch> matches;
+                for (const auto& mountedSource : _externalResourceSources->sources()) {
+                    if (mountedSource.resources == nullptr
+                        || mountedSource.resources == &sourceResources
+                        || (!objectInfo.externalSourceId.empty()
+                            && mountedSource.id == objectInfo.externalSourceId)) {
+                        continue;
+                    }
+                    for (auto& location : resource::findScriptSources(
+                             mountedSource.resources->files(), sourceScriptName)) {
+                        matches.push_back({ mountedSource, std::move(location) });
+                    }
+                }
+                if (matches.size() == 1) {
+                    const auto& match = matches.front();
+                    const auto bytes = match.source.resources->files().readRawBytes(match.location.vfsPath);
+                    if (bytes && !bytes->empty()) {
+                        sourceAvailable = true;
+                        sourceLocation = tr("%1: %2")
+                            .arg(QString::fromStdString(match.source.name),
+                                QString::fromStdString(match.location.vfsPath.generic_string()));
+                    }
+                } else if (matches.size() > 1) {
+                    sourceAmbiguous = true;
+                }
+            }
+        }
+
+        QString sourceStatus;
+        std::string omissionReason;
+        if (sourceAvailable) {
+            sourceStatus = tr("A matching SSL source was found at:\n%1\n\nHowever, MUCK does not yet remap all source resource references for the target project.")
+                .arg(sourceLocation);
+            omissionReason = "SSL source found, but source resource references are not yet remapped for the target project.";
+        } else if (sourceAmbiguous) {
+            sourceStatus = tr("Multiple SSL source files match this script name. Mark a single authoritative source folder in Preferences to resolve the ambiguity.");
+            omissionReason = "Multiple SSL source files matched; a unique source could not be selected.";
+        } else if (sourceScriptName.empty()) {
+            sourceStatus = tr("The source script index could not be resolved through the external FISSION script registry.");
+            omissionReason = "The source script index could not be resolved through the external FISSION script registry.";
+        } else {
+            sourceStatus = tr("No matching SSL source was found in the selected source's mounted resources, its external source-tree folders, other mounted reference folders, or marked script-source folders.");
+            omissionReason = "No matching SSL source was found in mounted resources, external source-tree folders, other mounted reference folders, or marked script-source folders.";
+        }
+
+        QMessageBox scriptChoice(QMessageBox::Warning,
+            tr("Prototype Has an External Script"),
+            tr("This prototype references script '%1' at source index %2.\n\n"
+               "Copying its compiled .int is not safe: the bytecode may contain resource IDs that refer to different objects or variables in the target project.")
+                .arg(sourceScriptName.empty() ? tr("(unresolved)") : QString::fromStdString(sourceScriptName))
+                .arg(static_cast<qulonglong>(sourceScriptIndex)),
+            QMessageBox::NoButton, this);
+        scriptChoice.setInformativeText(sourceStatus
+            + tr("\n\nYou can adopt the object without its original script behavior, or cancel adoption. The omission will be recorded in the project's MUCK metadata."));
+        auto* adoptWithoutScript = scriptChoice.addButton(tr("Adopt Without Script"), QMessageBox::DestructiveRole);
+        auto* cancelAdoption = scriptChoice.addButton(QMessageBox::Cancel);
+        scriptChoice.setDefaultButton(cancelAdoption);
+        scriptChoice.setEscapeButton(cancelAdoption);
+        scriptChoice.exec();
+        if (scriptChoice.clickedButton() != adoptWithoutScript) {
+            return std::nullopt;
+        }
+
+        project::FissionProtoScriptOmission omission;
+        omission.sourceIndex = sourceScriptIndex;
+        omission.sourceName = sourceScriptName;
+        omission.sourceAvailable = sourceAvailable;
+        omission.reason = std::move(omissionReason);
+        omittedScript = std::move(omission);
     }
 
     // FISSION hashes modName:protoName to make the runtime PID. Keep the source
@@ -5479,6 +5633,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     Pro adoptedPro = sourcePro;
     adoptedPro.header.PID = static_cast<int32_t>(newPid);
     adoptedPro.header.message_id = blockBase + static_cast<uint32_t>(localMessageIndex * 2);
+    if (omittedScript) {
+        // PRO commonItemData.SID uses 0xFFFFFFFF to mean that the prototype has no script.
+        adoptedPro.commonItemData.SID = 0xFFFFFFFFu;
+    }
     auto remapField = [&](int32_t& field) -> bool {
         const auto remapped = importArtForFid(static_cast<uint32_t>(field));
         if (!remapped) return false;
@@ -5672,6 +5830,7 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     definition.displayName = displayName;
     definition.description = description;
     definition.sourceKey = sourceKey;
+    definition.omittedScript = omittedScript;
     protoProject->prototypes.push_back(std::move(definition));
     if (!project::FissionProtoProjectStore::save(project, *protoProject, &error)) {
         rollbackFiles();
@@ -5693,6 +5852,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         (void)_resourcesShared->rebuildFissionProtoRegistry();
         (void)_resourcesShared->rebuildFissionArtRegistry();
         (void)_resourcesShared->rebuildFissionMessageRegistry();
+        (void)_resourcesShared->rebuildFissionScriptRegistry();
+        if (_fileBrowserPanel != nullptr) {
+            _fileBrowserPanel->refreshFileList();
+        }
     };
 
     refreshAdoptionResources();
@@ -5710,6 +5873,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             Pro* loadedPrototype = _resourcesShared->loadPro(newPid);
             if (loadedPrototype == nullptr || static_cast<uint32_t>(loadedPrototype->header.PID) != newPid) {
                 verificationError = "the new prototype could not be loaded back through the project resource system";
+            } else if (omittedScript && hasScriptId && loadedPrototype->commonItemData.SID != 0xFFFFFFFFu) {
+                verificationError = "the adopted prototype still references its original script after the script was omitted";
             }
         }
 
@@ -5736,6 +5901,9 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             }
 
             for (const uint32_t fid : requiredFids) {
+                if (fid == 0xFFFFFFFFu) {
+                    continue; // -1 is FISSION's valid "no inventory art" sentinel.
+                }
                 const std::filesystem::path artPath = _resourcesShared->frmResolver().resolve(fid);
                 if (!_resourcesShared->files().readRawBytes(artPath)) {
                     verificationError = "a remapped FRM could not be read back from the project: " + artPath.generic_string();
@@ -5759,20 +5927,20 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
 
     if (!verificationError.empty()) {
         std::string restoreError;
-        const bool metadataRestored = project::FissionProtoProjectStore::save(
+        bool metadataRestored = project::FissionProtoProjectStore::save(
             project, previousProtoProject, &restoreError);
         if (metadataRestored) {
             rollbackFiles();
             refreshAdoptionResources();
         } else {
-            spdlog::critical("Object Palette adoption verification failed ('{}') and project metadata rollback failed ('{}'). Imported files were retained to avoid leaving the project registry pointing at removed files.",
+            spdlog::critical("Object Palette adoption verification failed ('{}') and project metadata rollback failed ('{}'). Imported files were retained to avoid leaving a registry pointing at removed files.",
                 verificationError, restoreError);
         }
         QtDialogs::showWarning(this, tr("Object Adoption Failed"),
             metadataRestored
                 ? tr("MUCK imported the object but could not verify it through the project resource system. The import was rolled back.\n\n%1")
                     .arg(QString::fromStdString(verificationError))
-                : tr("MUCK could not verify the imported object, and could not restore the previous project registry. The imported files were retained to avoid breaking the project.\n\nVerification: %1\n\nRollback: %2")
+                : tr("MUCK could not verify the imported object, and could not restore the previous project registries. The imported files were retained to avoid breaking the project.\n\nVerification: %1\n\nRollback: %2")
                     .arg(QString::fromStdString(verificationError), QString::fromStdString(restoreError)));
         return std::nullopt;
     }
@@ -5780,9 +5948,12 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     if (_objectPalettePanel) {
         _objectPalettePanel->refreshObjects();
     }
-    const QString message = tr("Added %1 to the project as %2 (PID 0x%3).")
+    QString message = tr("Added %1 to the project as %2 (PID 0x%3).")
         .arg(QString::fromStdString(displayName), QString::fromStdString(protoName))
         .arg(newPid, 8, 16, QLatin1Char('0'));
+    if (omittedScript) {
+        message += tr(" Original script omitted; see MUCK prototype metadata.");
+    }
     showStatusMessage(message);
     spdlog::info("{}", message.toStdString());
     return newPid;

@@ -11,6 +11,7 @@
 #include "fission/FissionProtoLoader.h"
 #include "fission/FissionProtoRegistry.h"
 #include "format/pro/Pro.h"
+#include "format/map/MapScript.h"
 #include "resource/DataFileSystem.h"
 #include "writer/pro/ProWriter.h"
 
@@ -215,4 +216,15 @@ TEST_CASE("FISSION tile script override is applied to the tile SID field", "[fis
     }
 
     fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION PRO script index accepts packed SIDs and normalized proto-list overrides", "[fission][proto][loader]")
+{
+    const uint32_t packedSid = geck::MapScript::makeSid(geck::MapScript::ScriptType::ITEM, 20);
+    CHECK(packedSid == 0x03000014u);
+    CHECK(geck::MapScript::sidIndex(packedSid) == 20u);
+
+    // FissionProtoLoader converts an explicit proto-list script override to a
+    // plain zero-based script index before it reaches the adoption workflow.
+    CHECK(geck::MapScript::sidIndex(20u) == 20u);
 }

@@ -36,6 +36,17 @@ enum class FissionProtoType : std::uint8_t {
 /// One prototype used by a FISSION mod. protoName is the stable filename stem
 /// and input to FISSION's generated PID; displayName and description are the
 /// user-facing text supplied through the mod's prototype message file.
+struct FissionProtoScriptOmission {
+    /// Zero-based source FISSION scripts.lst index from the external prototype.
+    std::uint32_t sourceIndex = 0;
+    /// Registered source script basename, empty when the source registry could not resolve it.
+    std::string sourceName;
+    /// True when exactly one readable SSL source was found, even though it was not imported.
+    bool sourceAvailable = false;
+    /// Why the source script was omitted from the adopted prototype.
+    std::string reason;
+};
+
 struct FissionProtoDefinition {
     FissionProtoType type = FissionProtoType::Item;
     std::string protoName;
@@ -43,6 +54,8 @@ struct FissionProtoDefinition {
     std::string description;
     /// Stable MUCK-only identity for an adopted external source. Empty for hand-authored protos.
     std::string sourceKey;
+    /// Present when the source prototype's script was deliberately omitted during adoption.
+    std::optional<FissionProtoScriptOmission> omittedScript;
     FissionProtoOverrides overrides;
 };
 

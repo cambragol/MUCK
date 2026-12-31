@@ -82,6 +82,8 @@ TEST_CASE("FISSION prototype project store saves and reloads editor data and run
 
     FissionProtoProject protoProject = makeProtoProject();
     protoProject.prototypes.front().sourceKey = "0123456789abcdef";
+    protoProject.prototypes.front().omittedScript = FissionProtoScriptOmission{
+        47, "mcrat", true, "SSL source found, but resource references were not remapped." };
     REQUIRE(FissionProtoProjectStore::save(project, protoProject, &error));
     CHECK(error.empty());
     CHECK(fs::exists(root / ".muck/fission_proto_project.json"));
@@ -100,6 +102,12 @@ TEST_CASE("FISSION prototype project store saves and reloads editor data and run
     CHECK(loaded->prototypes.front().displayName == "Test Item");
     CHECK(loaded->prototypes.front().description == "An item used by the store test.");
     CHECK(loaded->prototypes.front().sourceKey == "0123456789abcdef");
+    REQUIRE(loaded->prototypes.front().omittedScript.has_value());
+    CHECK(loaded->prototypes.front().omittedScript->sourceIndex == 47);
+    CHECK(loaded->prototypes.front().omittedScript->sourceName == "mcrat");
+    CHECK(loaded->prototypes.front().omittedScript->sourceAvailable);
+    CHECK(loaded->prototypes.front().omittedScript->reason
+        == "SSL source found, but resource references were not remapped.");
 
     fs::remove_all(root, ec);
 }
@@ -121,6 +129,28 @@ TEST_CASE("FISSION prototype project store remains compatible with schema versio
     REQUIRE(loaded->prototypes.size() == 1);
     CHECK(loaded->prototypes.front().protoName == "legacy_item");
     CHECK(loaded->prototypes.front().sourceKey.empty());
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION prototype project store remains compatible with schema version 2", "[project][fission][proto][store]")
+{
+    const fs::path root = testRoot("fission_proto_project_store_schema_v2");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    Project project = Project::create(makeDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+    writeFile(root / ".muck/fission_proto_project.json",
+        R"({"format":"muck-fission-proto-project","schemaVersion":2,"prototypes":[{"type":0,"protoName":"legacy_v2_item","displayName":"Legacy V2 Item","description":"","sourceKey":"0123456789abcdef","overrides":{"fid":null,"inventoryFid":null,"aiPacket":null,"script":null,"maleFid":null,"femaleFid":null}}]})");
+
+    const auto loaded = FissionProtoProjectStore::load(project, &error);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->prototypes.size() == 1);
+    CHECK(loaded->prototypes.front().protoName == "legacy_v2_item");
+    CHECK(loaded->prototypes.front().sourceKey == "0123456789abcdef");
+    CHECK_FALSE(loaded->prototypes.front().omittedScript.has_value());
 
     fs::remove_all(root, ec);
 }

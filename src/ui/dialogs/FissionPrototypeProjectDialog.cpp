@@ -274,14 +274,15 @@ void FissionPrototypeProjectDialog::setupUi()
 
     _objectTree = new QTreeWidget(this);
     _objectTree->setObjectName(QStringLiteral("fissionObjectTree"));
-    _objectTree->setColumnCount(3);
-    _objectTree->setHeaderLabels({ tr("Type"), tr("Object name"), tr("File") });
+    _objectTree->setColumnCount(4);
+    _objectTree->setHeaderLabels({ tr("Type"), tr("Object name"), tr("File"), tr("Script dependency") });
     _objectTree->setRootIsDecorated(false);
     _objectTree->setAlternatingRowColors(true);
     _objectTree->setSelectionMode(QAbstractItemView::SingleSelection);
     _objectTree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     _objectTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     _objectTree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    _objectTree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     connect(_objectTree, &QTreeWidget::itemSelectionChanged, this, &FissionPrototypeProjectDialog::updateSelection);
     connect(_objectTree, &QTreeWidget::itemDoubleClicked, this, [this] { editSelectedProperties(); });
     layout->addWidget(_objectTree, 1);
@@ -318,6 +319,20 @@ void FissionPrototypeProjectDialog::refreshObjectList(int selectedIndex)
         item->setText(0, tr(protoTypeLabel(definition.type)));
         item->setText(1, qString(definition.displayName));
         item->setText(2, qString(definition.protoName) + QStringLiteral(".pro"));
+        if (definition.omittedScript) {
+            const project::FissionProtoScriptOmission& omission = *definition.omittedScript;
+            const QString scriptName = omission.sourceName.empty()
+                ? tr("script index %1").arg(static_cast<qulonglong>(omission.sourceIndex))
+                : qString(omission.sourceName);
+            item->setText(3, tr("Omitted: %1").arg(scriptName));
+            const QString sourceStatus = omission.sourceAvailable
+                ? tr("A matching SSL source was found.")
+                : tr("No matching SSL source was found.");
+            item->setToolTip(3, tr("The original script '%1' (source index %2) was deliberately omitted. %3\n\nReason: %4")
+                .arg(scriptName)
+                .arg(static_cast<qulonglong>(omission.sourceIndex))
+                .arg(sourceStatus, qString(omission.reason)));
+        }
         item->setData(0, Qt::UserRole, static_cast<qulonglong>(index));
         if (static_cast<int>(index) == selectedIndex) {
             _objectTree->setCurrentItem(item);

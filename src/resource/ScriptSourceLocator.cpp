@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace geck::resource {
@@ -34,6 +35,45 @@ namespace {
             it.increment(ec);
         }
         return matches;
+    }
+
+    std::optional<std::filesystem::path> resolveDirectoryIgnoreCase(
+        const std::filesystem::path& root, const std::filesystem::path& relativePath) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(root, ec) || ec || relativePath.empty() || relativePath.is_absolute()) {
+            return std::nullopt;
+        }
+
+        std::filesystem::path current = root;
+        for (const auto& component : relativePath) {
+            if (component.empty() || component == ".") {
+                continue;
+            }
+            if (component == "..") {
+                return std::nullopt;
+            }
+
+            const std::string wanted = toLower(component.string());
+            bool found = false;
+            std::filesystem::directory_iterator it(current, ec);
+            const std::filesystem::directory_iterator end;
+            for (; !ec && it != end; it.increment(ec)) {
+                if (toLower(it->path().filename().string()) != wanted) {
+                    continue;
+                }
+                std::error_code childError;
+                if (!it->is_directory(childError) || childError) {
+                    continue;
+                }
+                current = it->path();
+                found = true;
+                break;
+            }
+            if (!found) {
+                return std::nullopt;
+            }
+        }
+        return current;
     }
 
     std::optional<ScriptFileLocation> locateFirstExisting(const DataFileSystem& files,
@@ -89,6 +129,43 @@ std::optional<ScriptFileLocation> locateScriptSource(const DataFileSystem& files
         { "scripts/" + baseName + ".ssl", "scripts/source/" + baseName + ".ssl" });
 }
 
+std::vector<ScriptFileLocation> findScriptSources(const DataFileSystem& files, const std::string& baseName) {
+    std::vector<ScriptFileLocation> matches;
+    if (baseName.empty()) {
+        return matches;
+    }
+
+    const std::string wanted = toLower(baseName);
+    for (const std::filesystem::path& listedPath : files.list("*")) {
+        if (toLower(listedPath.extension().string()) != ".ssl"
+            || toLower(listedPath.stem().string()) != wanted) {
+            continue;
+        }
+
+        // DataFileSystem::list() returns root-qualified VFS paths (for example,
+        // "/BIS_mapper/scripts/foo.ssl"). ScriptFileLocation exposes VFS paths
+        // relative to the mounted root, and native paths must be joined using
+        // that relative portion. Passing a root-qualified path to operator/ would
+        // discard the mount's sourcePath and incorrectly produce a filesystem-root path.
+        const std::filesystem::path relativePath = listedPath.has_root_path()
+            ? listedPath.relative_path()
+            : listedPath;
+
+        ScriptFileLocation location;
+        location.vfsPath = relativePath;
+        if (const auto info = files.sourceInfo(listedPath);
+            info && info->kind == MountedSourceInfo::Kind::Directory) {
+            location.diskPath = info->sourcePath / relativePath;
+        } else {
+            // A DAT source (or a source whose mount cannot be resolved) remains readable
+            // through DataFileSystem but cannot be edited in place.
+            location.insideDat = true;
+        }
+        matches.push_back(std::move(location));
+    }
+    return matches;
+}
+
 std::optional<ScriptSourceInRoot> findScriptSourceInRoots(const std::vector<std::filesystem::path>& sourceRoots,
     const std::string& baseName, bool* ambiguous) {
     if (ambiguous != nullptr) {
@@ -120,6 +197,56 @@ std::optional<ScriptSourceInRoot> findScriptSourceInRoots(const std::vector<std:
     }
 
     return std::nullopt;
+}
+
+std::optional<ScriptSourceInRoot> findScriptSourceInExternalRoot(
+    const std::filesystem::path& externalRoot, const std::string& baseName, bool* ambiguous) {
+    if (ambiguous != nullptr) {
+        *ambiguous = false;
+    }
+    if (externalRoot.empty() || baseName.empty()) {
+        return std::nullopt;
+    }
+
+    // When an installation root contains engine DATs and a loose data/ directory,
+    // ExternalResourceSourceManager mounts data/ rather than the installation root.
+    // Several conversions keep their SSL source trees alongside data/, so those
+    // directories must be searched independently of the runtime resource VFS.
+    static const std::vector<std::filesystem::path> sourceDirectories = {
+        "scripts",
+        "scripts_src",
+        "BIS_mapper",
+        "data/scripts",
+        "data/scripts_src",
+        "data/BIS_mapper",
+    };
+
+    std::vector<ScriptSourceInRoot> matches;
+    bool hasNestedAmbiguity = false;
+    for (const auto& relativeDirectory : sourceDirectories) {
+        const auto root = resolveDirectoryIgnoreCase(externalRoot, relativeDirectory);
+        if (!root) {
+            continue;
+        }
+
+        bool rootAmbiguous = false;
+        const auto match = findScriptSourceInRoots({ *root }, baseName, &rootAmbiguous);
+        hasNestedAmbiguity = hasNestedAmbiguity || rootAmbiguous;
+        if (match) {
+            matches.push_back(*match);
+        }
+    }
+
+    if (matches.size() > 1 || hasNestedAmbiguity) {
+        if (ambiguous != nullptr) {
+            *ambiguous = true;
+        }
+        return std::nullopt;
+    }
+    if (matches.empty()) {
+        return std::nullopt;
+    }
+    return matches.front();
 }
 
 } // namespace geck::resource

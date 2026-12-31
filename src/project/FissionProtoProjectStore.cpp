@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kFormatId = "muck-fission-proto-project";
-constexpr unsigned kSchemaVersion = 2;
+constexpr unsigned kSchemaVersion = 3;
 
 struct ProtoTypePath {
     FissionProtoType type;
@@ -49,6 +49,38 @@ bool readString(const Json& object, const char* key, std::string& value)
         return false;
     }
     value = it->get<std::string>();
+    return true;
+}
+
+bool readBool(const Json& object, const char* key, bool& value)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_boolean()) {
+        return false;
+    }
+    value = it->get<bool>();
+    return true;
+}
+
+bool readUInt32(const Json& object, const char* key, std::uint32_t& value)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number_integer()) {
+        return false;
+    }
+    if (it->is_number_unsigned()) {
+        const auto raw = it->get<std::uint64_t>();
+        if (raw > std::numeric_limits<std::uint32_t>::max()) {
+            return false;
+        }
+        value = static_cast<std::uint32_t>(raw);
+        return true;
+    }
+    const auto raw = it->get<std::int64_t>();
+    if (raw < 0 || static_cast<std::uint64_t>(raw) > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    value = static_cast<std::uint32_t>(raw);
     return true;
 }
 
@@ -97,6 +129,14 @@ Json serializeProtoProject(const FissionProtoProject& protoProject)
         if (!proto.sourceKey.empty()) {
             item["sourceKey"] = proto.sourceKey;
         }
+        if (proto.omittedScript) {
+            Json omitted = Json::object();
+            omitted["sourceIndex"] = proto.omittedScript->sourceIndex;
+            omitted["sourceName"] = proto.omittedScript->sourceName;
+            omitted["sourceAvailable"] = proto.omittedScript->sourceAvailable;
+            omitted["reason"] = proto.omittedScript->reason;
+            item["omittedScript"] = std::move(omitted);
+        }
         Json overrides = Json::object();
         overrides["fid"] = proto.overrides.fid ? Json(*proto.overrides.fid) : Json(nullptr);
         overrides["inventoryFid"] = proto.overrides.inventoryFid ? Json(*proto.overrides.inventoryFid) : Json(nullptr);
@@ -123,10 +163,10 @@ bool deserializeProtoProject(const Json& root, FissionProtoProject& result, std:
     if (version != root.end() && version->is_number_integer()) {
         if (version->is_number_unsigned()) {
             const std::uint64_t value = version->get<std::uint64_t>();
-            supportedVersion = value == 1 || value == kSchemaVersion;
+            supportedVersion = value == 1 || value == 2 || value == kSchemaVersion;
         } else {
             const std::int64_t value = version->get<std::int64_t>();
-            supportedVersion = value == 1 || value == kSchemaVersion;
+            supportedVersion = value == 1 || value == 2 || value == kSchemaVersion;
         }
     }
     if (format == root.end() || !format->is_string() || format->get<std::string>() != kFormatId
@@ -175,6 +215,25 @@ bool deserializeProtoProject(const Json& root, FissionProtoProject& result, std:
             if (proto.sourceKey.size() > 64) {
                 setError(error, "External source identity is too long in FISSION prototype metadata");
                 return false;
+            }
+        }
+
+        if (version->get<unsigned>() >= 3) {
+            const auto omitted = item.find("omittedScript");
+            if (omitted != item.end()) {
+                if (!omitted->is_object()) {
+                    setError(error, "Invalid omitted script dependency in FISSION prototype metadata");
+                    return false;
+                }
+                FissionProtoScriptOmission omission;
+                if (!readUInt32(*omitted, "sourceIndex", omission.sourceIndex)
+                    || !readString(*omitted, "sourceName", omission.sourceName)
+                    || !readBool(*omitted, "sourceAvailable", omission.sourceAvailable)
+                    || !readString(*omitted, "reason", omission.reason)) {
+                    setError(error, "Invalid omitted script dependency details in FISSION prototype metadata");
+                    return false;
+                }
+                proto.omittedScript = std::move(omission);
             }
         }
 
