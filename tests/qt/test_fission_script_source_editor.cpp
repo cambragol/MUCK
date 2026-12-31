@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "project/FissionScriptProject.h"
+#include "ui/FissionScriptCompiler.h"
 #include "ui/dialogs/FissionScriptSourceEditorDialog.h"
 
 #include <algorithm>
@@ -241,4 +242,53 @@ TEST_CASE("FISSION SSL source editor auto-indents and inserts spaces for Tab", "
     QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
     QApplication::sendEvent(editor, &tab);
     CHECK(editor->toPlainText() == QStringLiteral("procedure start begin\n        "));
+}
+
+
+TEST_CASE("FISSION SSL compiler builds project scripts and preserves existing bytecode on failure", "[qt][project][fission][scripts][compiler]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "SslCompilerProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const auto sourceRelative = project::fissionScriptSourceRelativePath("compile_test");
+    const auto programRelative = project::fissionScriptProgramRelativePath("compile_test");
+    REQUIRE(sourceRelative.has_value());
+    REQUIRE(programRelative.has_value());
+    const auto sourcePath = project.workspace().resolveContentPath(*sourceRelative);
+    const auto programPath = project.workspace().resolveContentPath(*programRelative);
+    REQUIRE(sourcePath.has_value());
+    REQUIRE(programPath.has_value());
+    std::filesystem::create_directories(sourcePath->parent_path());
+
+    {
+        std::ofstream source(*sourcePath, std::ios::binary);
+        REQUIRE(source.is_open());
+        source << "procedure start begin\nend\n";
+        REQUIRE(source.good());
+    }
+
+    const auto compiled = FissionScriptCompiler::compile(project, "compile_test");
+    INFO(compiled.output);
+    INFO(compiled.error);
+    REQUIRE(compiled.success);
+    REQUIRE(std::filesystem::is_regular_file(*programPath));
+    const std::string originalBytecode = readTextFile(*programPath);
+    REQUIRE_FALSE(originalBytecode.empty());
+
+    {
+        std::ofstream source(*sourcePath, std::ios::binary | std::ios::trunc);
+        REQUIRE(source.is_open());
+        source << "procedure start begin\n    this is not valid SSL;\nend\n";
+        REQUIRE(source.good());
+    }
+
+    const auto failed = FissionScriptCompiler::compile(project, "compile_test");
+    CHECK_FALSE(failed.success);
+    CHECK(readTextFile(*programPath) == originalBytecode);
 }

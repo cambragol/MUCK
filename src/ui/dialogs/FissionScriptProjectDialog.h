@@ -35,6 +35,7 @@ private slots:
     void createScript();
     void editSelectedScript();
     void editSelectedSource();
+    void compileAllScripts();
     void removeSelectedScript();
     void updateSelection();
     void acceptChanges();
@@ -52,6 +53,7 @@ private:
     QTreeWidget* _scriptTree = nullptr;
     QPushButton* _editButton = nullptr;
     QPushButton* _editSourceButton = nullptr;
+    QPushButton* _compileAllButton = nullptr;
     QPushButton* _removeButton = nullptr;
     bool _changed = false;
 };

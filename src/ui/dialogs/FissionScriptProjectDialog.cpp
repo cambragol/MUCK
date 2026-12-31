@@ -1,5 +1,7 @@
 #include "FissionScriptProjectDialog.h"
 
+#include "ui/FissionScriptCompiler.h"
+
 #include "FissionScriptSourceEditorDialog.h"
 
 #include "project/FissionScriptProject.h"
@@ -19,6 +21,7 @@
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QSpinBox>
+#include <QStringList>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -198,11 +201,14 @@ void FissionScriptProjectDialog::setupUi()
     _editButton->setObjectName(QStringLiteral("editFissionScriptPropertiesButton"));
     _editSourceButton = new QPushButton(tr("Edit Source..."), this);
     _editSourceButton->setObjectName(QStringLiteral("editFissionScriptSourceButton"));
+    _compileAllButton = new QPushButton(tr("Compile All"), this);
+    _compileAllButton->setObjectName(QStringLiteral("compileAllFissionScriptsButton"));
     _removeButton = new QPushButton(tr("Remove Script"), this);
     _removeButton->setObjectName(QStringLiteral("removeFissionScriptButton"));
     actions->addWidget(newButton);
     actions->addWidget(_editButton);
     actions->addWidget(_editSourceButton);
+    actions->addWidget(_compileAllButton);
     actions->addWidget(_removeButton);
     actions->addStretch(1);
     layout->addLayout(actions);
@@ -218,6 +224,7 @@ void FissionScriptProjectDialog::setupUi()
     connect(newButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::createScript);
     connect(_editButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::editSelectedScript);
     connect(_editSourceButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::editSelectedSource);
+    connect(_compileAllButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::compileAllScripts);
     connect(_removeButton, &QPushButton::clicked, this, &FissionScriptProjectDialog::removeSelectedScript);
     connect(buttons, &QDialogButtonBox::accepted, this, &FissionScriptProjectDialog::acceptChanges);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -290,6 +297,12 @@ void FissionScriptProjectDialog::updateSelection()
     const bool selected = selectedScriptIndex() >= 0;
     if (_editButton != nullptr) _editButton->setEnabled(selected);
     if (_editSourceButton != nullptr) _editSourceButton->setEnabled(selected);
+    if (_compileAllButton != nullptr) {
+        _compileAllButton->setEnabled(!_workingCopy.scripts.empty() && _pendingSourceNames.empty());
+        _compileAllButton->setToolTip(_pendingSourceNames.empty()
+            ? tr("Compile every registered script in this mod.")
+            : tr("Save the new script registrations before compiling all scripts."));
+    }
     if (_removeButton != nullptr) _removeButton->setEnabled(selected);
 }
 
@@ -354,6 +367,48 @@ void FissionScriptProjectDialog::editSelectedSource()
     FissionScriptSourceEditorDialog dialog(_project, scriptName, this);
     if (dialog.exec() == QDialog::Accepted) {
         refreshScriptList(index);
+    }
+}
+
+void FissionScriptProjectDialog::compileAllScripts()
+{
+    if (_workingCopy.scripts.empty()) {
+        QMessageBox::information(this, tr("Compile FISSION Scripts"), tr("This mod has no registered scripts."));
+        return;
+    }
+
+    int succeeded = 0;
+    int failed = 0;
+    QStringList diagnostics;
+    for (const auto& script : _workingCopy.scripts) {
+        const auto result = FissionScriptCompiler::compile(_project, script.name);
+        if (result.success) {
+            ++succeeded;
+        } else {
+            ++failed;
+        }
+
+        QString entry = QStringLiteral("%1: %2")
+            .arg(fromUtf8(script.name), result.success ? tr("Compiled") : tr("Failed"));
+        if (!result.error.empty()) {
+            entry += QStringLiteral("\n") + QString::fromUtf8(
+                result.error.data(), static_cast<qsizetype>(result.error.size()));
+        }
+        if (!result.output.empty()) {
+            entry += QStringLiteral("\n") + QString::fromUtf8(
+                result.output.data(), static_cast<qsizetype>(result.output.size()));
+        }
+        diagnostics.push_back(entry);
+    }
+
+    refreshScriptList(selectedScriptIndex());
+    const QString summary = tr("Compilation finished: %1 succeeded, %2 failed.")
+        .arg(succeeded).arg(failed);
+    const QString details = diagnostics.join(QStringLiteral("\n\n"));
+    if (failed == 0) {
+        QMessageBox::information(this, tr("Compile FISSION Scripts"), summary + QStringLiteral("\n\n") + details);
+    } else {
+        QMessageBox::warning(this, tr("Compile FISSION Scripts"), summary + QStringLiteral("\n\n") + details);
     }
 }
 

@@ -4,6 +4,7 @@
 #include <string>
 
 #include <QDialog>
+#include <QString>
 
 #include "project/Project.h"
 
@@ -32,10 +33,12 @@ public slots:
 
 private slots:
     void saveSource();
+    void compileSource();
     void updateModifiedState();
 
 private:
     [[nodiscard]] bool loadSource();
+    [[nodiscard]] bool saveSourceFile(QString* errorMessage = nullptr);
     [[nodiscard]] bool isSafeSourcePath(std::string* error = nullptr) const;
 
     const project::Project& _project;

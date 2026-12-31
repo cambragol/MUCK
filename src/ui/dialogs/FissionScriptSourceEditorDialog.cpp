@@ -1,5 +1,7 @@
 #include "FissionScriptSourceEditorDialog.h"
 
+#include "ui/FissionScriptCompiler.h"
+
 #include "project/FissionScriptProject.h"
 
 #include <QByteArray>
@@ -540,52 +542,97 @@ void FissionScriptSourceEditorDialog::updateModifiedState()
         : path);
 }
 
-void FissionScriptSourceEditorDialog::saveSource()
+bool FissionScriptSourceEditorDialog::saveSourceFile(QString* errorMessage)
 {
     if (!_loadSucceeded) {
-        return;
+        if (errorMessage != nullptr) *errorMessage = tr("The source file could not be loaded safely.");
+        return false;
     }
 
     std::string error;
     if (!isSafeSourcePath(&error)) {
-        QMessageBox::warning(this, tr("Cannot Save Script Source"), fromUtf8(error));
-        return;
+        if (errorMessage != nullptr) *errorMessage = fromUtf8(error);
+        return false;
     }
 
     std::error_code ec;
     std::filesystem::create_directories(_sourcePath.parent_path(), ec);
     if (ec) {
-        QMessageBox::warning(this, tr("Cannot Save Script Source"),
-            tr("Could not create the scripts directory:\n%1\n\n%2")
-                .arg(pathText(_sourcePath.parent_path()), QString::fromStdString(ec.message())));
-        return;
+        if (errorMessage != nullptr) {
+            *errorMessage = tr("Could not create the scripts directory:\n%1\n\n%2")
+                .arg(pathText(_sourcePath.parent_path()), QString::fromStdString(ec.message()));
+        }
+        return false;
     }
 
     QSaveFile output(pathText(_sourcePath));
     if (!output.open(QIODevice::WriteOnly)) {
-        QMessageBox::warning(this, tr("Cannot Save Script Source"),
-            tr("Could not write the source file:\n%1\n\n%2")
-                .arg(pathText(_sourcePath), output.errorString()));
-        return;
+        if (errorMessage != nullptr) {
+            *errorMessage = tr("Could not write the source file:\n%1\n\n%2")
+                .arg(pathText(_sourcePath), output.errorString());
+        }
+        return false;
     }
 
     const QByteArray contents = _editor->toPlainText().toUtf8();
     if (output.write(contents) != contents.size()) {
         output.cancelWriting();
-        QMessageBox::warning(this, tr("Cannot Save Script Source"),
-            tr("Writing the source file failed:\n%1\n\n%2")
-                .arg(pathText(_sourcePath), output.errorString()));
-        return;
+        if (errorMessage != nullptr) {
+            *errorMessage = tr("Writing the source file failed:\n%1\n\n%2")
+                .arg(pathText(_sourcePath), output.errorString());
+        }
+        return false;
     }
     if (!output.commit()) {
-        QMessageBox::warning(this, tr("Cannot Save Script Source"),
-            tr("Could not finish saving the source file:\n%1\n\n%2")
-                .arg(pathText(_sourcePath), output.errorString()));
-        return;
+        if (errorMessage != nullptr) {
+            *errorMessage = tr("Could not finish saving the source file:\n%1\n\n%2")
+                .arg(pathText(_sourcePath), output.errorString());
+        }
+        return false;
     }
 
     _editor->document()->setModified(false);
+    _statusLabel->setText(pathText(_sourcePath));
+    return true;
+}
+
+void FissionScriptSourceEditorDialog::saveSource()
+{
+    QString error;
+    if (!saveSourceFile(&error)) {
+        QMessageBox::warning(this, tr("Cannot Save Script Source"), error);
+        return;
+    }
     accept();
+}
+
+void FissionScriptSourceEditorDialog::compileSource()
+{
+    QString saveError;
+    if (!saveSourceFile(&saveError)) {
+        QMessageBox::warning(this, tr("Cannot Compile Script"), saveError);
+        return;
+    }
+
+    const auto result = FissionScriptCompiler::compile(_project, _scriptName);
+    QString details = QString::fromUtf8(result.output.data(), static_cast<qsizetype>(result.output.size()));
+    if (!result.error.empty()) {
+        if (!details.isEmpty()) details += QStringLiteral("\n");
+        details += QString::fromUtf8(result.error.data(), static_cast<qsizetype>(result.error.size()));
+    }
+    if (details.isEmpty()) {
+        details = result.success ? tr("Compilation completed successfully.") : tr("Compilation failed.");
+    }
+
+    if (result.success) {
+        const auto relative = project::fissionScriptProgramRelativePath(_scriptName);
+        const auto path = relative ? _project.workspace().resolveContentPath(*relative) : std::nullopt;
+        _statusLabel->setText(path ? tr("Compiled successfully  %1").arg(pathText(*path))
+                                   : tr("Compiled successfully."));
+        QMessageBox::information(this, tr("FISSION Script Compiled"), details);
+    } else {
+        QMessageBox::warning(this, tr("FISSION Script Compilation Failed"), details);
+    }
 }
 
 } // namespace geck

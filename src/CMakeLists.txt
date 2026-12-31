@@ -32,6 +32,8 @@ set(GECK_APP_SOURCES
     ui/ExternalEditorLauncher.cpp
     ui/ScriptSourceService.h
     ui/ScriptSourceService.cpp
+    ui/FissionScriptCompiler.h
+    ui/FissionScriptCompiler.cpp
 
     ui/FrmThumbnailGenerator.h
     ui/FrmThumbnailGenerator.cpp
@@ -907,12 +909,21 @@ target_link_libraries(${PROJECT_NAME} PRIVATE gecko_app)
 
 # Build and stage the bundled SSL compiler beside the application executable.
 add_dependencies(${PROJECT_NAME} sslc)
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:sslc>"
-        "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
-    COMMENT "Staging bundled SSL compiler beside ${PROJECT_NAME}"
-    VERBATIM)
+if(APPLE)
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:sslc>"
+            "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>/Contents/MacOS"
+        COMMENT "Staging bundled SSL compiler inside the ${PROJECT_NAME} app bundle"
+        VERBATIM)
+else()
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:sslc>"
+            "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+        COMMENT "Staging bundled SSL compiler beside ${PROJECT_NAME}"
+        VERBATIM)
+endif()
 
 
 # Windows runtime DLLs are staged by the single copy_runtime_dlls target (top-level CMakeLists),
