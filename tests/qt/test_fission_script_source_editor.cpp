@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "project/FissionScriptProject.h"
+#include "fission/FissionScriptDependencyAnalyzer.h"
 #include "ui/FissionScriptCompiler.h"
 #include "ui/dialogs/FissionScriptSourceEditorDialog.h"
 
@@ -352,4 +353,110 @@ TEST_CASE("FISSION SSL source editor compiles from its Compile button", "[qt][pr
     CHECK(outputChanged);
     REQUIRE(std::filesystem::is_regular_file(*programPath));
     CHECK_FALSE(readTextFile(*programPath).empty());
+}
+
+TEST_CASE("FISSION SSL dependency preprocessing follows active conditional branches and probes resource macros", "[qt][project][fission][scripts][dependency]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path sourceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "SonoraSource";
+    const std::filesystem::path sourcePath = sourceRoot / "scripts" / "dependency_test.ssl";
+    const std::filesystem::path headerPath = sourceRoot / "headers" / "resource_ids.h";
+    const std::filesystem::path nestedHeaderPath = sourceRoot / "headers" / "shared" / "extra_ids.h";
+    std::filesystem::create_directories(sourcePath.parent_path());
+    std::filesystem::create_directories(headerPath.parent_path());
+    std::filesystem::create_directories(nestedHeaderPath.parent_path());
+
+    {
+        std::ofstream header(headerPath, std::ios::binary);
+        REQUIRE(header.is_open());
+        header << "#define GVAR_ACTIVE 42\n"
+                  "#define GVAR_INACTIVE 99\n"
+                  "#define GVAR_UNUSED 77\n"
+                  "#define UNUSED_RESOURCE_MACRO \\\n"
+                  "    GVAR_FROM_MACRO_CONTINUATION\n"
+                  "#include \"shared/extra_ids.h\"\n";
+        REQUIRE(header.good());
+    }
+    {
+        std::ofstream header(nestedHeaderPath, std::ios::binary);
+        REQUIRE(header.is_open());
+        header << "#define GVAR_INCLUDED 51\n"
+                  "procedure included_helper begin\n"
+                  "    global_var(GVAR_INCLUDED);\n"
+                  "end\n";
+        REQUIRE(header.good());
+    }
+    {
+        std::ofstream source(sourcePath, std::ios::binary);
+        REQUIRE(source.is_open());
+        source << "#define ENABLED_BRANCH 1\n"
+                  "#include \"../headers/resource_ids.h\"\n"
+                  "#if 0\n"
+                  "#include \"missing_inactive.h\"\n"
+                  "#endif\n"
+                  "#ifdef ENABLED_BRANCH\n"
+                  "procedure start begin\n"
+                  "    global_var(GVAR_ACTIVE);\n"
+                  "end\n"
+                  "#else\n"
+                  "procedure start begin\n"
+                  "    global_var(GVAR_INACTIVE);\n"
+                  "end\n"
+                  "#endif\n";
+        REQUIRE(source.good());
+    }
+
+    const auto raw = fission::FissionScriptDependencyAnalyzer::analyze(sourcePath, sourceRoot);
+    REQUIRE(raw.sourceReadable);
+    std::vector<std::string> probes;
+    for (const auto& dependency : raw.dependencies) {
+        probes.push_back(dependency.symbol);
+    }
+    REQUIRE(std::find(probes.begin(), probes.end(), "GVAR_ACTIVE") != probes.end());
+    REQUIRE(std::find(probes.begin(), probes.end(), "GVAR_INCLUDED") != probes.end());
+    REQUIRE(std::find(probes.begin(), probes.end(), "GVAR_INACTIVE") != probes.end());
+    CHECK(std::find(probes.begin(), probes.end(), "GVAR_FROM_MACRO_CONTINUATION") == probes.end());
+    CHECK(std::find(probes.begin(), probes.end(), "PID_from_GVAR") == probes.end());
+
+    const auto preprocessed = FissionScriptCompiler::preprocessForDependencyAnalysis(
+        sourcePath, { sourceRoot }, probes);
+    INFO(preprocessed.error);
+    REQUIRE(preprocessed.success);
+    CHECK(preprocessed.output.find("__MUCK_DEPENDENCY_VALUE_") != std::string::npos);
+    CHECK(preprocessed.output.find("global_var( 42 )") != std::string::npos);
+    CHECK(preprocessed.output.find("global_var( 51 )") != std::string::npos);
+    CHECK(preprocessed.output.find("global_var( 99 )") == std::string::npos);
+
+    const auto analysis = fission::FissionScriptDependencyAnalyzer::analyzePreprocessed(
+        sourcePath, sourceRoot, {}, probes, preprocessed.output);
+    CHECK(analysis.preprocessingSucceeded);
+    CHECK(analysis.conditionalCompilationEvaluated);
+    CHECK(analysis.complete);
+    REQUIRE(analysis.includes.size() == 3);
+    CHECK(analysis.includes[0].activityKnown);
+    CHECK(analysis.includes[0].active);
+    CHECK(analysis.includes[1].activityKnown);
+    CHECK(analysis.includes[1].active);
+    CHECK(analysis.includes[2].activityKnown);
+    CHECK_FALSE(analysis.includes[2].active);
+    CHECK(analysis.includes[2].status == fission::FissionScriptInclude::Status::Missing);
+    CHECK(analysis.activeFilesVisited == 2);
+    REQUIRE(analysis.dependencies.size() == 2);
+    const auto activeReference = std::find_if(analysis.dependencies.begin(), analysis.dependencies.end(),
+        [](const auto& dependency) { return dependency.symbol == "GVAR_ACTIVE"; });
+    REQUIRE(activeReference != analysis.dependencies.end());
+    REQUIRE(activeReference->numericValue.has_value());
+    CHECK(*activeReference->numericValue == 42);
+    CHECK(activeReference->locations.size() == 1);
+    CHECK(std::filesystem::equivalent(activeReference->locations.front().file, sourcePath));
+    const auto includedReference = std::find_if(analysis.dependencies.begin(), analysis.dependencies.end(),
+        [](const auto& dependency) { return dependency.symbol == "GVAR_INCLUDED"; });
+    REQUIRE(includedReference != analysis.dependencies.end());
+    REQUIRE(includedReference->numericValue.has_value());
+    CHECK(*includedReference->numericValue == 51);
+    CHECK(includedReference->locations.size() == 1);
+    CHECK(std::filesystem::equivalent(includedReference->locations.front().file, nestedHeaderPath));
 }

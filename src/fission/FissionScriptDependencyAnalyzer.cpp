@@ -8,6 +8,8 @@
 #include <iterator>
 #include <limits>
 #include <sstream>
+#include <set>
+#include <tuple>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,6 +28,7 @@ struct MacroDefinition {
 struct LogicalLine {
     std::string text;
     std::size_t firstLine = 0;
+    std::size_t physicalLineCount = 1;
 };
 
 struct ResolvedPath {
@@ -156,6 +159,7 @@ std::vector<LogicalLine> logicalLines(const std::string& contents)
     std::string pending;
     std::size_t lineNumber = 0;
     std::size_t firstLine = 1;
+    std::size_t pendingPhysicalLineCount = 0;
     bool continuing = false;
 
     while (std::getline(input, physical)) {
@@ -163,7 +167,9 @@ std::vector<LogicalLine> logicalLines(const std::string& contents)
         if (!continuing) {
             pending.clear();
             firstLine = lineNumber;
+            pendingPhysicalLineCount = 0;
         }
+        ++pendingPhysicalLineCount;
         if (!physical.empty() && physical.back() == '\r') {
             physical.pop_back();
         }
@@ -178,11 +184,12 @@ std::vector<LogicalLine> logicalLines(const std::string& contents)
             continue;
         }
         continuing = false;
-        lines.push_back({ std::move(pending), firstLine });
+        lines.push_back({ std::move(pending), firstLine, pendingPhysicalLineCount });
         pending.clear();
+        pendingPhysicalLineCount = 0;
     }
     if (!pending.empty()) {
-        lines.push_back({ std::move(pending), firstLine });
+        lines.push_back({ std::move(pending), firstLine, pendingPhysicalLineCount });
     }
     return lines;
 }
@@ -469,15 +476,42 @@ bool isIdentifierContinue(char c) noexcept
 
 std::optional<FissionScriptDependencyKind> classifySymbol(std::string_view symbol)
 {
-    if (startsWith(symbol, "PID_")) return FissionScriptDependencyKind::Prototype;
-    if (startsWith(symbol, "GVAR_")) return FissionScriptDependencyKind::GlobalVariable;
-    if (startsWith(symbol, "MVAR_")) return FissionScriptDependencyKind::MapVariable;
-    if (startsWith(symbol, "MAP_")) return FissionScriptDependencyKind::Map;
-    if (startsWith(symbol, "SID_") || startsWith(symbol, "SCRIPT_")) return FissionScriptDependencyKind::Script;
-    if (startsWith(symbol, "MSG_") || startsWith(symbol, "MESSAGE_")) return FissionScriptDependencyKind::Message;
-    if (startsWith(symbol, "AIPACKET_") || startsWith(symbol, "AI_PACKET_")) return FissionScriptDependencyKind::CombatAi;
-    if (startsWith(symbol, "QUEST_") || startsWith(symbol, "QST_")) return FissionScriptDependencyKind::Quest;
-    return std::nullopt;
+    std::string_view suffix;
+    std::optional<FissionScriptDependencyKind> kind;
+    const auto match = [&](std::string_view prefix, FissionScriptDependencyKind candidate) {
+        if (!startsWith(symbol, prefix)) return false;
+        suffix = symbol.substr(prefix.size());
+        kind = candidate;
+        return true;
+    };
+
+    if (!match("PID_", FissionScriptDependencyKind::Prototype)
+        && !match("GVAR_", FissionScriptDependencyKind::GlobalVariable)
+        && !match("MVAR_", FissionScriptDependencyKind::MapVariable)
+        && !match("MAP_", FissionScriptDependencyKind::Map)
+        && !match("SID_", FissionScriptDependencyKind::Script)
+        && !match("SCRIPT_", FissionScriptDependencyKind::Script)
+        && !match("MSG_", FissionScriptDependencyKind::Message)
+        && !match("MESSAGE_", FissionScriptDependencyKind::Message)
+        && !match("AIPACKET_", FissionScriptDependencyKind::CombatAi)
+        && !match("AI_PACKET_", FissionScriptDependencyKind::CombatAi)
+        && !match("QUEST_", FissionScriptDependencyKind::Quest)
+        && !match("QST_", FissionScriptDependencyKind::Quest)) {
+        return std::nullopt;
+    }
+
+    // Resource identifiers begin with an uppercase character after the type prefix.
+    // Remaining characters may be mixed-case (for example SCRIPT_AFCaptan), while
+    // helper procedures such as PID_from_GVAR must not be mistaken for resources.
+    if (suffix.empty() || !((suffix.front() >= 'A' && suffix.front() <= 'Z')
+            || (suffix.front() >= '0' && suffix.front() <= '9') || suffix.front() == '_')
+        || !std::all_of(suffix.begin(), suffix.end(), [](unsigned char c) {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '_';
+        })) {
+        return std::nullopt;
+    }
+    return kind;
 }
 
 class IntegerExpressionParser final {
@@ -715,12 +749,20 @@ void addWarning(FissionScriptDependencyAnalysis& result, const std::string& mess
     result.complete = false;
 }
 
+std::size_t lineNumberForContents(const std::string& contents)
+{
+    if (contents.empty()) return 0;
+    return static_cast<std::size_t>(std::count(contents.begin(), contents.end(), '\n'))
+        + (contents.back() == '\n' ? 0U : 1U);
+}
+
 struct Scanner {
     FissionScriptDependencyAnalysis result;
     std::vector<std::filesystem::path> allowedRoots;
     FissionScriptDependencyAnalysisOptions options;
     std::unordered_set<std::string> visited;
     std::unordered_map<std::string, MacroDefinition> macros;
+    std::unordered_map<std::string, std::vector<MacroDefinition>> macroDefinitions;
     std::unordered_map<std::string, std::size_t> dependencyByName;
 
     void scanFile(const std::filesystem::path& file)
@@ -824,14 +866,32 @@ struct Scanner {
             }
         }
 
+        // A preprocessor directive may continue onto following physical lines. Those
+        // continuation lines do not begin with '#', but they are still macro text, not
+        // executable SSL code. Mark the full physical span of each logical directive so
+        // resource-like identifiers in multiline #define replacements are not reported
+        // as dependencies merely because they appear on a continuation line.
+        std::vector<bool> preprocessorLines(lineNumberForContents(contents), false);
+        for (const LogicalLine& logicalLine : lines) {
+            const std::string logicalText = trim(logicalLine.text);
+            if (logicalText.empty() || logicalText.front() != '#') continue;
+            const std::size_t first = logicalLine.firstLine;
+            const std::size_t last = std::min(preprocessorLines.size(),
+                first + logicalLine.physicalLineCount - 1);
+            for (std::size_t physicalLine = first; physicalLine <= last; ++physicalLine) {
+                preprocessorLines[physicalLine - 1] = true;
+            }
+        }
+
         const std::string sanitized = removeCommentsAndStrings(contents);
         std::istringstream codeInput(sanitized);
         std::string codeLine;
-        std::size_t lineNumber = 0;
+        std::size_t codeLineNumber = 0;
         while (std::getline(codeInput, codeLine)) {
-            ++lineNumber;
+            ++codeLineNumber;
             const std::string cleaned = trim(codeLine);
-            if (cleaned.empty() || cleaned.front() == '#') continue;
+            if (cleaned.empty() || cleaned.front() == '#'
+                || (codeLineNumber <= preprocessorLines.size() && preprocessorLines[codeLineNumber - 1])) continue;
             for (std::size_t i = 0; i < codeLine.size();) {
                 if (!isIdentifierStart(codeLine[i])) {
                     ++i;
@@ -849,7 +909,7 @@ struct Scanner {
                     dependency.kind = *kind;
                     result.dependencies.push_back(std::move(dependency));
                 }
-                result.dependencies[it->second].locations.push_back({ canonical, lineNumber });
+                result.dependencies[it->second].locations.push_back({ canonical, codeLineNumber });
             }
         }
 
@@ -857,11 +917,148 @@ struct Scanner {
             std::string macroName;
             MacroDefinition definition;
             if (parseDefine(line.text, macroName, definition, canonical, line.firstLine)) {
-                macros[macroName] = std::move(definition);
+                macros[macroName] = definition;
+                macroDefinitions[macroName].push_back(std::move(definition));
             }
         }
     }
 };
+
+
+struct PreprocessorLineMarker {
+    std::size_t line = 1;
+    std::filesystem::path file;
+    bool pseudoFile = false;
+};
+
+std::optional<PreprocessorLineMarker> parsePreprocessorLineMarker(const std::string& line)
+{
+    std::string_view view(line);
+    const std::size_t first = view.find_first_not_of(" \t");
+    if (first == std::string_view::npos || view[first] != '#') return std::nullopt;
+    view.remove_prefix(first + 1);
+    const std::size_t directiveStart = view.find_first_not_of(" \t");
+    if (directiveStart == std::string_view::npos) return std::nullopt;
+    view.remove_prefix(directiveStart);
+    if (startsWith(view, "line")) {
+        view.remove_prefix(4);
+    }
+    const std::size_t numberStart = view.find_first_not_of(" \t");
+    if (numberStart == std::string_view::npos) return std::nullopt;
+    view.remove_prefix(numberStart);
+    std::size_t numberEnd = 0;
+    while (numberEnd < view.size() && view[numberEnd] >= '0' && view[numberEnd] <= '9') ++numberEnd;
+    if (numberEnd == 0) return std::nullopt;
+    std::size_t lineNumber = 0;
+    for (std::size_t i = 0; i < numberEnd; ++i) {
+        const unsigned digit = static_cast<unsigned>(view[i] - '0');
+        if (lineNumber > (std::numeric_limits<std::size_t>::max() - digit) / 10) return std::nullopt;
+        lineNumber = lineNumber * 10 + digit;
+    }
+    view.remove_prefix(numberEnd);
+    const std::size_t quoteStart = view.find('"');
+    if (quoteStart == std::string_view::npos) return std::nullopt;
+    view.remove_prefix(quoteStart + 1);
+    std::string fileText;
+    bool escaped = false;
+    bool closed = false;
+    for (const char c : view) {
+        if (escaped) {
+            fileText.push_back(c);
+            escaped = false;
+        } else if (c == '\\') {
+            escaped = true;
+        } else if (c == '"') {
+            closed = true;
+            break;
+        } else {
+            fileText.push_back(c);
+        }
+    }
+    if (!closed || fileText.empty()) return std::nullopt;
+
+    const bool pseudoFile = fileText.size() >= 2 && fileText.front() == '<' && fileText.back() == '>';
+    if (pseudoFile) {
+        return PreprocessorLineMarker{ lineNumber, std::filesystem::path(fileText), true };
+    }
+
+    std::filesystem::path file(fileText);
+    std::error_code ec;
+    if (!file.is_absolute()) {
+        file = std::filesystem::absolute(file, ec);
+        if (ec) return std::nullopt;
+    }
+    auto canonical = std::filesystem::canonical(file, ec);
+    if (!ec) file = std::move(canonical);
+    else file = file.lexically_normal();
+    return PreprocessorLineMarker{ lineNumber, std::move(file), false };
+}
+
+std::string sourceLocationKey(const std::filesystem::path& file, std::size_t line)
+{
+    return file.lexically_normal().generic_string() + "#" + std::to_string(line);
+}
+
+struct ActiveIncludeFrame {
+    std::filesystem::path parentFile;
+    std::filesystem::path childFile;
+    std::size_t includeLine = 0;
+};
+
+std::optional<std::pair<std::size_t, std::string>> parseDependencyProbeLine(const std::string& line)
+{
+    const std::string cleaned = trim(line);
+    constexpr std::string_view prefix = "__MUCK_DEPENDENCY_VALUE_";
+    if (!startsWith(cleaned, prefix)) return std::nullopt;
+    std::string_view view(cleaned);
+    view.remove_prefix(prefix.size());
+    std::size_t numberEnd = 0;
+    while (numberEnd < view.size() && view[numberEnd] >= '0' && view[numberEnd] <= '9') ++numberEnd;
+    if (numberEnd == 0 || view.substr(numberEnd, 2) != "__") return std::nullopt;
+    std::size_t index = 0;
+    for (std::size_t i = 0; i < numberEnd; ++i) {
+        const unsigned digit = static_cast<unsigned>(view[i] - '0');
+        if (index > (std::numeric_limits<std::size_t>::max() - digit) / 10) return std::nullopt;
+        index = index * 10 + digit;
+    }
+    view.remove_prefix(numberEnd + 2);
+    return std::make_pair(index, trim(view));
+}
+
+std::optional<std::int64_t> evaluatePreprocessedInteger(std::string_view expression)
+{
+    const std::unordered_map<std::string, MacroDefinition> noMacros;
+    std::unordered_set<std::string> resolving;
+    IntegerExpressionParser parser(expression, noMacros, resolving);
+    return parser.parse();
+}
+
+void removeInactiveIncludeWarning(FissionScriptDependencyAnalysis& analysis,
+    const FissionScriptInclude& include)
+{
+    std::string warning;
+    switch (include.status) {
+    case FissionScriptInclude::Status::Resolved:
+        return;
+    case FissionScriptInclude::Status::Missing:
+        warning = "Missing include '" + include.requestedPath + "' referenced by "
+            + include.includingFile.generic_string();
+        break;
+    case FissionScriptInclude::Status::Ambiguous:
+        warning = "Ambiguous include '" + include.requestedPath + "' from "
+            + include.includingFile.generic_string();
+        break;
+    case FissionScriptInclude::Status::OutsideSourceRoots:
+        warning = "Include '" + include.requestedPath + "' escapes the configured source roots.";
+        break;
+    case FissionScriptInclude::Status::UnsupportedDirective:
+        warning = "Only literal quoted or angled include paths can be analyzed in "
+            + include.includingFile.generic_string();
+        break;
+    }
+    analysis.warnings.erase(std::remove(analysis.warnings.begin(), analysis.warnings.end(), warning),
+        analysis.warnings.end());
+}
 
 } // namespace
 
@@ -908,19 +1105,195 @@ FissionScriptDependencyAnalysis FissionScriptDependencyAnalyzer::analyze(
     scanner.result.sourceReadable = scanner.visited.contains(canonicalSource.generic_string());
 
     for (auto& dependency : scanner.result.dependencies) {
-        const auto definition = scanner.macros.find(dependency.symbol);
-        if (definition != scanner.macros.end()) {
-            dependency.definitionExpression = definition->second.expression;
-            dependency.definitionFile = definition->second.file;
-            dependency.definitionLine = definition->second.line;
-            dependency.numericValue = evaluateMacro(dependency.symbol, scanner.macros);
+        const auto definitions = scanner.macroDefinitions.find(dependency.symbol);
+        if (definitions != scanner.macroDefinitions.end() && !definitions->second.empty()) {
+            const auto& candidates = definitions->second;
+            const bool oneDefinition = candidates.size() == 1;
+            const bool equivalentDefinitions = std::all_of(candidates.begin() + 1, candidates.end(),
+                [&candidates](const MacroDefinition& candidate) {
+                    return candidate.expression == candidates.front().expression;
+                });
+            if (oneDefinition || equivalentDefinitions) {
+                dependency.definitionExpression = candidates.front().expression;
+                dependency.definitionFile = candidates.front().file;
+                dependency.definitionLine = candidates.front().line;
+            } else {
+                dependency.definitionLocationAmbiguous = true;
+            }
         }
+        dependency.numericValue = evaluateMacro(dependency.symbol, scanner.macros);
     }
 
     std::sort(scanner.result.dependencies.begin(), scanner.result.dependencies.end(),
         [](const auto& left, const auto& right) { return left.symbol < right.symbol; });
     scanner.result.complete = scanner.result.sourceReadable && scanner.result.warnings.empty();
     return scanner.result;
+}
+
+
+FissionScriptDependencyAnalysis FissionScriptDependencyAnalyzer::analyzePreprocessed(
+    const std::filesystem::path& sourceFile,
+    const std::filesystem::path& sourceRoot,
+    const std::vector<std::filesystem::path>& additionalIncludeRoots,
+    const std::vector<std::string>& probeSymbols,
+    const std::string& preprocessedOutput,
+    const FissionScriptDependencyAnalysisOptions& options)
+{
+    FissionScriptDependencyAnalysis analysis = analyze(sourceFile, sourceRoot, additionalIncludeRoots, options);
+    analysis.preprocessingAttempted = true;
+    if (preprocessedOutput.empty()) {
+        addWarning(analysis, "The bundled SSL preprocessor returned empty output.");
+        return analysis;
+    }
+
+    std::unordered_set<std::string> activeCodeLocations;
+    std::unordered_set<std::string> activeFiles;
+    std::unordered_set<std::string> preprocessedFiles;
+    std::unordered_set<std::string> knownSourceFiles;
+    std::unordered_set<std::string> warnedUnknownFiles;
+    knownSourceFiles.insert(analysis.sourceFile.generic_string());
+    for (const auto& include : analysis.includes) {
+        knownSourceFiles.insert(include.includingFile.generic_string());
+        if (!include.resolvedFile.empty()) knownSourceFiles.insert(include.resolvedFile.generic_string());
+    }
+    std::filesystem::path wrapperFile;
+    std::set<std::tuple<std::string, std::size_t, std::string>> activeIncludeEdges;
+    std::unordered_map<std::size_t, std::string> probeExpressions;
+    std::vector<ActiveIncludeFrame> includeStack;
+    std::filesystem::path currentFile;
+    std::size_t currentLine = 1;
+    std::istringstream input(preprocessedOutput);
+    std::string line;
+    bool sawSourceLocation = false;
+
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (const auto marker = parsePreprocessorLineMarker(line)) {
+            if (marker->pseudoFile) {
+                currentFile.clear();
+                currentLine = marker->line;
+                continue;
+            }
+            const std::filesystem::path nextFile = marker->file;
+            if (!currentFile.empty() && currentFile != nextFile) {
+                if (!includeStack.empty()
+                    && includeStack.back().parentFile == nextFile
+                    && includeStack.back().childFile == currentFile) {
+                    const auto frame = includeStack.back();
+                    includeStack.pop_back();
+                    activeIncludeEdges.emplace(frame.parentFile.generic_string(),
+                        frame.includeLine, frame.childFile.generic_string());
+                } else {
+                    const auto include = std::find_if(analysis.includes.begin(), analysis.includes.end(),
+                        [&currentFile, &nextFile, &currentLine](const FissionScriptInclude& candidate) {
+                            return candidate.status == FissionScriptInclude::Status::Resolved
+                                && candidate.includingFile == currentFile
+                                && candidate.resolvedFile == nextFile
+                                && candidate.line == currentLine;
+                        });
+                    if (include != analysis.includes.end()) {
+                        includeStack.push_back({ currentFile, nextFile, currentLine });
+                    }
+                }
+            }
+            currentFile = nextFile;
+            currentLine = marker->line;
+            const std::string currentFileKey = currentFile.generic_string();
+            if (knownSourceFiles.contains(currentFileKey)) {
+                preprocessedFiles.insert(currentFileKey);
+                sawSourceLocation = true;
+            } else if (wrapperFile.empty()) {
+                // The first non-source marker is the temporary wrapper generated by
+                // MUCK. It is an implementation detail, not an external dependency.
+                wrapperFile = currentFile;
+            } else if (currentFile != wrapperFile && warnedUnknownFiles.insert(currentFileKey).second) {
+                addWarning(analysis, "The compiler preprocessor traversed an include outside the analyzed source tree: "
+                    + currentFile.generic_string());
+            }
+            continue;
+        }
+
+        if (const auto probe = parseDependencyProbeLine(line)) {
+            probeExpressions[probe->first] = probe->second;
+        } else if (!currentFile.empty() && !trim(line).empty()) {
+            const std::string cleaned = trim(line);
+            if ((cleaned.empty() || cleaned.front() != '#')
+                && knownSourceFiles.contains(currentFile.generic_string())) {
+                activeCodeLocations.insert(sourceLocationKey(currentFile, currentLine));
+                activeFiles.insert(currentFile.generic_string());
+            }
+        }
+        ++currentLine;
+    }
+
+    if (!sawSourceLocation) {
+        addWarning(analysis, "The preprocessed output did not contain source file locations; active references could not be mapped safely.");
+        return analysis;
+    }
+
+    analysis.preprocessingSucceeded = true;
+    analysis.conditionalCompilationEvaluated = true;
+    analysis.activeFilesVisited = activeFiles.size();
+
+    for (auto& include : analysis.includes) {
+        const auto key = std::make_tuple(include.includingFile.generic_string(), include.line,
+            include.resolvedFile.generic_string());
+        const bool edgeWasObserved = activeIncludeEdges.contains(key);
+        const bool includedFileWasObserved = !include.resolvedFile.empty()
+            && preprocessedFiles.contains(include.resolvedFile.generic_string());
+        if (edgeWasObserved) {
+            include.activityKnown = true;
+            include.active = true;
+        } else if (include.status == FissionScriptInclude::Status::Resolved && includedFileWasObserved) {
+            // The compiler confirms this file participated, but its exact parent edge
+            // was not represented by a line-marker transition (for example #pragma once).
+            include.activityKnown = false;
+            include.active = true;
+        } else {
+            // A successful preprocessor pass cannot have traversed a missing or
+            // ambiguous include. If no marker for this resolved file was emitted,
+            // this literal directive belonged to an inactive conditional branch.
+            include.activityKnown = true;
+            include.active = false;
+            removeInactiveIncludeWarning(analysis, include);
+        }
+    }
+
+    for (auto& dependency : analysis.dependencies) {
+        dependency.locations.erase(std::remove_if(dependency.locations.begin(), dependency.locations.end(),
+            [&activeCodeLocations](const FissionScriptDependencyLocation& location) {
+                return !activeCodeLocations.contains(sourceLocationKey(location.file, location.line));
+            }), dependency.locations.end());
+    }
+    analysis.dependencies.erase(std::remove_if(analysis.dependencies.begin(), analysis.dependencies.end(),
+        [](const FissionScriptDependencyReference& dependency) { return dependency.locations.empty(); }),
+        analysis.dependencies.end());
+
+    for (auto& dependency : analysis.dependencies) {
+        dependency.numericValue.reset();
+    }
+
+    for (std::size_t index = 0; index < probeSymbols.size(); ++index) {
+        const auto expression = probeExpressions.find(index);
+        if (expression == probeExpressions.end()) continue;
+        const auto dependency = std::find_if(analysis.dependencies.begin(), analysis.dependencies.end(),
+            [&probeSymbols, index](const FissionScriptDependencyReference& candidate) {
+                return candidate.symbol == probeSymbols[index];
+            });
+        if (dependency == analysis.dependencies.end()) continue;
+        dependency->numericValue = evaluatePreprocessedInteger(expression->second);
+        if (!dependency->numericValue && dependency->definitionExpression.empty()) {
+            dependency->definitionExpression = expression->second;
+        }
+    }
+
+    const bool activeIncludesResolved = std::all_of(analysis.includes.begin(), analysis.includes.end(),
+        [](const FissionScriptInclude& include) {
+            return !include.activityKnown || !include.active
+                || include.status == FissionScriptInclude::Status::Resolved;
+        });
+    analysis.complete = analysis.sourceReadable && activeIncludesResolved && analysis.warnings.empty();
+    return analysis;
 }
 
 const char* fissionScriptDependencyKindName(FissionScriptDependencyKind kind) noexcept

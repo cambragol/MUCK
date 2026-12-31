@@ -85,6 +85,7 @@
 #include "ui/QtDialogs.h"
 #include "ui/ExternalEditorLauncher.h"
 #include "ui/ScriptSourceService.h"
+#include "ui/FissionScriptCompiler.h"
 #include "reader/lst/LstReader.h"
 #include "format/lst/Lst.h"
 #include "format/msg/Msg.h"
@@ -5313,10 +5314,30 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         if (sourceAvailable && !sourceDiskPath.empty()) {
             std::vector<std::filesystem::path> additionalRoots =
                 _settings ? _settings->getScriptSourcePaths() : std::vector<std::filesystem::path>{};
-            const auto analysis = fission::FissionScriptDependencyAnalyzer::analyze(
-                sourceDiskPath,
-                sourceRootPath.empty() ? sourceDiskPath.parent_path() : sourceRootPath,
-                additionalRoots);
+            const std::filesystem::path effectiveSourceRoot = sourceRootPath.empty()
+                ? sourceDiskPath.parent_path() : sourceRootPath;
+            auto rawAnalysis = fission::FissionScriptDependencyAnalyzer::analyze(
+                sourceDiskPath, effectiveSourceRoot, additionalRoots);
+            std::vector<std::string> probeSymbols;
+            probeSymbols.reserve(rawAnalysis.dependencies.size());
+            for (const auto& dependency : rawAnalysis.dependencies) {
+                probeSymbols.push_back(dependency.symbol);
+            }
+
+            std::vector<std::filesystem::path> preprocessorIncludeRoots{ effectiveSourceRoot };
+            preprocessorIncludeRoots.insert(preprocessorIncludeRoots.end(), additionalRoots.begin(), additionalRoots.end());
+            const auto preprocessed = FissionScriptCompiler::preprocessForDependencyAnalysis(
+                sourceDiskPath, preprocessorIncludeRoots, probeSymbols);
+            fission::FissionScriptDependencyAnalysis analysis;
+            if (preprocessed.success) {
+                analysis = fission::FissionScriptDependencyAnalyzer::analyzePreprocessed(
+                    sourceDiskPath, effectiveSourceRoot, additionalRoots, probeSymbols, preprocessed.output);
+            } else {
+                analysis = std::move(rawAnalysis);
+                analysis.preprocessingAttempted = true;
+                analysis.warnings.push_back("Bundled sslc preprocessing failed: " + preprocessed.error);
+                analysis.complete = false;
+            }
 
             const auto displaySourcePath = [&analysis](const std::filesystem::path& path) {
                 const auto relative = path.lexically_relative(analysis.sourceRoot);
@@ -5324,14 +5345,52 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                     relative.empty() ? path.generic_string() : relative.generic_string());
             };
             QStringList detailLines;
+            const auto activeIncludeCount = static_cast<qulonglong>(std::count_if(
+                analysis.includes.begin(), analysis.includes.end(), [](const auto& include) {
+                    return !include.activityKnown || include.active;
+                }));
+            const auto hasDirectUse = [&analysis](const auto& dependency) {
+                return std::any_of(dependency.locations.begin(), dependency.locations.end(),
+                    [&analysis](const auto& location) { return location.file == analysis.sourceFile; });
+            };
+            const auto hasIncludedUse = [&analysis](const auto& dependency) {
+                return std::any_of(dependency.locations.begin(), dependency.locations.end(),
+                    [&analysis](const auto& location) { return location.file != analysis.sourceFile; });
+            };
+            const auto directOnlyCount = static_cast<qulonglong>(std::count_if(
+                analysis.dependencies.begin(), analysis.dependencies.end(), [&](const auto& dependency) {
+                    return hasDirectUse(dependency) && !hasIncludedUse(dependency);
+                }));
+            const auto includedOnlyCount = static_cast<qulonglong>(std::count_if(
+                analysis.dependencies.begin(), analysis.dependencies.end(), [&](const auto& dependency) {
+                    return !hasDirectUse(dependency) && hasIncludedUse(dependency);
+                }));
+            const auto sharedUseCount = static_cast<qulonglong>(std::count_if(
+                analysis.dependencies.begin(), analysis.dependencies.end(), [&](const auto& dependency) {
+                    return hasDirectUse(dependency) && hasIncludedUse(dependency);
+                }));
             detailLines << tr("Read-only SSL dependency scan")
-                << tr("Files inspected: %1").arg(static_cast<qulonglong>(analysis.filesVisited))
-                << tr("Include directives: %1").arg(static_cast<qulonglong>(analysis.includes.size()))
-                << tr("Resource symbols: %1").arg(static_cast<qulonglong>(analysis.dependencies.size()))
-                << (analysis.complete ? tr("Literal include tree: complete") : tr("Literal include tree: incomplete"))
-                << (analysis.hasConditionalCompilation
-                    ? tr("Conditional compilation: present; #if branches have not been evaluated.")
-                    : tr("Conditional compilation: no conditional directives found."))
+                << tr("Files inspected: %1").arg(static_cast<qulonglong>(analysis.filesVisited));
+            if (analysis.preprocessingSucceeded) {
+                detailLines << tr("Files contributing active code: %1")
+                    .arg(static_cast<qulonglong>(analysis.activeFilesVisited));
+            }
+            detailLines << (analysis.preprocessingSucceeded
+                    ? tr("Include directives: %1 (%2 active)")
+                        .arg(static_cast<qulonglong>(analysis.includes.size())).arg(activeIncludeCount)
+                    : tr("Include directives: %1 (%2 potentially active)")
+                        .arg(static_cast<qulonglong>(analysis.includes.size())).arg(activeIncludeCount))
+                << (analysis.preprocessingSucceeded
+                    ? tr("Active resource symbols: %1 (%2 script-only, %3 included-code-only, %4 in both)")
+                        .arg(static_cast<qulonglong>(analysis.dependencies.size()))
+                        .arg(directOnlyCount).arg(includedOnlyCount).arg(sharedUseCount)
+                    : tr("Unfiltered resource candidates: %1").arg(static_cast<qulonglong>(analysis.dependencies.size())))
+                << (analysis.complete ? tr("Active include tree: complete") : tr("Active include tree: incomplete"))
+                << (analysis.conditionalCompilationEvaluated
+                    ? tr("Conditional compilation: evaluated by bundled sslc.")
+                    : (analysis.hasConditionalCompilation
+                        ? tr("Conditional compilation: present; preprocessing was unavailable.")
+                        : tr("Conditional compilation: no conditional directives found.")))
                 << tr("Target compatibility: not evaluated.");
 
             if (!analysis.includes.empty()) {
@@ -5342,22 +5401,28 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                         .arg(displaySourcePath(include.includingFile))
                         .arg(static_cast<qulonglong>(include.line));
                     QString state;
-                    switch (include.status) {
-                    case fission::FissionScriptInclude::Status::Resolved:
-                        state = tr("Resolved: %1").arg(displaySourcePath(include.resolvedFile));
-                        break;
-                    case fission::FissionScriptInclude::Status::Missing:
-                        state = tr("Missing");
-                        break;
-                    case fission::FissionScriptInclude::Status::Ambiguous:
-                        state = tr("Ambiguous");
-                        break;
-                    case fission::FissionScriptInclude::Status::OutsideSourceRoots:
-                        state = tr("Outside allowed source roots");
-                        break;
-                    case fission::FissionScriptInclude::Status::UnsupportedDirective:
-                        state = tr("Unsupported include directive");
-                        break;
+                    if (include.activityKnown && !include.active) {
+                        state = tr("Inactive in the compiler-selected conditional branch");
+                    } else {
+                        switch (include.status) {
+                        case fission::FissionScriptInclude::Status::Resolved:
+                            state = include.activityKnown
+                                ? tr("Active; resolved: %1").arg(displaySourcePath(include.resolvedFile))
+                                : tr("Resolved: %1").arg(displaySourcePath(include.resolvedFile));
+                            break;
+                        case fission::FissionScriptInclude::Status::Missing:
+                            state = tr("Missing");
+                            break;
+                        case fission::FissionScriptInclude::Status::Ambiguous:
+                            state = tr("Ambiguous");
+                            break;
+                        case fission::FissionScriptInclude::Status::OutsideSourceRoots:
+                            state = tr("Outside allowed source roots");
+                            break;
+                        case fission::FissionScriptInclude::Status::UnsupportedDirective:
+                            state = tr("Unsupported include directive");
+                            break;
+                        }
                     }
                     detailLines << QStringLiteral("  %1: include \"%2\" - %3")
                         .arg(includeLocation, requested, state);
@@ -5372,28 +5437,40 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                         : (dependency.definitionExpression.empty()
                             ? tr("definition not found")
                             : QString::fromStdString(dependency.definitionExpression));
-                    const QString useLocation = dependency.locations.empty()
-                        ? QString()
-                        : QStringLiteral("%1:%2")
-                            .arg(displaySourcePath(dependency.locations.front().file))
-                            .arg(static_cast<qulonglong>(dependency.locations.front().line));
-                    const QString definitionLocation = dependency.definitionFile.empty()
-                        ? tr("definition not found")
-                        : QStringLiteral("%1:%2")
-                            .arg(displaySourcePath(dependency.definitionFile))
-                            .arg(static_cast<qulonglong>(dependency.definitionLine));
+                    QStringList useLocations;
+                    for (const auto& location : dependency.locations) {
+                        const QString origin = location.file == analysis.sourceFile
+                            ? tr("script") : tr("included code");
+                        useLocations << QStringLiteral("%1 %2:%3")
+                            .arg(origin, displaySourcePath(location.file))
+                            .arg(static_cast<qulonglong>(location.line));
+                        if (useLocations.size() == 4) break;
+                    }
+                    const std::size_t displayedLocationCount = static_cast<std::size_t>(useLocations.size());
+                    if (dependency.locations.size() > displayedLocationCount) {
+                        useLocations << tr("and %1 more use locations")
+                            .arg(static_cast<qulonglong>(dependency.locations.size() - displayedLocationCount));
+                    }
+                    const QString definitionLocation = dependency.definitionLocationAmbiguous
+                        ? tr("multiple conditional definitions")
+                        : dependency.definitionFile.empty()
+                            ? tr("definition not found")
+                            : QStringLiteral("%1:%2")
+                                .arg(displaySourcePath(dependency.definitionFile))
+                                .arg(static_cast<qulonglong>(dependency.definitionLine));
                     detailLines << QStringLiteral("  %1: %2 = %3 [used at %4; defined at %5]")
                         .arg(QString::fromLatin1(fission::fissionScriptDependencyKindName(dependency.kind)),
-                            QString::fromStdString(dependency.symbol), value, useLocation, definitionLocation);
+                            QString::fromStdString(dependency.symbol), value,
+                            useLocations.join(QStringLiteral(", ")), definitionLocation);
                 }
             }
             for (const auto& warning : analysis.warnings) {
                 detailLines << tr("Warning: %1").arg(QString::fromStdString(warning));
             }
             dependencyDetails = detailLines.join(QLatin1Char('\n'));
-            sourceStatus += analysis.complete
-                ? tr("\n\nThe SSL include tree was scanned. This is a source-side inventory only; target compatibility has not yet been evaluated.")
-                : tr("\n\nThe SSL source was found, but its include tree could not be fully scanned. See Details for missing or ambiguous includes.");
+            sourceStatus += analysis.preprocessingSucceeded
+                ? tr("\n\nThe source was preprocessed with bundled sslc. The report now lists resource references from active code only; target compatibility has not yet been evaluated.")
+                : tr("\n\nThe source was found, but compiler-aware preprocessing did not complete. Resource candidates are therefore unfiltered. See Details for diagnostics.");
         } else if (sourceAvailable) {
             dependencyDetails = tr("The source file is available through a read-only archive mount. Native source-tree analysis is not available for this location yet.");
             sourceStatus += tr("\n\nSource-side dependency analysis is unavailable for this archive-only copy.");

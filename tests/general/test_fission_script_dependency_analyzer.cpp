@@ -43,7 +43,10 @@ TEST_CASE("FISSION SSL dependency analysis follows nested includes case-insensit
         "#define GVAR_HOLODISK_STAGE 0x1002\n"
         "#define MAP_HOLODISK_SITE (200 + 3)\n"
         "#define SID_HOLODISK_HELPER 41\n"
+        "#define SCRIPT_AFCaptan 793\n"
         "#define MSG_HOLODISK_ENTRY 0x2007\n"
+        "#define UNUSED_MULTILINE_ALIAS \\\n"
+        "    GVAR_FROM_MACRO_CONTINUATION\n"
         "#ifdef FISSION_SONORA\n"
         "#define CONDITIONAL_TEST 1\n"
         "#endif\n");
@@ -62,6 +65,7 @@ TEST_CASE("FISSION SSL dependency analysis follows nested includes case-insensit
         "    map_var(MVAR_HOLODISK_STATE);\n"
         "    load_map(MAP_HOLODISK_SITE);\n"
         "    exec_script(SID_HOLODISK_HELPER);\n"
+        "    exec_script(SCRIPT_AFCaptan);\n"
         "    message_str(MSG_HOLODISK_ENTRY);\n"
         "    set_ai_packet(AIPACKET_HOLODISK_GUARD);\n"
         "    display_msg(\"GVAR_NOT_A_REFERENCE\");\n"
@@ -74,7 +78,7 @@ TEST_CASE("FISSION SSL dependency analysis follows nested includes case-insensit
     REQUIRE(analysis.includes.size() == 2);
     CHECK(analysis.includes[0].status == geck::fission::FissionScriptInclude::Status::Resolved);
     CHECK(analysis.includes[1].status == geck::fission::FissionScriptInclude::Status::Resolved);
-    CHECK(analysis.dependencies.size() == 7);
+    CHECK(analysis.dependencies.size() == 8);
     CHECK(analysis.hasConditionalCompilation);
 
     const auto* pid = findDependency(analysis, "PID_HOLO_DISK");
@@ -82,6 +86,13 @@ TEST_CASE("FISSION SSL dependency analysis follows nested includes case-insensit
     REQUIRE(pid->numericValue.has_value());
     CHECK(*pid->numericValue == 0x01001005);
     CHECK(pid->definitionExpression == "(BASE_PID + 5)");
+    CHECK(findDependency(analysis, "PID_from_GVAR") == nullptr);
+
+    const auto* script = findDependency(analysis, "SCRIPT_AFCaptan");
+    REQUIRE(script != nullptr);
+    CHECK(script->kind == geck::fission::FissionScriptDependencyKind::Script);
+    REQUIRE(script->numericValue.has_value());
+    CHECK(*script->numericValue == 793);
 
     const auto* gvar = findDependency(analysis, "GVAR_HOLODISK_STAGE");
     REQUIRE(gvar != nullptr);
@@ -95,6 +106,7 @@ TEST_CASE("FISSION SSL dependency analysis follows nested includes case-insensit
 
     CHECK(findDependency(analysis, "PID_COMMENT_ONLY") == nullptr);
     CHECK(findDependency(analysis, "GVAR_NOT_A_REFERENCE") == nullptr);
+    CHECK(findDependency(analysis, "GVAR_FROM_MACRO_CONTINUATION") == nullptr);
     fs::remove_all(base);
 }
 
@@ -163,5 +175,69 @@ TEST_CASE("FISSION SSL dependency analysis reports missing and ambiguous include
         SUCCEED("Case-only duplicate paths cannot be represented on this filesystem.");
     }
 
+    fs::remove_all(base);
+}
+
+TEST_CASE("FISSION SSL dependency analysis filters inactive code and uses compiler macro values", "[ssl][fission][dependency][preprocessed]")
+{
+    const fs::path base = fs::path{ GECK_TEST_TMP_DIR } / "fission_ssl_dependency_preprocessed";
+    fs::remove_all(base);
+    const fs::path root = base / "source";
+    const fs::path source = root / "main.ssl";
+    const fs::path header = root / "headers" / "ids.h";
+
+    writeFile(header,
+        "#define GVAR_ACTIVE 42\n"
+        "#define GVAR_INACTIVE 99\n"
+        "#define GVAR_UNUSED 77\n");
+    writeFile(source,
+        "#define ENABLED 1\n"
+        "#include \"headers/ids.h\"\n"
+        "#ifdef ENABLED\n"
+        "procedure start begin\n"
+        "    global_var(GVAR_ACTIVE);\n"
+        "    helper(PID_from_GVAR);\n"
+        "end\n"
+        "#else\n"
+        "procedure start begin\n"
+        "    global_var(GVAR_INACTIVE);\n"
+        "end\n"
+        "#endif\n");
+
+    const std::vector<std::string> probes{
+        "GVAR_ACTIVE", "GVAR_INACTIVE", "GVAR_UNUSED"
+    };
+    const std::string preprocessed =
+        "#line 1 \"dependency_scan.ssl\"\n"
+        "#line 1 \"" + source.generic_string() + "\"\n"
+        "#line 2 \"" + source.generic_string() + "\"\n"
+        "#line 1 \"" + header.generic_string() + "\"\n"
+        "#line 3 \"" + source.generic_string() + "\"\n"
+        "#line 4 \"" + source.generic_string() + "\"\n"
+        "procedure start begin\n"
+        "global_var( 42 );\n"
+        "helper(PID_from_GVAR);\n"
+        "end\n"
+        "#line 2 \"dependency_scan.ssl\"\n"
+        "__MUCK_DEPENDENCY_VALUE_0__ 42\n"
+        "__MUCK_DEPENDENCY_VALUE_1__ 99\n"
+        "__MUCK_DEPENDENCY_VALUE_2__ 77\n";
+
+    const auto analysis = FissionScriptDependencyAnalyzer::analyzePreprocessed(
+        source, root, {}, probes, preprocessed);
+    CHECK(analysis.sourceReadable);
+    CHECK(analysis.preprocessingSucceeded);
+    CHECK(analysis.conditionalCompilationEvaluated);
+    CHECK(analysis.hasConditionalCompilation);
+    CHECK(analysis.complete);
+    REQUIRE(analysis.includes.size() == 1);
+    CHECK(analysis.includes.front().activityKnown);
+    CHECK(analysis.includes.front().active);
+    REQUIRE(analysis.dependencies.size() == 1);
+    CHECK(analysis.dependencies.front().symbol == "GVAR_ACTIVE");
+    REQUIRE(analysis.dependencies.front().numericValue.has_value());
+    CHECK(*analysis.dependencies.front().numericValue == 42);
+    CHECK(analysis.dependencies.front().locations.size() == 1);
+    CHECK(analysis.dependencies.front().locations.front().line == 5);
     fs::remove_all(base);
 }
