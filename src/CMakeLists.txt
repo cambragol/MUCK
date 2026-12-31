@@ -34,6 +34,8 @@ set(GECK_APP_SOURCES
     ui/ScriptSourceService.cpp
     ui/FissionScriptCompiler.h
     ui/FissionScriptCompiler.cpp
+    ui/FissionScriptDiagnosticsDialog.h
+    ui/FissionScriptDiagnosticsDialog.cpp
 
     ui/FrmThumbnailGenerator.h
     ui/FrmThumbnailGenerator.cpp

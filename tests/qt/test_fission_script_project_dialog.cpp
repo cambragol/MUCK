@@ -57,17 +57,20 @@ TEST_CASE("FISSION script project dialog creates and edits project script regist
     auto* newButton = dialog.findChild<QPushButton*>(QStringLiteral("newFissionScriptButton"));
     auto* editButton = dialog.findChild<QPushButton*>(QStringLiteral("editFissionScriptPropertiesButton"));
     auto* editSourceButton = dialog.findChild<QPushButton*>(QStringLiteral("editFissionScriptSourceButton"));
+    auto* compileAllButton = dialog.findChild<QPushButton*>(QStringLiteral("compileAllFissionScriptsButton"));
     auto* removeButton = dialog.findChild<QPushButton*>(QStringLiteral("removeFissionScriptButton"));
     REQUIRE(tree != nullptr);
     REQUIRE(newButton != nullptr);
     REQUIRE(editButton != nullptr);
     REQUIRE(editSourceButton != nullptr);
+    REQUIRE(compileAllButton != nullptr);
     REQUIRE(removeButton != nullptr);
 
     CHECK(tree->columnCount() == 6);
     CHECK(tree->topLevelItemCount() == 0);
     CHECK_FALSE(editButton->isEnabled());
     CHECK_FALSE(editSourceButton->isEnabled());
+    CHECK_FALSE(compileAllButton->isEnabled());
     CHECK_FALSE(removeButton->isEnabled());
     CHECK_FALSE(dialog.changed());
 
@@ -93,6 +96,7 @@ TEST_CASE("FISSION script project dialog creates and edits project script regist
     CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("Created on Save"));
     CHECK(editButton->isEnabled());
     CHECK(editSourceButton->isEnabled());
+    CHECK(compileAllButton->isEnabled());
     CHECK(removeButton->isEnabled());
 
     bool sourceSaved = false;
@@ -171,10 +175,13 @@ TEST_CASE("FISSION script project dialog removes a registration without deleting
     constexpr int vanillaScriptCount = 200;
     FissionScriptProjectDialog dialog(projectModel, initial, vanillaScriptCount);
     auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("fissionScriptProjectTree"));
+    auto* compileAllButton = dialog.findChild<QPushButton*>(QStringLiteral("compileAllFissionScriptsButton"));
     auto* removeButton = dialog.findChild<QPushButton*>(QStringLiteral("removeFissionScriptButton"));
     REQUIRE(tree != nullptr);
+    REQUIRE(compileAllButton != nullptr);
     REQUIRE(removeButton != nullptr);
     REQUIRE(tree->topLevelItemCount() == 1);
+    CHECK(compileAllButton->isEnabled());
     const auto programIndex = project::fissionScriptIndex("remove_me", vanillaScriptCount);
     REQUIRE(programIndex.has_value());
     CHECK(tree->topLevelItem(0)->text(1) == QString::number(*programIndex));
@@ -191,6 +198,7 @@ TEST_CASE("FISSION script project dialog removes a registration without deleting
     removeButton->click();
     CHECK(confirmed);
     CHECK(tree->topLevelItemCount() == 0);
+    CHECK_FALSE(compileAllButton->isEnabled());
     saveDialog(dialog);
 
     const auto updated = dialog.takeUpdatedProject();

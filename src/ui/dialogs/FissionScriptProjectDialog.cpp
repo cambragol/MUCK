@@ -33,6 +33,8 @@
 #include <system_error>
 #include <utility>
 
+#include "ui/FissionScriptDiagnosticsDialog.h"
+
 namespace geck {
 namespace {
 
@@ -106,7 +108,7 @@ public:
 
         layout->addLayout(form);
         auto* note = new QLabel(
-            tr("MUCK creates a starter .ssl source file when you save the project. The compiled .int program is added in a later step."),
+            tr("MUCK creates a starter .ssl source file when you save the project. Use Compile or Compile All to generate .int programs once the source files are available."),
             this);
         note->setWordWrap(true);
         layout->addWidget(note);
@@ -298,10 +300,10 @@ void FissionScriptProjectDialog::updateSelection()
     if (_editButton != nullptr) _editButton->setEnabled(selected);
     if (_editSourceButton != nullptr) _editSourceButton->setEnabled(selected);
     if (_compileAllButton != nullptr) {
-        _compileAllButton->setEnabled(!_workingCopy.scripts.empty() && _pendingSourceNames.empty());
-        _compileAllButton->setToolTip(_pendingSourceNames.empty()
-            ? tr("Compile every registered script in this mod.")
-            : tr("Save the new script registrations before compiling all scripts."));
+        _compileAllButton->setEnabled(!_workingCopy.scripts.empty());
+        _compileAllButton->setToolTip(_workingCopy.scripts.empty()
+            ? tr("Add a script before compiling.")
+            : tr("Compile every registered script. Scripts without a saved .ssl source will be reported as failures."));
     }
     if (_removeButton != nullptr) _removeButton->setEnabled(selected);
 }
@@ -381,7 +383,8 @@ void FissionScriptProjectDialog::compileAllScripts()
 
     int succeeded = 0;
     int failed = 0;
-    QStringList diagnostics;
+    std::vector<FissionScriptDiagnostic> diagnostics;
+    QStringList compilerOutput;
     for (const auto& script : _workingCopy.scripts) {
         const auto result = FissionScriptCompiler::compile(_project, script.name);
         if (result.success) {
@@ -390,17 +393,18 @@ void FissionScriptProjectDialog::compileAllScripts()
             ++failed;
         }
 
-        QString entry = QStringLiteral("%1: %2")
+        diagnostics.insert(diagnostics.end(), result.diagnostics.begin(), result.diagnostics.end());
+        QString output = QStringLiteral("%1: %2")
             .arg(fromUtf8(script.name), result.success ? tr("Compiled") : tr("Failed"));
         if (!result.error.empty()) {
-            entry += QStringLiteral("\n") + QString::fromUtf8(
+            output += QStringLiteral("\n") + QString::fromUtf8(
                 result.error.data(), static_cast<qsizetype>(result.error.size()));
         }
         if (!result.output.empty()) {
-            entry += QStringLiteral("\n") + QString::fromUtf8(
+            output += QStringLiteral("\n") + QString::fromUtf8(
                 result.output.data(), static_cast<qsizetype>(result.output.size()));
         }
-        diagnostics.push_back(entry);
+        compilerOutput.push_back(output);
     }
 
     refreshScriptList(selectedScriptIndex());
@@ -408,14 +412,15 @@ void FissionScriptProjectDialog::compileAllScripts()
         Q_EMIT compiledOutputsChanged();
     }
 
-    const QString summary = tr("Compilation finished: %1 succeeded, %2 failed.")
-        .arg(succeeded).arg(failed);
-    const QString details = diagnostics.join(QStringLiteral("\n\n"));
-    if (failed == 0) {
-        QMessageBox::information(this, tr("Compile FISSION Scripts"), summary + QStringLiteral("\n\n") + details);
-    } else {
-        QMessageBox::warning(this, tr("Compile FISSION Scripts"), summary + QStringLiteral("\n\n") + details);
-    }
+    const int warningCount = static_cast<int>(std::count_if(diagnostics.begin(), diagnostics.end(),
+        [](const FissionScriptDiagnostic& diagnostic) {
+            return diagnostic.severity == FissionScriptDiagnosticSeverity::Warning;
+        }));
+    const QString summary = tr("Compilation finished: %1 succeeded, %2 failed, %3 warnings.")
+        .arg(succeeded).arg(failed).arg(warningCount);
+    FissionScriptDiagnosticsDialog dialog(summary, diagnostics,
+        compilerOutput.join(QStringLiteral("\n\n")), this);
+    dialog.exec();
 }
 
 void FissionScriptProjectDialog::removeSelectedScript()

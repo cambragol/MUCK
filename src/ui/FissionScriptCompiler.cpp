@@ -5,11 +5,14 @@
 #include <QCoreApplication>
 #include <QFile>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTemporaryFile>
+#include <QStringList>
 
 #include <filesystem>
 #include <system_error>
+#include <utility>
 
 namespace geck {
 namespace {
@@ -22,6 +25,11 @@ QString pathText(const std::filesystem::path& path)
 void setError(FissionScriptCompileResult& result, const QString& message)
 {
     result.error = message.toUtf8().toStdString();
+    FissionScriptDiagnostic diagnostic;
+    diagnostic.severity = FissionScriptDiagnosticSeverity::Error;
+    diagnostic.scriptName = result.scriptName;
+    diagnostic.message = result.error;
+    result.diagnostics.push_back(std::move(diagnostic));
 }
 
 bool safeRegularFile(const project::Project& project, const std::filesystem::path& path,
@@ -49,6 +57,47 @@ bool safeRegularFile(const project::Project& project, const std::filesystem::pat
     return true;
 }
 
+std::vector<FissionScriptDiagnostic> parseDiagnostics(const std::string& output, const std::string& scriptName)
+{
+    std::vector<FissionScriptDiagnostic> diagnostics;
+    const QString text = QString::fromUtf8(output.data(), static_cast<qsizetype>(output.size()));
+    static const QRegularExpression locationPattern(
+        QStringLiteral("^\\[(Error|Warning|Message)\\]\\s+(?:<Semantic>\\s+)?<(.+?)>:(-?\\d+)(?::(\\d+))?:\\s*(.*)$"));
+    static const QRegularExpression simpleWarningPattern(QStringLiteral("^Warning:\\s*(.*)$"));
+
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString lineText : lines) {
+        lineText.remove(QLatin1Char('\r'));
+        const auto match = locationPattern.match(lineText);
+        FissionScriptDiagnostic diagnostic;
+        diagnostic.scriptName = scriptName;
+        if (match.hasMatch()) {
+            const QString severity = match.captured(1);
+            diagnostic.severity = severity == QStringLiteral("Error")
+                ? FissionScriptDiagnosticSeverity::Error
+                : severity == QStringLiteral("Warning")
+                    ? FissionScriptDiagnosticSeverity::Warning
+                    : FissionScriptDiagnosticSeverity::Message;
+            diagnostic.file = match.captured(2).toUtf8().toStdString();
+            diagnostic.line = match.captured(3).toInt();
+            if (!match.captured(4).isEmpty()) {
+                diagnostic.column = match.captured(4).toInt();
+            }
+            diagnostic.message = match.captured(5).toUtf8().toStdString();
+            diagnostics.push_back(std::move(diagnostic));
+            continue;
+        }
+
+        const auto warningMatch = simpleWarningPattern.match(lineText);
+        if (warningMatch.hasMatch()) {
+            diagnostic.severity = FissionScriptDiagnosticSeverity::Warning;
+            diagnostic.message = warningMatch.captured(1).toUtf8().toStdString();
+            diagnostics.push_back(std::move(diagnostic));
+        }
+    }
+    return diagnostics;
+}
+
 } // namespace
 
 FissionScriptCompileResult FissionScriptCompiler::compile(
@@ -56,6 +105,7 @@ FissionScriptCompileResult FissionScriptCompiler::compile(
     const std::string& scriptName)
 {
     FissionScriptCompileResult result;
+    result.scriptName = scriptName;
     if (!project.isFissionMod()) {
         setError(result, QObject::tr("The bundled SSL compiler is only available for FISSION mod projects."));
         return result;
@@ -142,6 +192,7 @@ FissionScriptCompileResult FissionScriptCompiler::compile(
     const QByteArray standardOutput = process.readAllStandardOutput();
     const QByteArray standardError = process.readAllStandardError();
     result.output = QString::fromUtf8(standardOutput + standardError).toUtf8().toStdString();
+    result.diagnostics = parseDiagnostics(result.output, scriptName);
     if (process.exitStatus() != QProcess::NormalExit || result.exitCode != 0) {
         if (result.output.empty()) {
             setError(result, QObject::tr("The SSL compiler failed without producing diagnostics."));

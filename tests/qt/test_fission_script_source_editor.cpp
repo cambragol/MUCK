@@ -10,6 +10,7 @@
 #include <iterator>
 #include <string>
 
+#include <QDialog>
 #include <QPlainTextEdit>
 #include <QKeyEvent>
 #include <QFont>
@@ -290,6 +291,13 @@ TEST_CASE("FISSION SSL compiler builds project scripts and preserves existing by
 
     const auto failed = FissionScriptCompiler::compile(project, "compile_test");
     CHECK_FALSE(failed.success);
+    const auto errorDiagnostic = std::find_if(failed.diagnostics.begin(), failed.diagnostics.end(),
+        [](const FissionScriptDiagnostic& diagnostic) {
+            return diagnostic.severity == FissionScriptDiagnosticSeverity::Error;
+        });
+    REQUIRE(errorDiagnostic != failed.diagnostics.end());
+    CHECK(errorDiagnostic->scriptName == "compile_test");
+    CHECK(errorDiagnostic->line == 2);
     CHECK(readTextFile(*programPath) == originalBytecode);
 }
 
@@ -334,9 +342,9 @@ TEST_CASE("FISSION SSL source editor compiles from its Compile button", "[qt][pr
         });
 
     QTimer::singleShot(0, [] {
-        auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if (message != nullptr) {
-            message->accept();
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (modal != nullptr) {
+            modal->accept();
         }
     });
     compileButton->click();

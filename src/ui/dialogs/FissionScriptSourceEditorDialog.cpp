@@ -35,6 +35,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "ui/FissionScriptDiagnosticsDialog.h"
+
 namespace geck {
 namespace {
 
@@ -623,13 +625,12 @@ void FissionScriptSourceEditorDialog::compileSource()
     }
 
     const auto result = FissionScriptCompiler::compile(_project, _scriptName);
-    QString details = QString::fromUtf8(result.output.data(), static_cast<qsizetype>(result.output.size()));
+    QString compilerOutput = QString::fromUtf8(
+        result.output.data(), static_cast<qsizetype>(result.output.size()));
     if (!result.error.empty()) {
-        if (!details.isEmpty()) details += QStringLiteral("\n");
-        details += QString::fromUtf8(result.error.data(), static_cast<qsizetype>(result.error.size()));
-    }
-    if (details.isEmpty()) {
-        details = result.success ? tr("Compilation completed successfully.") : tr("Compilation failed.");
+        if (!compilerOutput.isEmpty()) compilerOutput += QStringLiteral("\n");
+        compilerOutput += QString::fromUtf8(
+            result.error.data(), static_cast<qsizetype>(result.error.size()));
     }
 
     if (result.success) {
@@ -638,10 +639,15 @@ void FissionScriptSourceEditorDialog::compileSource()
         const auto path = relative ? _project.workspace().resolveContentPath(*relative) : std::nullopt;
         _statusLabel->setText(path ? tr("Compiled successfully  %1").arg(pathText(*path))
                                    : tr("Compiled successfully."));
-        QMessageBox::information(this, tr("FISSION Script Compiled"), details);
     } else {
-        QMessageBox::warning(this, tr("FISSION Script Compilation Failed"), details);
+        _statusLabel->setText(tr("Compilation failed."));
     }
+
+    const QString summary = result.success
+        ? tr("Script '%1' compiled successfully.").arg(QString::fromStdString(_scriptName))
+        : tr("Script '%1' failed to compile.").arg(QString::fromStdString(_scriptName));
+    FissionScriptDiagnosticsDialog dialog(summary, result.diagnostics, compilerOutput, this);
+    dialog.exec();
 }
 
 } // namespace geck
