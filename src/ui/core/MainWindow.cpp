@@ -5405,6 +5405,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                     .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Missing)))
                     .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Different)))
                     .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Unverified)));
+                detailLines << tr("PRO dependency scan: %1 files inspected; %2 additional dependencies; %3.")
+                    .arg(static_cast<qulonglong>(targetCompatibility.prototypeFilesInspected))
+                    .arg(static_cast<qulonglong>(targetCompatibility.transitiveDependencyCount))
+                    .arg(targetCompatibility.prototypeScanComplete ? tr("complete") : tr("incomplete"));
             } else {
                 detailLines << tr("Target compatibility: not evaluated because compiler preprocessing did not complete.");
             }
@@ -5481,24 +5485,31 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                 }
             }
             if (targetCompatibility.evaluated && !targetCompatibility.dependencies.empty()) {
-                detailLines << QString() << tr("Target resource checks (identity-level; transitive dependencies are not yet checked):");
+                detailLines << QString() << tr("Target resource checks (direct script references and supported transitive PRO links):");
                 for (const auto& dependency : targetCompatibility.dependencies) {
                     const QString targetValue = dependency.targetValue
                         ? QStringLiteral(" -> %1").arg(static_cast<qlonglong>(*dependency.targetValue))
                         : QString();
-                    detailLines << QStringLiteral("  %1: %2 = %3%4 - %5")
+                    const QString origin = dependency.transitive
+                        ? tr(" [via %1: %2]").arg(QString::fromStdString(dependency.viaPrototype),
+                            QString::fromStdString(dependency.viaField))
+                        : tr(" [direct]");
+                    detailLines << QStringLiteral("  %1: %2 = %3%4%5 - %6")
                         .arg(QString::fromLatin1(fission::fissionScriptTargetStatusName(dependency.status)),
                             QString::fromLatin1(fission::fissionScriptDependencyKindName(dependency.kind)),
-                            QString::fromStdString(dependency.symbol), targetValue,
+                            QString::fromStdString(dependency.symbol), targetValue, origin,
                             QString::fromStdString(dependency.detail));
                 }
             }
             for (const auto& warning : analysis.warnings) {
                 detailLines << tr("Warning: %1").arg(QString::fromStdString(warning));
             }
+            for (const auto& warning : targetCompatibility.warnings) {
+                detailLines << tr("PRO scan warning: %1").arg(QString::fromStdString(warning));
+            }
             dependencyDetails = detailLines.join(QLatin1Char('\n'));
             sourceStatus += analysis.preprocessingSucceeded
-                ? tr("\n\nThe source was preprocessed with bundled sslc. The report lists active-code references and conservatively compares supported resource types with the currently mounted target. Unverified references still require manual review.")
+                ? tr("\n\nThe source was preprocessed with bundled sslc. This is a read-only analysis; no resources or remap files are written. The report follows supported links in effective PRO data, including FISSION list overrides for script SIDs and critter AI packets, weapon ammunition/projectile prototypes, and misc-item power sources. Art FIDs, prototype message text, elevator links, and other engine-specific fields are not yet part of this pass. Unverified references and incomplete PRO scans still require manual review.")
                 : tr("\n\nThe source was found, but compiler-aware preprocessing did not complete. Resource candidates are therefore unfiltered and target compatibility was not evaluated. See Details for diagnostics.");
         } else if (sourceAvailable) {
             dependencyDetails = tr("The source file is available through a read-only archive mount. Native source-tree analysis is not available for this location yet.");

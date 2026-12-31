@@ -30,11 +30,19 @@ struct FissionScriptTargetDependency {
     std::int64_t sourceValue = 0;
     std::optional<std::int64_t> targetValue;
     std::string detail;
+    std::string viaPrototype;
+    std::string viaField;
+    bool transitive = false;
 };
 
 struct FissionScriptTargetCompatibility {
     bool evaluated = false;
+    bool prototypeScanComplete = true;
+    std::size_t directDependencyCount = 0;
+    std::size_t transitiveDependencyCount = 0;
+    std::size_t prototypeFilesInspected = 0;
     std::vector<FissionScriptTargetDependency> dependencies;
+    std::vector<std::string> warnings;
 
     [[nodiscard]] std::size_t count(FissionScriptTargetStatus status) const noexcept;
 };

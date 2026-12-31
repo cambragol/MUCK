@@ -4,9 +4,12 @@
 #include "fission/FissionScriptDependencyAnalyzer.h"
 #include "fission/FissionScriptDependencyCompatibility.h"
 #include "fission/FissionIds.h"
+#include "format/map/MapScript.h"
+#include "format/pro/Pro.h"
 #include "resource/GameResources.h"
 #include "ui/FissionScriptCompiler.h"
 #include "ui/dialogs/FissionScriptSourceEditorDialog.h"
+#include "writer/pro/ProWriter.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -559,13 +562,20 @@ void writeScriptRegistryFixture(
     }
 }
 
-void writeModProtoFixture(const std::filesystem::path& root, std::string_view protoBytes)
+void writeModProtoFixture(
+    const std::filesystem::path& root,
+    std::string_view protoBytes,
+    std::string_view options = {})
 {
     std::filesystem::create_directories(root / "proto/items");
     {
         std::ofstream list(root / "proto/items/items_sonora.lst", std::ios::binary);
         REQUIRE(list.is_open());
-        list << "holodisk\n";
+        list << "holodisk";
+        if (!options.empty()) {
+            list << " " << options;
+        }
+        list << "\n";
         REQUIRE(list.good());
     }
     {
@@ -655,7 +665,287 @@ void writeMapRegistryFixture(
     REQUIRE(list.good());
 }
 
+void writePrototypeLinkFixture(const std::filesystem::path& root, uint32_t targetWeight)
+{
+    const auto protoDirectory = root / "proto/items";
+    std::filesystem::create_directories(protoDirectory);
+    {
+        std::ofstream list(protoDirectory / "items.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << "weapon.pro\n"
+             << "ammo.pro\n"
+             << "projectile.pro\n"
+             << "power_source.pro\n";
+        REQUIRE(list.good());
+    }
+
+    const auto writeItem = [&](uint32_t id, const std::string& name, Pro::ITEM_TYPE type) {
+        const auto path = protoDirectory / name;
+        Pro proto(path);
+        proto.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, id));
+        proto.commonItemData.SID = MapScript::NONE;
+        proto.commonItemData.weight = targetWeight;
+        proto.setObjectSubtypeId(static_cast<unsigned int>(type));
+        if (type == Pro::ITEM_TYPE::MISC) {
+            proto.miscData.powerTypePid = -1;
+        }
+        ProWriter writer;
+        writer.openFile(path);
+        REQUIRE(writer.write(proto));
+    };
+
+    writeItem(1, "weapon.pro", Pro::ITEM_TYPE::WEAPON);
+    writeItem(2, "ammo.pro", Pro::ITEM_TYPE::AMMO);
+    writeItem(3, "projectile.pro", Pro::ITEM_TYPE::MISC);
+    writeItem(4, "power_source.pro", Pro::ITEM_TYPE::MISC);
+
+    const auto weaponPath = protoDirectory / "weapon.pro";
+    Pro weapon(weaponPath);
+    weapon.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, 1));
+    weapon.commonItemData.SID = MapScript::NONE;
+    weapon.commonItemData.weight = targetWeight;
+    weapon.setObjectSubtypeId(static_cast<unsigned int>(Pro::ITEM_TYPE::WEAPON));
+    weapon.weaponData.ammoPID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, 2));
+    weapon.weaponData.projectilePID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, 3));
+    {
+        ProWriter writer;
+        writer.openFile(weaponPath);
+        REQUIRE(writer.write(weapon));
+    }
+
+    const auto projectilePath = protoDirectory / "projectile.pro";
+    Pro projectile(projectilePath);
+    projectile.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, 3));
+    projectile.commonItemData.SID = MapScript::NONE;
+    projectile.commonItemData.weight = targetWeight;
+    projectile.setObjectSubtypeId(static_cast<unsigned int>(Pro::ITEM_TYPE::MISC));
+    projectile.miscData.powerTypePid = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, 4));
+    {
+        ProWriter writer;
+        writer.openFile(projectilePath);
+        REQUIRE(writer.write(projectile));
+    }
+}
+
+void writeCritterPrototypeLinkFixture(const std::filesystem::path& root, uint32_t targetWeight)
+{
+    const auto protoDirectory = root / "proto/critters";
+    std::filesystem::create_directories(protoDirectory);
+    {
+        std::ofstream list(protoDirectory / "critters.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << "test_critter.pro\n";
+        REQUIRE(list.good());
+    }
+
+    const auto path = protoDirectory / "test_critter.pro";
+    Pro critter(path);
+    critter.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::CRITTER, 1));
+    critter.header.FID = 0x01000000;
+    critter.commonItemData.SID = MapScript::makeSid(
+        MapScript::ScriptType::CRITTER, static_cast<uint32_t>(fission::makeScriptIndex("siddep", 0)));
+    critter.commonItemData.weight = targetWeight;
+    critter.critterData.headFID = 0xFFFFFFFFu;
+    critter.critterData.maxHitPoints = targetWeight;
+    critter.critterData.aiPacket = static_cast<uint32_t>(
+        fission::makeCombatAiPacketNumber("sonora", "Test Packet"));
+    ProWriter writer;
+    writer.openFile(path);
+    REQUIRE(writer.write(critter));
+}
+
+void writePrototypeWithMissingLinkFixture(const std::filesystem::path& root)
+{
+    const auto protoDirectory = root / "proto/items";
+    std::filesystem::create_directories(protoDirectory);
+    {
+        std::ofstream list(protoDirectory / "items.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << "weapon.pro\n";
+        REQUIRE(list.good());
+    }
+
+    const auto path = protoDirectory / "weapon.pro";
+    Pro weapon(path);
+    weapon.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, 1));
+    weapon.commonItemData.SID = MapScript::NONE;
+    weapon.setObjectSubtypeId(static_cast<unsigned int>(Pro::ITEM_TYPE::WEAPON));
+    weapon.weaponData.ammoPID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::ITEM, 2));
+    weapon.weaponData.projectilePID = -1;
+    ProWriter writer;
+    writer.openFile(path);
+    REQUIRE(writer.write(weapon));
+}
+
 } // namespace
+
+TEST_CASE("FISSION script target compatibility follows transitive prototype links",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writePrototypeLinkFixture(sourceRoot, 1);
+    writePrototypeLinkFixture(targetRoot, 2);
+    writeCritterPrototypeLinkFixture(sourceRoot, 1);
+    writeCritterPrototypeLinkFixture(targetRoot, 2);
+    writeScriptRegistryFixture(sourceRoot, 0, "siddep", "identical-int-program");
+    writeScriptRegistryFixture(targetRoot, 0, "siddep", "identical-int-program");
+    writeModAiFixture(sourceRoot, 50);
+    writeModAiFixture(targetRoot, 50);
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference prototype;
+    prototype.symbol = "PID_TEST_WEAPON";
+    prototype.kind = fission::FissionScriptDependencyKind::Prototype;
+    prototype.numericValue = Pro::makePid(Pro::OBJECT_TYPE::ITEM, 1);
+    analysis.dependencies.push_back(prototype);
+    fission::FissionScriptDependencyReference critterReference;
+    critterReference.symbol = "PID_TEST_CRITTER";
+    critterReference.kind = fission::FissionScriptDependencyKind::Prototype;
+    critterReference.numericValue = Pro::makePid(Pro::OBJECT_TYPE::CRITTER, 1);
+    analysis.dependencies.push_back(critterReference);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "targetmod");
+    CHECK(result.evaluated);
+    CHECK(result.prototypeScanComplete);
+    CHECK(result.directDependencyCount == 2);
+    CHECK(result.prototypeFilesInspected == 5);
+    CHECK(result.transitiveDependencyCount == 5);
+    REQUIRE(result.dependencies.size() == 7);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Remappable) == 5);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Compatible) == 2);
+
+    const auto ammo = std::find_if(result.dependencies.begin(), result.dependencies.end(), [](const auto& dependency) {
+        return dependency.transitive && dependency.viaField == "weapon.ammoPID";
+    });
+    REQUIRE(ammo != result.dependencies.end());
+    CHECK(ammo->viaPrototype == "weapon");
+    CHECK(ammo->kind == fission::FissionScriptDependencyKind::Prototype);
+
+    const auto projectile = std::find_if(result.dependencies.begin(), result.dependencies.end(), [](const auto& dependency) {
+        return dependency.transitive && dependency.viaField == "weapon.projectilePID";
+    });
+    REQUIRE(projectile != result.dependencies.end());
+    CHECK(projectile->viaPrototype == "weapon");
+
+    const auto powerSource = std::find_if(result.dependencies.begin(), result.dependencies.end(), [](const auto& dependency) {
+        return dependency.transitive && dependency.viaField == "misc.powerTypePid";
+    });
+    REQUIRE(powerSource != result.dependencies.end());
+    CHECK(powerSource->viaPrototype == "projectile");
+
+    const auto script = std::find_if(result.dependencies.begin(), result.dependencies.end(), [](const auto& dependency) {
+        return dependency.transitive && dependency.viaField == "script.SID";
+    });
+    REQUIRE(script != result.dependencies.end());
+    CHECK(script->kind == fission::FissionScriptDependencyKind::Script);
+    CHECK(script->status == fission::FissionScriptTargetStatus::Compatible);
+
+    const auto aiPacket = std::find_if(result.dependencies.begin(), result.dependencies.end(), [](const auto& dependency) {
+        return dependency.transitive && dependency.viaField == "critter.aiPacket";
+    });
+    REQUIRE(aiPacket != result.dependencies.end());
+    CHECK(aiPacket->kind == fission::FissionScriptDependencyKind::CombatAi);
+    CHECK(aiPacket->status == fission::FissionScriptTargetStatus::Compatible);
+}
+
+TEST_CASE("FISSION script target compatibility proposes the incoming SSL for its own PRO SID",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeCritterPrototypeLinkFixture(sourceRoot, 1);
+    writeScriptRegistryFixture(sourceRoot, 0, "siddep", "source-int-program");
+    {
+        std::ofstream ssl(sourceRoot / "scripts" / "siddep.ssl", std::ios::binary);
+        REQUIRE(ssl.is_open());
+        ssl << "procedure start begin end\n";
+        REQUIRE(ssl.good());
+    }
+    std::filesystem::create_directories(targetRoot / "scripts");
+    {
+        std::ofstream vanilla(targetRoot / "scripts" / "scripts.lst", std::ios::binary);
+        REQUIRE(vanilla.is_open());
+        REQUIRE(vanilla.good());
+    }
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceFile = sourceRoot / "scripts" / "siddep.ssl";
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference critterReference;
+    critterReference.symbol = "PID_TEST_CRITTER";
+    critterReference.kind = fission::FissionScriptDependencyKind::Prototype;
+    critterReference.numericValue = Pro::makePid(Pro::OBJECT_TYPE::CRITTER, 1);
+    analysis.dependencies.push_back(critterReference);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "targetmod");
+    REQUIRE(result.prototypeScanComplete);
+    const auto script = std::find_if(result.dependencies.begin(), result.dependencies.end(), [](const auto& dependency) {
+        return dependency.transitive && dependency.viaField == "script.SID";
+    });
+    REQUIRE(script != result.dependencies.end());
+    CHECK(script->status == fission::FissionScriptTargetStatus::Remappable);
+    CHECK(script->targetValue == project::fissionScriptIndex("siddep", 0));
+    CHECK(script->detail.find("scripts/scripts_targetmod.lst") != std::string::npos);
+    CHECK(script->detail.find("compile the incoming SSL") != std::string::npos);
+}
+
+TEST_CASE("FISSION script target compatibility marks an unresolved transitive PRO link incomplete",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    writePrototypeWithMissingLinkFixture(sourceRoot);
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference prototype;
+    prototype.symbol = "PID_TEST_WEAPON";
+    prototype.kind = fission::FissionScriptDependencyKind::Prototype;
+    prototype.numericValue = Pro::makePid(Pro::OBJECT_TYPE::ITEM, 1);
+    analysis.dependencies.push_back(prototype);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "targetmod");
+    CHECK(result.evaluated);
+    CHECK_FALSE(result.prototypeScanComplete);
+    CHECK(result.prototypeFilesInspected == 2);
+    CHECK(result.transitiveDependencyCount == 1);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Remappable) == 1);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Unverified) == 1);
+    REQUIRE_FALSE(result.warnings.empty());
+}
 
 TEST_CASE("FISSION script target compatibility verifies identical prototype and vanilla GVAR data",
     "[qt][project][fission][scripts][dependency][compatibility]")
@@ -960,6 +1250,41 @@ TEST_CASE("FISSION script target compatibility resolves mod prototypes by identi
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Compatible);
     CHECK(result.dependencies.front().targetValue == sourceEntries.front().pid);
+}
+
+TEST_CASE("FISSION script target compatibility compares FISSION prototype overrides",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeModProtoFixture(sourceRoot, "identical-mod-prototype", "script=1");
+    writeModProtoFixture(targetRoot, "identical-mod-prototype", "script=2");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    const auto sourceEntries = source.fissionPrototypes("sonora");
+    REQUIRE(sourceEntries.size() == 1);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference prototype;
+    prototype.symbol = "PID_HOLODISK_TEST";
+    prototype.kind = fission::FissionScriptDependencyKind::Prototype;
+    prototype.numericValue = sourceEntries.front().pid;
+    analysis.dependencies.push_back(prototype);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "sonora");
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Different);
+    CHECK(result.dependencies.front().detail.find("FISSION overrides") != std::string::npos);
 }
 
 TEST_CASE("FISSION script target compatibility resolves mod GVARs by symbolic identity",

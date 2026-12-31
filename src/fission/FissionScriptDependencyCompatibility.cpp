@@ -3,15 +3,20 @@
 #include "resource/GameResources.h"
 #include "fission/FissionIds.h"
 #include "format/ai/AiPacket.h"
+#include "format/map/MapScript.h"
 #include "format/pro/Pro.h"
 #include "project/FissionProtoProject.h"
+#include "project/FissionScriptProject.h"
 
 #include <algorithm>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <limits>
+#include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 namespace geck::fission {
@@ -44,6 +49,18 @@ bool equalAsciiCaseInsensitive(std::string_view left, std::string_view right)
         };
         return lower(static_cast<unsigned char>(a)) == lower(static_cast<unsigned char>(b));
     });
+}
+
+bool sameFissionProtoOverrides(
+    const FissionProtoOverrides& left,
+    const FissionProtoOverrides& right)
+{
+    return left.fid == right.fid
+        && left.inventoryFid == right.inventoryFid
+        && left.aiPacket == right.aiPacket
+        && left.script == right.script
+        && left.maleFid == right.maleFid
+        && left.femaleFid == right.femaleFid;
 }
 
 std::optional<std::uint32_t> proposeTargetPrototypePid(
@@ -143,16 +160,18 @@ FissionScriptTargetDependency checkPrototype(
         });
         if (sameSourceMod != sameSourceModEntries.end()) {
             const auto targetBytes = target.files().readRawBytes(sameSourceMod->protoPath);
-            if (targetBytes && *targetBytes == *sourceBytes) {
+            const bool sameRuntimeSettings = sameSourceMod->messageOffset == sourceEntry->messageOffset
+                && sameFissionProtoOverrides(sameSourceMod->overrides, sourceEntry->overrides);
+            if (targetBytes && *targetBytes == *sourceBytes && sameRuntimeSettings) {
                 const auto status = sameSourceMod->pid == pid
                     ? FissionScriptTargetStatus::Compatible : FissionScriptTargetStatus::Remappable;
                 return makeResult(reference, status,
-                    "The same source mod prototype identity and byte-identical PRO data exist in the target.",
+                    "The same source mod prototype identity, byte-identical PRO data, message allocation, and FISSION overrides exist in the target.",
                     sameSourceMod->pid);
             }
-            if (sourceEntry->modName == targetModName) {
+            if (equalAsciiCaseInsensitive(sourceEntry->modName, targetModName)) {
                 return makeResult(reference, FissionScriptTargetStatus::Different,
-                    "The target already registers this prototype name in the same mod namespace, but its PRO data differs.",
+                    "The target already registers this prototype name in the same mod namespace, but its PRO data, message allocation, or FISSION overrides differ.",
                     sameSourceMod->pid);
             }
         }
@@ -411,6 +430,76 @@ FissionScriptTargetDependency checkScript(
         "The same script name and byte-identical INT program exist at a different index.", targetScript->index);
 }
 
+FissionScriptTargetDependency checkIncomingScriptRegistration(
+    const FissionScriptDependencyReference& reference,
+    resource::GameResources& source,
+    resource::GameResources& target,
+    std::string_view targetModName,
+    std::string_view incomingScriptName)
+{
+    if (!reference.numericValue || *reference.numericValue < 0
+        || *reference.numericValue > std::numeric_limits<int>::max()) {
+        return makeResult(reference, FissionScriptTargetStatus::Unverified,
+            "The SCRIPT expression is not a valid non-negative script index.");
+    }
+
+    const auto sourceScript = source.fissionScript(static_cast<int>(*reference.numericValue));
+    if (!sourceScript || sourceScript->name.empty()) {
+        return makeResult(reference, FissionScriptTargetStatus::Unverified,
+            "The source script index has no resolved script-name identity.");
+    }
+    if (incomingScriptName.empty()
+        || !equalAsciiCaseInsensitive(sourceScript->name, incomingScriptName)) {
+        return checkScript(reference, source, target);
+    }
+
+    const auto registrationPath = project::fissionScriptListRelativePath(targetModName);
+    if (!registrationPath) {
+        return makeResult(reference, FissionScriptTargetStatus::Unverified,
+            "The incoming SSL is the source script, but the target mod name cannot produce a valid FISSION script registration path.");
+    }
+
+    const auto registryReport = target.rebuildFissionScriptRegistry();
+    if (!registryReport.vanillaListFound || !registryReport.vanillaListValid
+        || !registryReport.error.empty()) {
+        return makeResult(reference, FissionScriptTargetStatus::Unverified,
+            "The incoming SSL is the source script, but the target scripts.lst registry is unavailable or invalid; a target script index cannot be proposed.");
+    }
+
+    const auto existingTargetScript = target.fissionScriptByName(sourceScript->name);
+    if (existingTargetScript) {
+        if (existingTargetScript->programAvailable) {
+            return checkScript(reference, source, target);
+        }
+        return makeResult(reference, FissionScriptTargetStatus::Remappable,
+            "The target already registers this script name but has no compiled INT program. Compile the incoming SSL to provide it.",
+            existingTargetScript->index);
+    }
+
+    const auto proposedIndex = project::fissionScriptIndex(
+        sourceScript->name, registryReport.vanillaScriptCount);
+    if (!proposedIndex) {
+        return makeResult(reference, FissionScriptTargetStatus::Unverified,
+            "The source script name or target vanilla script count cannot produce a valid FISSION script index.");
+    }
+
+    const auto occupant = target.fissionScript(*proposedIndex);
+    if (occupant) {
+        return makeResult(reference, FissionScriptTargetStatus::Different,
+            "The incoming script hashes to target index " + std::to_string(*proposedIndex)
+                + ", which is occupied by the different script '" + occupant->name
+                + "'. Rename or otherwise resolve this FISSION script-slot collision before import.",
+            *proposedIndex);
+    }
+
+    return makeResult(reference, FissionScriptTargetStatus::Remappable,
+        "This PRO references the SSL being imported. Add '" + sourceScript->name
+            + "' to '" + *registrationPath
+            + "' and compile the incoming SSL; the target script index will be "
+            + std::to_string(*proposedIndex) + ".",
+        *proposedIndex);
+}
+
 bool sameAiPacket(const geck::AiPacket& left, const geck::AiPacket& right)
 {
     return equalAsciiCaseInsensitive(left.name, right.name)
@@ -464,6 +553,211 @@ FissionScriptTargetDependency checkCombatAi(
         targetPacket->packet.packetNum);
 }
 
+struct PrototypeLinkedReference {
+    FissionScriptDependencyReference reference;
+    std::string field;
+};
+
+std::vector<PrototypeLinkedReference> prototypeLinkedReferences(
+    const Pro& proto)
+{
+    std::vector<PrototypeLinkedReference> references;
+    const auto addPrototype = [&](std::string field, std::int32_t pid) {
+        if (pid < 0) {
+            return;
+        }
+        FissionScriptDependencyReference reference;
+        reference.symbol = field;
+        reference.kind = FissionScriptDependencyKind::Prototype;
+        reference.numericValue = pid;
+        references.push_back({ std::move(reference), std::move(field) });
+    };
+    const auto addRegistryReference = [&](std::string field,
+                                          FissionScriptDependencyKind kind,
+                                          std::int64_t value) {
+        FissionScriptDependencyReference reference;
+        reference.symbol = field;
+        reference.kind = kind;
+        reference.numericValue = value;
+        references.push_back({ std::move(reference), std::move(field) });
+    };
+
+    if (proto.type() == Pro::OBJECT_TYPE::ITEM) {
+        switch (proto.itemType()) {
+        case Pro::ITEM_TYPE::WEAPON:
+            addPrototype("weapon.ammoPID", proto.weaponData.ammoPID);
+            addPrototype("weapon.projectilePID", proto.weaponData.projectilePID);
+            break;
+        case Pro::ITEM_TYPE::MISC:
+            addPrototype("misc.powerTypePid", proto.miscData.powerTypePid);
+            break;
+        case Pro::ITEM_TYPE::ARMOR:
+        case Pro::ITEM_TYPE::CONTAINER:
+        case Pro::ITEM_TYPE::DRUG:
+        case Pro::ITEM_TYPE::AMMO:
+        case Pro::ITEM_TYPE::KEY:
+            break;
+        }
+    }
+
+    switch (proto.type()) {
+    case Pro::OBJECT_TYPE::ITEM:
+    case Pro::OBJECT_TYPE::CRITTER:
+    case Pro::OBJECT_TYPE::SCENERY:
+    case Pro::OBJECT_TYPE::WALL:
+        if (proto.commonItemData.SID != MapScript::NONE) {
+            addRegistryReference("script.SID", FissionScriptDependencyKind::Script,
+                static_cast<std::int64_t>(MapScript::sidIndex(proto.commonItemData.SID)));
+        }
+        break;
+    case Pro::OBJECT_TYPE::TILE:
+    case Pro::OBJECT_TYPE::MISC:
+        break;
+    }
+
+    if (proto.type() == Pro::OBJECT_TYPE::CRITTER) {
+        addRegistryReference("critter.aiPacket", FissionScriptDependencyKind::CombatAi,
+            static_cast<std::int64_t>(proto.critterData.aiPacket));
+    }
+
+    return references;
+}
+
+void scanPrototypeDependencies(
+    const std::vector<FissionScriptDependencyReference>& directReferences,
+    resource::GameResources& source,
+    resource::GameResources& target,
+    std::string_view targetModName,
+    std::string_view incomingScriptName,
+    FissionScriptTargetCompatibility& result)
+{
+    constexpr std::size_t maximumPrototypeFiles = 4096;
+    std::deque<std::uint32_t> pending;
+    std::unordered_set<std::uint32_t> queuedOrVisited;
+    std::unordered_set<std::uint32_t> reportedPrototypePids;
+    std::set<std::pair<FissionScriptDependencyKind, std::int64_t>> reportedRegistryReferences;
+
+    for (const auto& reference : directReferences) {
+        if (reference.numericValue) {
+            reportedRegistryReferences.emplace(reference.kind, *reference.numericValue);
+        }
+        if (reference.kind != FissionScriptDependencyKind::Prototype
+            || !reference.numericValue
+            || *reference.numericValue < 0
+            || static_cast<std::uint64_t>(*reference.numericValue) > std::numeric_limits<std::uint32_t>::max()) {
+            continue;
+        }
+        const auto pid = static_cast<std::uint32_t>(*reference.numericValue);
+        reportedPrototypePids.insert(pid);
+        if (queuedOrVisited.insert(pid).second) {
+            pending.push_back(pid);
+        }
+    }
+
+    while (!pending.empty()) {
+        if (result.prototypeFilesInspected >= maximumPrototypeFiles) {
+            result.prototypeScanComplete = false;
+            result.warnings.push_back("The transitive PRO scan reached its 4096-file safety limit; remaining prototype links were not inspected.");
+            break;
+        }
+
+        const std::uint32_t pid = pending.front();
+        pending.pop_front();
+        ++result.prototypeFilesInspected;
+
+        std::filesystem::path sourcePath;
+        try {
+            sourcePath = source.protoPath(pid);
+        } catch (const std::exception& exception) {
+            result.prototypeScanComplete = false;
+            result.warnings.push_back("Could not resolve source PRO PID " + std::to_string(pid)
+                + " while scanning transitive dependencies: " + exception.what());
+            continue;
+        }
+
+        Pro* proto = nullptr;
+        try {
+            // Load through GameResources so FISSION list overrides (notably
+            // script SID and critter AI packet overrides) are reflected in the
+            // effective source prototype being analyzed.
+            proto = source.loadPro(pid);
+        } catch (const std::exception& exception) {
+            result.prototypeScanComplete = false;
+            result.warnings.push_back("Could not load source PRO '" + sourcePath.generic_string()
+                + "' while scanning transitive dependencies: " + exception.what());
+            continue;
+        }
+        if (!proto) {
+            result.prototypeScanComplete = false;
+            result.warnings.push_back("Source PRO '" + sourcePath.generic_string()
+                + "' returned no prototype data while scanning transitive dependencies.");
+            continue;
+        }
+        if (proto->type() != Pro::typeOfPid(pid)) {
+            result.prototypeScanComplete = false;
+            result.warnings.push_back("Source PRO '" + sourcePath.generic_string()
+                + "' has a type that does not match PID " + std::to_string(pid) + ".");
+            continue;
+        }
+
+        const std::string prototypeName = sourcePath.stem().string();
+        for (const auto& discovered : prototypeLinkedReferences(*proto)) {
+            if (discovered.reference.kind == FissionScriptDependencyKind::Prototype) {
+                if (!discovered.reference.numericValue
+                    || *discovered.reference.numericValue < 0
+                    || static_cast<std::uint64_t>(*discovered.reference.numericValue) > std::numeric_limits<std::uint32_t>::max()) {
+                    continue;
+                }
+                const auto linkedPid = static_cast<std::uint32_t>(*discovered.reference.numericValue);
+                if (reportedPrototypePids.insert(linkedPid).second) {
+                    auto dependency = checkPrototype(discovered.reference, source, target, targetModName);
+                    dependency.transitive = true;
+                    dependency.viaPrototype = prototypeName;
+                    dependency.viaField = discovered.field;
+                    result.dependencies.push_back(std::move(dependency));
+                    ++result.transitiveDependencyCount;
+                }
+                if (queuedOrVisited.insert(linkedPid).second) {
+                    pending.push_back(linkedPid);
+                }
+                continue;
+            }
+
+            if (!discovered.reference.numericValue) {
+                continue;
+            }
+            const auto key = std::make_pair(
+                discovered.reference.kind, *discovered.reference.numericValue);
+            if (!reportedRegistryReferences.insert(key).second) {
+                continue;
+            }
+
+            FissionScriptTargetDependency dependency;
+            switch (discovered.reference.kind) {
+            case FissionScriptDependencyKind::Script:
+                dependency = checkIncomingScriptRegistration(
+                    discovered.reference, source, target, targetModName, incomingScriptName);
+                break;
+            case FissionScriptDependencyKind::CombatAi:
+                dependency = checkCombatAi(discovered.reference, source, target);
+                break;
+            case FissionScriptDependencyKind::Prototype:
+            case FissionScriptDependencyKind::GlobalVariable:
+            case FissionScriptDependencyKind::MapVariable:
+            case FissionScriptDependencyKind::Map:
+            case FissionScriptDependencyKind::Message:
+            case FissionScriptDependencyKind::Quest:
+                continue;
+            }
+            dependency.transitive = true;
+            dependency.viaPrototype = prototypeName;
+            dependency.viaField = discovered.field;
+            result.dependencies.push_back(std::move(dependency));
+            ++result.transitiveDependencyCount;
+        }
+    }
+}
+
 } // namespace
 
 std::size_t FissionScriptTargetCompatibility::count(FissionScriptTargetStatus status) const noexcept
@@ -483,6 +777,7 @@ FissionScriptTargetCompatibility FissionScriptDependencyCompatibilityAnalyzer::a
     if (!result.evaluated) {
         return result;
     }
+    result.directDependencyCount = analysis.dependencies.size();
 
     bool targetGvarRegistryReady = true;
     const bool hasGvarReferences = std::any_of(
@@ -530,6 +825,10 @@ FissionScriptTargetCompatibility FissionScriptDependencyCompatibilityAnalyzer::a
             break;
         }
     }
+
+    const std::string incomingScriptName = analysis.sourceFile.stem().string();
+    scanPrototypeDependencies(
+        analysis.dependencies, source, target, targetModName, incomingScriptName, result);
     return result;
 }
 
