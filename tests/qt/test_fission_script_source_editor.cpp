@@ -674,11 +674,11 @@ TEST_CASE("FISSION script target compatibility verifies identical prototype and 
     target.files().addDataPath(targetRoot);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        makeTargetCheckAnalysis(), source, target);
+        makeTargetCheckAnalysis(), source, target, "targetmod");
     CHECK(result.evaluated);
     CHECK(result.dependencies.size() == 2);
     CHECK(result.count(fission::FissionScriptTargetStatus::Compatible) == 1);
-    CHECK(result.count(fission::FissionScriptTargetStatus::Unverified) == 1);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Remappable) == 1);
 }
 
 TEST_CASE("FISSION script target compatibility does not trust differing numeric resource slots",
@@ -698,11 +698,77 @@ TEST_CASE("FISSION script target compatibility does not trust differing numeric 
     target.files().addDataPath(targetRoot);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        makeTargetCheckAnalysis(), source, target);
+        makeTargetCheckAnalysis(), source, target, "targetmod");
     CHECK(result.evaluated);
     CHECK(result.dependencies.size() == 2);
-    CHECK(result.count(fission::FissionScriptTargetStatus::Different) == 1);
-    CHECK(result.count(fission::FissionScriptTargetStatus::Unverified) == 1);
+    CHECK(result.count(fission::FissionScriptTargetStatus::Remappable) == 2);
+    CHECK(result.dependencies[0].targetValue == fission::makeProtoPid("targetmod", "item001", Pro::OBJECT_TYPE::ITEM));
+    CHECK(result.dependencies[1].targetValue == static_cast<std::int64_t>(fission::makeGvarIndex("targetmod", "TEST_STATE")));
+}
+
+TEST_CASE("FISSION script target compatibility does not propose an occupied same-name target prototype",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    std::filesystem::create_directories(sourceRoot / "proto/items");
+    std::filesystem::create_directories(targetRoot / "proto/items");
+    {
+        std::ofstream sourceList(sourceRoot / "proto/items/items.lst", std::ios::binary);
+        REQUIRE(sourceList.is_open());
+        sourceList << "vaultdiary.pro\n";
+        REQUIRE(sourceList.good());
+        std::ofstream sourceProto(sourceRoot / "proto/items/vaultdiary.pro", std::ios::binary);
+        REQUIRE(sourceProto.is_open());
+        sourceProto << "source-sonora-pro";
+        REQUIRE(sourceProto.good());
+    }
+    {
+        std::ofstream targetList(targetRoot / "proto/items/items.lst", std::ios::binary);
+        REQUIRE(targetList.is_open());
+        targetList << "different.pro\n";
+        REQUIRE(targetList.good());
+        std::ofstream targetProto(targetRoot / "proto/items/different.pro", std::ios::binary);
+        REQUIRE(targetProto.is_open());
+        targetProto << "fallout-2-base-pro";
+        REQUIRE(targetProto.good());
+        std::ofstream modList(targetRoot / "proto/items/items_targetmod.lst", std::ios::binary);
+        REQUIRE(modList.is_open());
+        modList << "vaultdiary\n";
+        REQUIRE(modList.good());
+        std::ofstream modProto(targetRoot / "proto/items/vaultdiary.pro", std::ios::binary);
+        REQUIRE(modProto.is_open());
+        modProto << "different-existing-target-pro";
+        REQUIRE(modProto.good());
+    }
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+    CHECK(target.files().exists("proto/items/vaultdiary.pro"));
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference prototype;
+    prototype.symbol = "PID_VAULT_DIARY";
+    prototype.kind = fission::FissionScriptDependencyKind::Prototype;
+    // Fallout prototype list indices are 1-based; zero is invalid and would
+    // fail source resolution before the target collision logic is exercised.
+    prototype.numericValue = 1;
+    analysis.dependencies.push_back(prototype);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "targetmod");
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Unverified);
+    CHECK_FALSE(result.dependencies.front().targetValue.has_value());
+    CHECK(result.dependencies.front().detail.find("PRO data must be compared") != std::string::npos);
 }
 
 TEST_CASE("FISSION script target compatibility maps an identical program with a different index",
@@ -740,7 +806,7 @@ TEST_CASE("FISSION script target compatibility maps an identical program with a 
     analysis.dependencies.push_back(script);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "targetmod");
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Remappable);
     CHECK(result.dependencies.front().targetValue == targetScript->index);
@@ -776,7 +842,7 @@ TEST_CASE("FISSION script target compatibility rejects a same-name script with d
     analysis.dependencies.push_back(script);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "targetmod");
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Different);
 }
@@ -815,7 +881,7 @@ TEST_CASE("FISSION script target compatibility remaps maps by lookup name and fi
     analysis.dependencies.push_back(map);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "targetmod");
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Remappable);
     CHECK(result.dependencies.front().targetValue == targetMap->index);
@@ -856,7 +922,7 @@ TEST_CASE("FISSION script target compatibility rejects a map with matching names
     analysis.dependencies.push_back(map);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "targetmod");
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Different);
 }
@@ -890,7 +956,7 @@ TEST_CASE("FISSION script target compatibility resolves mod prototypes by identi
     analysis.dependencies.push_back(prototype);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "targetmod");
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Compatible);
     CHECK(result.dependencies.front().targetValue == sourceEntries.front().pid);
@@ -906,14 +972,14 @@ TEST_CASE("FISSION script target compatibility resolves mod GVARs by symbolic id
     const auto targetRoot = root / "target";
     writeDependencyCompatibilityFixture(sourceRoot, "source-prototype-data");
     writeDependencyCompatibilityFixture(targetRoot, "target-prototype-data");
-    writeModGvarFixture(sourceRoot, "GVAR_TEST_STATE");
-    writeModGvarFixture(targetRoot, "GVAR_TEST_STATE");
+    writeModGvarFixture(sourceRoot, "TEST_STATE");
+    writeModGvarFixture(targetRoot, "TEST_STATE");
 
     resource::GameResources source;
     resource::GameResources target;
     source.files().addDataPath(sourceRoot);
     target.files().addDataPath(targetRoot);
-    const auto sourceGvar = source.fissionGvarByName("sonora", "GVAR_TEST_STATE");
+    const auto sourceGvar = source.fissionGvarByName("sonora", "TEST_STATE");
     REQUIRE(sourceGvar.has_value());
 
     fission::FissionScriptDependencyAnalysis analysis;
@@ -927,10 +993,90 @@ TEST_CASE("FISSION script target compatibility resolves mod GVARs by symbolic id
     analysis.dependencies.push_back(gvar);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "sonora");
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Compatible);
     CHECK(result.dependencies.front().targetValue == sourceGvar->index);
+}
+
+TEST_CASE("FISSION script target compatibility proposes mod GVARs from source header symbols without a source vault13 table",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    std::filesystem::create_directories(sourceRoot / "proto/items");
+    std::filesystem::create_directories(targetRoot);
+    {
+        std::ofstream list(sourceRoot / "proto/items/items.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << "item001.pro\n";
+        REQUIRE(list.good());
+        std::ofstream proto(sourceRoot / "proto/items/item001.pro", std::ios::binary);
+        REQUIRE(proto.is_open());
+        proto << "source-prototype-data";
+        REQUIRE(proto.good());
+    }
+    writeDependencyCompatibilityFixture(targetRoot, "target-prototype-data");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference gvar;
+    gvar.symbol = "GVAR_HOLODISK_01";
+    gvar.kind = fission::FissionScriptDependencyKind::GlobalVariable;
+    gvar.numericValue = 101;
+    analysis.dependencies.push_back(gvar);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "targetmod");
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Remappable);
+    CHECK(result.dependencies.front().targetValue == static_cast<std::int64_t>(
+        fission::makeGvarIndex("targetmod", "HOLODISK_01")));
+    CHECK(result.dependencies.front().detail.find("initial value is unavailable") != std::string::npos);
+}
+
+TEST_CASE("FISSION script target compatibility does not propose GVARs without a target vanilla registry",
+    "[qt][project][fission][scripts][dependency][compatibility]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    std::filesystem::create_directories(sourceRoot);
+    std::filesystem::create_directories(targetRoot);
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference gvar;
+    gvar.symbol = "GVAR_HOLODISK_01";
+    gvar.kind = fission::FissionScriptDependencyKind::GlobalVariable;
+    gvar.numericValue = 101;
+    analysis.dependencies.push_back(gvar);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "targetmod");
+    REQUIRE(result.dependencies.size() == 1);
+    CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Unverified);
+    CHECK_FALSE(result.dependencies.front().targetValue.has_value());
+    CHECK(result.dependencies.front().detail.find("target FISSION GVAR registry") != std::string::npos);
 }
 
 TEST_CASE("FISSION script target compatibility compares combat-AI packet identity and settings",
@@ -964,7 +1110,7 @@ TEST_CASE("FISSION script target compatibility compares combat-AI packet identit
     analysis.dependencies.push_back(ai);
 
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "targetmod");
     REQUIRE(result.dependencies.size() == 1);
     CHECK(result.dependencies.front().status == fission::FissionScriptTargetStatus::Different);
 }
@@ -980,7 +1126,7 @@ TEST_CASE("FISSION script target compatibility is not evaluated for an incomplet
     resource::GameResources source;
     resource::GameResources target;
     const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-        analysis, source, target);
+        analysis, source, target, "targetmod");
     CHECK_FALSE(result.evaluated);
     CHECK(result.dependencies.empty());
 }

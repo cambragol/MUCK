@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace geck::resource {
@@ -46,7 +47,8 @@ public:
     [[nodiscard]] static FissionScriptTargetCompatibility analyze(
         const FissionScriptDependencyAnalysis& analysis,
         resource::GameResources& source,
-        resource::GameResources& target);
+        resource::GameResources& target,
+        std::string_view targetModName);
 };
 
 [[nodiscard]] const char* fissionScriptTargetStatusName(FissionScriptTargetStatus status) noexcept;

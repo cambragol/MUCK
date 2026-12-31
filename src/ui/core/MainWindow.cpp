@@ -5341,7 +5341,7 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             }
 
             const auto targetCompatibility = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
-                analysis, sourceResources, *_resourcesShared);
+                analysis, sourceResources, *_resourcesShared, project.descriptor().internalName);
 
             const auto displaySourcePath = [&analysis](const std::filesystem::path& path) {
                 const auto relative = path.lexically_relative(analysis.sourceRoot);

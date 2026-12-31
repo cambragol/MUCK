@@ -185,11 +185,18 @@ FissionGvarRegistryReport FissionGvarRegistry::rebuild(const resource::DataFileS
     clear();
     FissionGvarRegistryReport report;
 
-    // MUCK's DataFileSystem mounts the loose data directory as its VFS root.
-    constexpr std::string_view vanillaPath = "vault13.gam";
-    const auto vanillaBytes = files.readRawBytes(vanillaPath);
-    if (!vanillaBytes) {
+    // Resolve the logical FISSION data path across both loose data roots and
+    // archive entries, which commonly retain their leading data/ directory.
+    const auto vanillaPath = findDataFileInMountOrder(files, "vault13.gam");
+    if (!vanillaPath) {
         report.error = "FISSION vault13.gam was not found in the mounted data files";
+        return report;
+    }
+
+    const auto vanillaBytes = files.readRawBytes(*vanillaPath);
+    if (!vanillaBytes) {
+        report.error = "FISSION vault13.gam was found at '" + vanillaPath->generic_string()
+            + "' but could not be read";
         return report;
     }
     report.vanillaFileFound = true;
@@ -223,7 +230,7 @@ FissionGvarRegistryReport FissionGvarRegistry::rebuild(const resource::DataFileS
         entry.index = report.vanillaCount++;
         entry.defaultValue = parseVanillaDefault(line);
         entry.vanilla = true;
-        entry.sourcePath = vanillaPath;
+        entry.sourcePath = *vanillaPath;
         _entries.push_back(std::move(entry));
     }
 

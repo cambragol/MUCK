@@ -3,6 +3,8 @@
 #include "resource/GameResources.h"
 #include "fission/FissionIds.h"
 #include "format/ai/AiPacket.h"
+#include "format/pro/Pro.h"
+#include "project/FissionProtoProject.h"
 
 #include <algorithm>
 #include <exception>
@@ -14,16 +16,6 @@
 
 namespace geck::fission {
 namespace {
-
-std::optional<bool> sameVault13Game(resource::GameResources& source, resource::GameResources& target)
-{
-    const auto sourceBytes = source.files().readRawBytes("vault13.gam");
-    const auto targetBytes = target.files().readRawBytes("vault13.gam");
-    if (!sourceBytes || !targetBytes) {
-        return std::nullopt;
-    }
-    return *sourceBytes == *targetBytes;
-}
 
 FissionScriptTargetDependency makeResult(
     const FissionScriptDependencyReference& reference,
@@ -54,10 +46,64 @@ bool equalAsciiCaseInsensitive(std::string_view left, std::string_view right)
     });
 }
 
+std::optional<std::uint32_t> proposeTargetPrototypePid(
+    std::string_view sourceProtoName,
+    Pro::OBJECT_TYPE type,
+    std::string_view targetModName,
+    resource::GameResources& target,
+    FissionScriptTargetStatus& proposalStatus,
+    std::string& detail)
+{
+    if (targetModName.empty() || sourceProtoName.empty()) {
+        proposalStatus = FissionScriptTargetStatus::Unverified;
+        detail = "A target mod name or source prototype name is unavailable, so a FISSION mod PID cannot be proposed.";
+        return std::nullopt;
+    }
+
+    const std::string protoName = project::makeFissionProtoName(sourceProtoName);
+
+    // Refresh the registry for the currently mounted target before proposing a
+    // name. GameResources may have built its cached registry before a target
+    // project's loose prototype files were mounted or refreshed.
+    const auto registryReport = target.rebuildFissionProtoRegistry();
+    if (registryReport.unreadableListFiles != 0) {
+        proposalStatus = FissionScriptTargetStatus::Unverified;
+        detail = "The target FISSION prototype lists could not all be read; a collision-free name cannot be confirmed.";
+        return std::nullopt;
+    }
+
+    const auto allEntries = target.fissionPrototypes();
+    const auto existing = std::find_if(allEntries.begin(), allEntries.end(), [&](const auto& entry) {
+        return equalAsciiCaseInsensitive(entry.modName, targetModName)
+            && entry.type == type
+            && equalAsciiCaseInsensitive(entry.protoName, protoName);
+    });
+    if (existing != allEntries.end()) {
+        proposalStatus = FissionScriptTargetStatus::Unverified;
+        detail = "The target project already has a prototype with the proposed name and type. Its PRO data must be compared and reviewed before reusing it.";
+        return std::nullopt;
+    }
+
+    const std::uint32_t candidatePid = makeProtoPid(targetModName, protoName, type);
+    const auto collision = std::find_if(allEntries.begin(), allEntries.end(), [candidatePid](const auto& entry) {
+        return entry.pid == candidatePid;
+    });
+    if (collision != allEntries.end()) {
+        proposalStatus = FissionScriptTargetStatus::Unverified;
+        detail = "The deterministic target PID collides with an existing FISSION prototype. A distinct target prototype name must be chosen during the import review.";
+        return std::nullopt;
+    }
+
+    detail = "The source PRO can be adopted into the target mod as '" + protoName
+        + "' with a new FISSION PID. Its source vanilla-list slot must not be reused.";
+    return candidatePid;
+}
+
 FissionScriptTargetDependency checkPrototype(
     const FissionScriptDependencyReference& reference,
     resource::GameResources& source,
-    resource::GameResources& target)
+    resource::GameResources& target,
+    std::string_view targetModName)
 {
     if (!reference.numericValue || *reference.numericValue < 0
         || static_cast<std::uint64_t>(*reference.numericValue) > std::numeric_limits<std::uint32_t>::max()) {
@@ -66,6 +112,11 @@ FissionScriptTargetDependency checkPrototype(
     }
 
     const auto pid = static_cast<std::uint32_t>(*reference.numericValue);
+    std::filesystem::path sourcePath;
+    std::filesystem::path targetPath;
+    std::string sourceProtoName;
+    Pro::OBJECT_TYPE sourceType = Pro::typeOfPid(pid);
+
     if (isModProtoPid(pid)) {
         const auto sourceEntries = source.fissionPrototypes();
         const auto sourceEntry = std::find_if(sourceEntries.begin(), sourceEntries.end(), [pid](const auto& entry) {
@@ -75,135 +126,181 @@ FissionScriptTargetDependency checkPrototype(
             return makeResult(reference, FissionScriptTargetStatus::Unverified,
                 "The source mod PID is not present in the mounted FISSION prototype registry.");
         }
+        sourcePath = sourceEntry->protoPath;
+        sourceProtoName = sourceEntry->protoName;
+        sourceType = sourceEntry->type;
 
-        const auto targetEntries = target.fissionPrototypes(sourceEntry->modName);
-        const auto targetEntry = std::find_if(targetEntries.begin(), targetEntries.end(), [&](const auto& entry) {
-            return entry.type == sourceEntry->type && equalAsciiCaseInsensitive(entry.protoName, sourceEntry->protoName);
-        });
-        if (targetEntry == targetEntries.end()) {
-            return makeResult(reference, FissionScriptTargetStatus::Missing,
-                "The target has no prototype with the same mod name, prototype name, and object type.");
-        }
-
-        const auto sourceBytes = source.files().readRawBytes(sourceEntry->protoPath);
+        const auto sourceBytes = source.files().readRawBytes(sourcePath);
         if (!sourceBytes || sourceBytes->empty()) {
             return makeResult(reference, FissionScriptTargetStatus::Unverified,
                 "The source mod PRO file could not be read for identity comparison.");
         }
-        const auto targetBytes = target.files().readRawBytes(targetEntry->protoPath);
-        if (!targetBytes || targetBytes->empty()) {
-            return makeResult(reference, FissionScriptTargetStatus::Missing,
-                "The matching target mod prototype is registered, but its PRO file cannot be read.", targetEntry->pid);
+
+        const auto sameSourceModEntries = target.fissionPrototypes(sourceEntry->modName);
+        const auto sameSourceMod = std::find_if(sameSourceModEntries.begin(), sameSourceModEntries.end(), [&](const auto& entry) {
+            return entry.type == sourceEntry->type
+                && equalAsciiCaseInsensitive(entry.protoName, sourceEntry->protoName);
+        });
+        if (sameSourceMod != sameSourceModEntries.end()) {
+            const auto targetBytes = target.files().readRawBytes(sameSourceMod->protoPath);
+            if (targetBytes && *targetBytes == *sourceBytes) {
+                const auto status = sameSourceMod->pid == pid
+                    ? FissionScriptTargetStatus::Compatible : FissionScriptTargetStatus::Remappable;
+                return makeResult(reference, status,
+                    "The same source mod prototype identity and byte-identical PRO data exist in the target.",
+                    sameSourceMod->pid);
+            }
+            if (sourceEntry->modName == targetModName) {
+                return makeResult(reference, FissionScriptTargetStatus::Different,
+                    "The target already registers this prototype name in the same mod namespace, but its PRO data differs.",
+                    sameSourceMod->pid);
+            }
         }
-        if (*sourceBytes != *targetBytes) {
-            return makeResult(reference, FissionScriptTargetStatus::Different,
-                "The matching target mod prototype has different PRO data; its name alone does not prove equivalent behavior.",
-                targetEntry->pid);
+    } else {
+        try {
+            sourcePath = source.protoPath(pid);
+        } catch (const std::exception& exception) {
+            return makeResult(reference, FissionScriptTargetStatus::Unverified,
+                "The source could not resolve this vanilla prototype PID: " + std::string(exception.what()));
         }
-        if (targetEntry->pid == pid) {
-            return makeResult(reference, FissionScriptTargetStatus::Compatible,
-                "The same mod, prototype name, type, PID, and byte-identical PRO data exist in the target.",
-                targetEntry->pid);
+        sourceProtoName = sourcePath.stem().string();
+        const auto sourceBytes = source.files().readRawBytes(sourcePath);
+        if (!sourceBytes || sourceBytes->empty()) {
+            return makeResult(reference, FissionScriptTargetStatus::Unverified,
+                "The source vanilla PRO file could not be read at this PID.");
         }
-        return makeResult(reference, FissionScriptTargetStatus::Remappable,
-            "The same mod, prototype name, type, and byte-identical PRO data exist under a different target PID.",
-            targetEntry->pid);
+
+        try {
+            targetPath = target.protoPath(pid);
+        } catch (const std::exception&) {
+            targetPath.clear();
+        }
+        if (!targetPath.empty()) {
+            const auto targetBytes = target.files().readRawBytes(targetPath);
+            if (targetBytes && *targetBytes == *sourceBytes) {
+                return makeResult(reference, FissionScriptTargetStatus::Compatible,
+                    "The source and target resolve byte-identical PRO data at this vanilla PID.", pid);
+            }
+        }
     }
 
-    std::filesystem::path sourcePath;
-    try {
-        sourcePath = source.protoPath(pid);
-    } catch (const std::exception& exception) {
-        return makeResult(reference, FissionScriptTargetStatus::Unverified,
-            "The source could not resolve this vanilla prototype PID: " + std::string(exception.what()));
-    }
-    const auto sourceBytes = source.files().readRawBytes(sourcePath);
-    if (!sourceBytes || sourceBytes->empty()) {
-        return makeResult(reference, FissionScriptTargetStatus::Unverified,
-            "The source vanilla PRO file could not be read at this PID.");
+    if (targetModName.empty()) {
+        return makeResult(reference, FissionScriptTargetStatus::Different,
+            "The target does not contain byte-identical PRO data at this PID, and no target mod namespace was supplied for a safe remap.",
+            targetPath.empty() ? std::nullopt : std::optional<std::int64_t>(pid));
     }
 
-    std::filesystem::path targetPath;
-    try {
-        targetPath = target.protoPath(pid);
-    } catch (const std::exception& exception) {
-        return makeResult(reference, FissionScriptTargetStatus::Missing,
-            "The target could not resolve this vanilla prototype PID: " + std::string(exception.what()));
+    FissionScriptTargetStatus proposalStatus = FissionScriptTargetStatus::Remappable;
+    std::string detail;
+    const auto targetPid = proposeTargetPrototypePid(
+        sourceProtoName, sourceType, targetModName, target, proposalStatus, detail);
+    if (!targetPid) {
+        return makeResult(reference, proposalStatus, std::move(detail));
     }
-    const auto targetBytes = target.files().readRawBytes(targetPath);
-    if (!targetBytes || targetBytes->empty()) {
-        return makeResult(reference, FissionScriptTargetStatus::Missing,
-            "The target vanilla PRO file could not be read at this PID.");
-    }
-    if (*sourceBytes == *targetBytes) {
-        return makeResult(reference, FissionScriptTargetStatus::Compatible,
-            "The source and target vanilla PRO data are byte-identical at this PID.", pid);
-    }
-    return makeResult(reference, FissionScriptTargetStatus::Different,
-        "The target resolves this vanilla PID, but its PRO data differs from the source. Numeric identity alone is unsafe.", pid);
+    return makeResult(reference, proposalStatus, std::move(detail), *targetPid);
 }
 
 FissionScriptTargetDependency checkGlobalVariable(
     const FissionScriptDependencyReference& reference,
     resource::GameResources& source,
     resource::GameResources& target,
-    const std::optional<bool>& baseTableMatches)
+    std::string_view targetModName,
+    bool targetRegistryReady)
 {
     if (!reference.numericValue || *reference.numericValue < 0
         || *reference.numericValue > std::numeric_limits<int>::max()) {
         return makeResult(reference, FissionScriptTargetStatus::Unverified,
             "The GVAR expression is not a valid non-negative registry index.");
     }
-
-    const int index = static_cast<int>(*reference.numericValue);
-    const auto sourceEntry = source.fissionGvar(index);
-    if (!sourceEntry) {
+    if (targetModName.empty()) {
         return makeResult(reference, FissionScriptTargetStatus::Unverified,
-            "The source GVAR index could not be resolved in its mounted registry.");
+            "A target mod name is required to propose a project-owned FISSION GVAR mapping.");
+    }
+    if (!targetRegistryReady) {
+        return makeResult(reference, FissionScriptTargetStatus::Unverified,
+            "The target FISSION GVAR registry could not be fully loaded from vault13.gam. A collision-free target index cannot be proposed safely.");
     }
 
-    if (!sourceEntry->vanilla) {
-        // Mod GVAR indices are deterministic hashes of (mod name, symbol), but
-        // resolve by identity first so the report can still explain a moved slot
-        // if the allocator or target registry contents differ.
-        const auto namedTarget = target.fissionGvarByName(sourceEntry->modName, sourceEntry->symbol);
-        if (namedTarget) {
-            if (namedTarget->index == index) {
-                return makeResult(reference, FissionScriptTargetStatus::Compatible,
-                    "The target contains the same mod GVAR identity at the same index.", namedTarget->index);
+    const int sourceIndex = static_cast<int>(*reference.numericValue);
+    std::string targetSymbol = reference.symbol;
+    constexpr std::string_view prefix = "GVAR_";
+    if (targetSymbol.size() >= prefix.size()
+        && equalAsciiCaseInsensitive(std::string_view(targetSymbol).substr(0, prefix.size()), prefix)) {
+        targetSymbol.erase(0, prefix.size());
+    }
+    if (targetSymbol.empty()) {
+        return makeResult(reference, FissionScriptTargetStatus::Unverified,
+            "The source GVAR symbol is empty after removing the SSL GVAR_ prefix.");
+    }
+
+    // The source header is the symbolic identity. FISSION's vanilla vault13.gam
+    // registry stores positional slots and defaults, but does not retain symbols,
+    // so source.fissionGvar() is useful only for recovering an initial value.
+    const auto sourceEntry = source.fissionGvar(sourceIndex);
+    const std::optional<int> sourceDefault = sourceEntry
+        ? std::optional<int>(sourceEntry->defaultValue) : std::nullopt;
+
+    if (const auto existing = target.fissionGvarByName(targetModName, targetSymbol)) {
+        std::string detail = "Reuse the target mod GVAR '" + targetSymbol + "' at index "
+            + std::to_string(existing->index) + ".";
+        if (sourceDefault) {
+            detail += " Source initial value: " + std::to_string(*sourceDefault) + ".";
+            if (existing->defaultValue != *sourceDefault) {
+                detail += " The target default differs and needs review.";
             }
-            return makeResult(reference, FissionScriptTargetStatus::Remappable,
-                "The same mod GVAR identity exists in the target at a different index.", namedTarget->index);
+        } else {
+            detail += " The source initial value could not be recovered from the mounted vault13.gam; review the target default.";
+        }
+        auto status = existing->index == sourceIndex
+            ? FissionScriptTargetStatus::Compatible : FissionScriptTargetStatus::Remappable;
+        if (sourceDefault && existing->defaultValue != *sourceDefault) {
+            status = FissionScriptTargetStatus::Unverified;
+        }
+        return makeResult(reference, status, std::move(detail), existing->index);
+    }
+
+    // Mod GVARs are deterministic hashes of targetModName:symbol in the range
+    // 4096..8191. Probe suffixes if an existing mod claims the preferred slot.
+    for (unsigned suffix = 0; suffix < 256; ++suffix) {
+        std::string candidateSymbol = targetSymbol;
+        if (suffix != 0) {
+            candidateSymbol += "_MUCK_" + std::to_string(suffix);
+        }
+        const auto candidateIndex = static_cast<int>(makeGvarIndex(targetModName, candidateSymbol));
+        const auto occupant = target.fissionGvar(candidateIndex);
+        if (occupant) {
+            if (!occupant->vanilla
+                && equalAsciiCaseInsensitive(occupant->modName, targetModName)
+                && equalAsciiCaseInsensitive(occupant->symbol, candidateSymbol)) {
+                const auto existing = target.fissionGvar(candidateIndex);
+                auto status = candidateIndex == sourceIndex
+                    ? FissionScriptTargetStatus::Compatible : FissionScriptTargetStatus::Remappable;
+                std::string detail = "Reuse the existing target mod GVAR '" + candidateSymbol + "'.";
+                if (sourceDefault && existing && existing->defaultValue != *sourceDefault) {
+                    status = FissionScriptTargetStatus::Unverified;
+                    detail += " Its initial value differs from the source and needs review.";
+                } else if (!sourceDefault) {
+                    detail += " The source initial value is unavailable and the target default needs review.";
+                }
+                return makeResult(reference, status, std::move(detail), candidateIndex);
+            }
+            continue;
         }
 
-        if (target.fissionGvar(index)) {
-            return makeResult(reference, FissionScriptTargetStatus::Different,
-                "The target uses this GVAR index for a different registered identity.");
+        std::string detail = "Add '" + candidateSymbol + "' to data/gvar_"
+            + std::string(targetModName) + ".txt";
+        if (sourceDefault) {
+            detail += " with source initial value " + std::to_string(*sourceDefault) + ".";
+        } else {
+            detail += "; the source initial value is unavailable, so the modder must choose a default before import (zero is only a suggestion, not an assumed value).";
         }
-        return makeResult(reference, FissionScriptTargetStatus::Missing,
-            "The target has no GVAR with the source mod and symbol identity.");
+        detail += " The FISSION target index will be " + std::to_string(candidateIndex) + ".";
+        return makeResult(reference, FissionScriptTargetStatus::Remappable,
+            std::move(detail), candidateIndex);
     }
 
-    const auto targetEntry = target.fissionGvar(index);
-    if (!targetEntry) {
-        return makeResult(reference, FissionScriptTargetStatus::Missing,
-            "The target GVAR registry does not contain this vanilla index.");
-    }
-    if (!targetEntry->vanilla) {
-        return makeResult(reference, FissionScriptTargetStatus::Different,
-            "The source uses a vanilla GVAR slot, but the target assigns that slot to a mod GVAR.");
-    }
-
-    if (baseTableMatches == true) {
-        return makeResult(reference, FissionScriptTargetStatus::Unverified,
-            "Source and target vault13.gam files are byte-identical and the vanilla slot exists, but the runtime registry does not retain vanilla GVAR symbols. Matching table data is supporting evidence, not proof of symbolic identity.");
-    }
-    if (baseTableMatches == false) {
-        return makeResult(reference, FissionScriptTargetStatus::Unverified,
-            "The target has this vanilla GVAR slot, but its vault13.gam differs. The runtime registry does not retain vanilla symbolic names, so identity cannot be proven.");
-    }
     return makeResult(reference, FissionScriptTargetStatus::Unverified,
-        "The target has this vanilla GVAR slot, but one vault13.gam file is unavailable. Slot presence does not prove symbolic identity.");
+        "No collision-free target mod GVAR slot was found after probing alternate symbols.");
 }
 
 FissionScriptTargetDependency checkMap(
@@ -378,7 +475,8 @@ std::size_t FissionScriptTargetCompatibility::count(FissionScriptTargetStatus st
 FissionScriptTargetCompatibility FissionScriptDependencyCompatibilityAnalyzer::analyze(
     const FissionScriptDependencyAnalysis& analysis,
     resource::GameResources& source,
-    resource::GameResources& target)
+    resource::GameResources& target,
+    std::string_view targetModName)
 {
     FissionScriptTargetCompatibility result;
     result.evaluated = analysis.complete && analysis.preprocessingSucceeded && analysis.sourceReadable;
@@ -386,16 +484,28 @@ FissionScriptTargetCompatibility FissionScriptDependencyCompatibilityAnalyzer::a
         return result;
     }
 
-    const auto baseTableMatches = sameVault13Game(source, target);
+    bool targetGvarRegistryReady = true;
+    const bool hasGvarReferences = std::any_of(
+        analysis.dependencies.begin(), analysis.dependencies.end(), [](const auto& reference) {
+            return reference.kind == FissionScriptDependencyKind::GlobalVariable;
+        });
+    if (hasGvarReferences) {
+        const auto report = target.rebuildFissionGvarRegistry();
+        targetGvarRegistryReady = report.vanillaFileFound
+            && report.vanillaSectionFound
+            && report.error.empty();
+    }
+
     result.dependencies.reserve(analysis.dependencies.size());
 
     for (const auto& reference : analysis.dependencies) {
         switch (reference.kind) {
         case FissionScriptDependencyKind::Prototype:
-            result.dependencies.push_back(checkPrototype(reference, source, target));
+            result.dependencies.push_back(checkPrototype(reference, source, target, targetModName));
             break;
         case FissionScriptDependencyKind::GlobalVariable:
-            result.dependencies.push_back(checkGlobalVariable(reference, source, target, baseTableMatches));
+            result.dependencies.push_back(checkGlobalVariable(
+                reference, source, target, targetModName, targetGvarRegistryReady));
             break;
         case FissionScriptDependencyKind::Map:
             result.dependencies.push_back(checkMap(reference, source, target));
