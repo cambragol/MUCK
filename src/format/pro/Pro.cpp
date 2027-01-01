@@ -166,6 +166,19 @@ void Pro::initializeFissionSceneryDefaults(SCENERY_TYPE sceneryType) {
     }
 }
 
+void Pro::initializeFissionWallDefaults() {
+    // Match FISSION proto_wall_init(). A newly authored prototype uses the
+    // first wall art as the fallback until the author selects a specific FID.
+    header.FID = 0x03000000;
+    header.light_distance = 0;
+    header.light_intensity = 0;
+    header.flags = 0;
+
+    commonItemData.flagsExt = static_cast<uint32_t>(ExtendedWallFlags::LOOK);
+    commonItemData.SID = static_cast<uint32_t>(-1);
+    wallData.materialId = 1;
+}
+
 unsigned int Pro::objectSubtypeId() const {
     return _objectSubtypeId;
 }

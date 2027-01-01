@@ -777,6 +777,24 @@ TEST_CASE("PRO scenery generic round-trip preserves generic flags", "[pro][round
     REQUIRE(got.sceneryData.genericData.genericFlags == 0xCAFE1357u);
 }
 
+TEST_CASE("New FISSION WALL defaults match proto_wall_init", "[pro][fission][wall][defaults]") {
+    geck::Pro wall{ "wall.pro" };
+    wall.header.PID = static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::WALL, 0x1234));
+    wall.header.message_id = 0x12345678u;
+
+    wall.initializeFissionWallDefaults();
+
+    CHECK(wall.header.PID == static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::WALL, 0x1234)));
+    CHECK(wall.header.message_id == 0x12345678u);
+    CHECK(wall.header.FID == 0x03000000);
+    CHECK(wall.header.light_distance == 0u);
+    CHECK(wall.header.light_intensity == 0u);
+    CHECK(wall.header.flags == 0u);
+    CHECK(wall.commonItemData.flagsExt == static_cast<uint32_t>(geck::Pro::ExtendedWallFlags::LOOK));
+    CHECK(wall.commonItemData.SID == 0xFFFFFFFFu);
+    CHECK(wall.wallData.materialId == 1u);
+}
+
 TEST_CASE("New FISSION scenery defaults match native initialization", "[pro][fission][scenery][defaults]") {
     const auto makeScenery = [](geck::Pro::SCENERY_TYPE type) {
         auto pro = geck::Pro{ std::filesystem::path("test_scenery_defaults.pro") };

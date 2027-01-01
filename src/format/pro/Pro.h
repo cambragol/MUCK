@@ -51,6 +51,7 @@ public:
     };
 
     void initializeFissionSceneryDefaults(SCENERY_TYPE sceneryType = SCENERY_TYPE::GENERIC);
+    void initializeFissionWallDefaults();
 
     // PRO file format constants
     static constexpr int SPECIAL_STATS_COUNT = 7;  // STR, PER, END, CHR, INT, AGL, LCK
@@ -152,6 +153,18 @@ public:
     enum class ExtendedSceneryFlags : uint32_t {
         MAGIC_HANDS_GROUND = 0x00000001,
         CAN_USE = 0x00000800,
+        LOOK = 0x00002000,
+        HIDDEN = 0x08000000,
+        NORTH_CORNER = 0x10000000,
+        SOUTH_CORNER = 0x20000000,
+        EAST_CORNER = 0x40000000,
+        WEST_CORNER = 0x80000000,
+    };
+
+    // Wall-specific meanings in FISSION's shared extended-flags word.
+    // Corner bits influence wall visibility/occlusion; preserve the complete
+    // word because FISSION also carries unknown or future extension bits.
+    enum class ExtendedWallFlags : uint32_t {
         LOOK = 0x00002000,
         HIDDEN = 0x08000000,
         NORTH_CORNER = 0x10000000,

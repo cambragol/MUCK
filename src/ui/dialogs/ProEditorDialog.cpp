@@ -512,6 +512,14 @@ void ProEditorDialog::onAccept() {
         return;
     }
 
+    if (auto* wallWidget = qobject_cast<ProWallWidget*>(_typeSpecificWidget);
+        wallWidget != nullptr && !wallWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(wallWidget);
+        QMessageBox::warning(this, tr("Invalid Wall Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the WALL extended-flags field."));
+        return;
+    }
+
     saveProData();
 
     if (!_projectSavePath.empty()) {

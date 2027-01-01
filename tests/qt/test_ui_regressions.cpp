@@ -57,6 +57,7 @@
 #include "ui/widgets/pro/ProDrugWidget.h"
 #include "ui/widgets/pro/ProMiscItemWidget.h"
 #include "ui/widgets/pro/ProSceneryWidget.h"
+#include "ui/widgets/pro/ProWallWidget.h"
 #include "ui/widgets/pro/ProWeaponWidget.h"
 #include "ui/widgets/pro/ProMiscObjectWidget.h"
 #include "ui/widgets/ProCommonFieldsWidget.h"
@@ -810,6 +811,45 @@ TEST_CASE("Drug widget round-trips stat ids through value mapping, including Non
     REQUIRE(out->drugData.stat0 == static_cast<uint32_t>(geck::fallout::enumValue(geck::fallout::StatId::Perception)));
     REQUIRE(out->drugData.stat1 == 0xFFFFFFFFu);
     REQUIRE(out->drugData.stat2 == static_cast<uint32_t>(geck::fallout::enumValue(geck::fallout::StatId::Strength)));
+}
+
+TEST_CASE("Wall widget preserves native FISSION SID, material and complete extended flags", "[qt][pro][wall]") {
+    ResourceDataScope resources;
+    resources.writeGameMessageFile("text/english/game/proto.msg", buildProtoMsg());
+    resources.mount();
+
+    geck::ProWallWidget widget(resources.resources());
+    auto pro = std::make_shared<geck::Pro>(std::filesystem::path("wall.pro"));
+    pro->header.PID = static_cast<int32_t>(geck::Pro::OBJECT_TYPE::WALL) << 24;
+    constexpr uint32_t unknownMaterial = 0xDEADBEEFu;
+    constexpr uint32_t originalExtendedFlags = 0xF0E12345u;
+    pro->wallData.materialId = unknownMaterial;
+    pro->commonItemData.SID = 0xFFFFFFFFu;
+    pro->commonItemData.flagsExt = originalExtendedFlags;
+
+    widget.loadFromPro(pro);
+
+    auto* material = widget.findChild<QComboBox*>("wallMaterialCombo");
+    auto* sid = widget.findChild<QSpinBox*>("wallScriptSidEdit");
+    auto* flags = widget.findChild<QLineEdit*>("wallExtendedFlagsEdit");
+    REQUIRE(material != nullptr);
+    REQUIRE(sid != nullptr);
+    REQUIRE(flags != nullptr);
+    CHECK(material->currentData().toLongLong() == static_cast<int32_t>(unknownMaterial));
+    CHECK(sid->value() == -1);
+    CHECK(flags->text() == "F0E12345");
+    CHECK(widget.hasValidExtendedFlags());
+
+    sid->setValue(17);
+    flags->setText("81234567");
+    widget.saveToPro(pro);
+
+    CHECK(pro->wallData.materialId == unknownMaterial);
+    CHECK(pro->commonItemData.SID == 17u);
+    CHECK(pro->commonItemData.flagsExt == 0x81234567u);
+
+    flags->clear();
+    CHECK_FALSE(widget.hasValidExtendedFlags());
 }
 
 TEST_CASE("Scenery widget preserves native FISSION fields and subtype defaults", "[qt][pro][scenery]") {

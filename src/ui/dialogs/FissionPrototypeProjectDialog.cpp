@@ -816,6 +816,8 @@ void FissionPrototypeProjectDialog::createObject()
         pro->initializeFissionCritterDefaults();
     } else if (definition.type == FissionProtoType::Scenery) {
         pro->initializeFissionSceneryDefaults();
+    } else if (definition.type == FissionProtoType::Wall) {
+        pro->initializeFissionWallDefaults();
     }
     setPrototypeScriptIndex(*pro, std::nullopt);
 
