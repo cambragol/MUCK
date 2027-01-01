@@ -1117,6 +1117,11 @@ FissionScriptDependencyAnalysis FissionScriptDependencyAnalyzer::analyze(
                 dependency.definitionExpression = candidates.front().expression;
                 dependency.definitionFile = candidates.front().file;
                 dependency.definitionLine = candidates.front().line;
+                if (!oneDefinition) {
+                    // The current importer can rewrite only one physical definition.
+                    // Identical duplicate definitions are still multiple rewrite sites.
+                    dependency.definitionLocationAmbiguous = true;
+                }
             } else {
                 dependency.definitionLocationAmbiguous = true;
             }

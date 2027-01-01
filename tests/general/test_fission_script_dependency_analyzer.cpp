@@ -178,6 +178,29 @@ TEST_CASE("FISSION SSL dependency analysis reports missing and ambiguous include
     fs::remove_all(base);
 }
 
+TEST_CASE("FISSION SSL dependency analysis marks duplicate macro definitions as ambiguous rewrite sites", "[ssl][fission][dependency]")
+{
+    const fs::path base = fs::path{ GECK_TEST_TMP_DIR } / "fission_ssl_dependency_duplicate_definitions";
+    fs::remove_all(base);
+    const fs::path root = base / "source";
+    const fs::path source = root / "main.ssl";
+    writeFile(root / "first.h", "#define GVAR_DUPLICATE 123\n");
+    writeFile(root / "second.h", "#define GVAR_DUPLICATE 123\n");
+    writeFile(source,
+        "#include \"first.h\"\n"
+        "#include \"second.h\"\n"
+        "procedure start begin global_var(GVAR_DUPLICATE); end\n");
+
+    const auto analysis = FissionScriptDependencyAnalyzer::analyze(source, root);
+    CHECK(analysis.complete);
+    const auto* dependency = findDependency(analysis, "GVAR_DUPLICATE");
+    REQUIRE(dependency != nullptr);
+    CHECK(dependency->numericValue == 123);
+    CHECK(dependency->definitionLocationAmbiguous);
+
+    fs::remove_all(base);
+}
+
 TEST_CASE("FISSION SSL dependency analysis filters inactive code and uses compiler macro values", "[ssl][fission][dependency][preprocessed]")
 {
     const fs::path base = fs::path{ GECK_TEST_TMP_DIR } / "fission_ssl_dependency_preprocessed";

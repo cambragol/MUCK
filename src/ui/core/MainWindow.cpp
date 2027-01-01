@@ -77,6 +77,7 @@
 #include "fission/FissionIds.h"
 #include "fission/FissionScriptDependencyAnalyzer.h"
 #include "fission/FissionScriptDependencyCompatibility.h"
+#include "fission/FissionScriptDependencyImportPlan.h"
 #include "resource/CritterFrmResolver.h"
 #include "writer/pro/ProWriter.h"
 #include "format/frm/Frm.h"
@@ -87,6 +88,7 @@
 #include "ui/ExternalEditorLauncher.h"
 #include "ui/ScriptSourceService.h"
 #include "ui/FissionScriptCompiler.h"
+#include "ui/FissionScriptDependencyImporter.h"
 #include "reader/lst/LstReader.h"
 #include "format/lst/Lst.h"
 #include "format/msg/Msg.h"
@@ -5297,7 +5299,7 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         QString sourceStatus;
         std::string omissionReason;
         if (sourceAvailable) {
-            sourceStatus = tr("A matching SSL source was found at:\n%1\n\nHowever, MUCK does not yet remap all source resource references for the target project.")
+            sourceStatus = tr("A matching SSL source was found at:\n%1\n\nMUCK has scanned its resource dependencies and checked which of them can be safely mapped into this target project.")
                 .arg(sourceLocation);
             omissionReason = "SSL source found, but source resource references are not yet remapped for the target project.";
         } else if (sourceAmbiguous) {
@@ -5312,6 +5314,7 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         }
 
         QString dependencyDetails;
+        std::optional<fission::FissionScriptDependencyImportPlan> scriptImportPlan;
         if (sourceAvailable && !sourceDiskPath.empty()) {
             std::vector<std::filesystem::path> additionalRoots =
                 _settings ? _settings->getScriptSourcePaths() : std::vector<std::filesystem::path>{};
@@ -5342,6 +5345,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
 
             const auto targetCompatibility = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
                 analysis, sourceResources, *_resourcesShared, project.descriptor().internalName);
+            scriptImportPlan = fission::FissionScriptDependencyImportPlanner::build(
+                analysis, targetCompatibility, sourceResources, *_resourcesShared, project);
 
             const auto displaySourcePath = [&analysis](const std::filesystem::path& path) {
                 const auto relative = path.lexically_relative(analysis.sourceRoot);
@@ -5523,8 +5528,18 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
                 .arg(sourceScriptName.empty() ? tr("(unresolved)") : QString::fromStdString(sourceScriptName))
                 .arg(static_cast<qulonglong>(sourceScriptIndex)),
             QMessageBox::NoButton, this);
-        scriptChoice.setInformativeText(sourceStatus
-            + tr("\n\nYou can adopt the object without its original script behavior, or cancel adoption. The omission will be recorded in the project's MUCK metadata."));
+        QString scriptChoiceDetails = sourceStatus
+            + tr("\n\nYou can adopt the object without its original script behavior, or cancel adoption. The omission will be recorded in the project's MUCK metadata.");
+        if (scriptImportPlan && scriptImportPlan->executionReady) {
+            scriptChoiceDetails += tr("\n\nA separate SSL-only import is ready. It imports the source script and its supported dependencies into the project, but does not adopt this prototype.");
+        }
+        scriptChoice.setInformativeText(scriptChoiceDetails);
+        auto* previewImportPlan = scriptImportPlan && scriptImportPlan->previewable
+            ? scriptChoice.addButton(tr("Preview Import Plan"), QMessageBox::ActionRole)
+            : nullptr;
+        auto* importSourceScript = scriptImportPlan && scriptImportPlan->executionReady
+            ? scriptChoice.addButton(tr("Import SSL Only"), QMessageBox::ActionRole)
+            : nullptr;
         auto* adoptWithoutScript = scriptChoice.addButton(tr("Adopt Without Script"), QMessageBox::DestructiveRole);
         auto* cancelAdoption = scriptChoice.addButton(QMessageBox::Cancel);
         scriptChoice.setDefaultButton(cancelAdoption);
@@ -5532,7 +5547,79 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         if (!dependencyDetails.isEmpty()) {
             scriptChoice.setDetailedText(dependencyDetails);
         }
-        scriptChoice.exec();
+        for (;;) {
+            scriptChoice.exec();
+            if (importSourceScript != nullptr && scriptChoice.clickedButton() == importSourceScript) {
+                const FissionScriptImportTargetValidator validateTarget = [this](
+                    std::string_view scriptName,
+                    int plannedScriptIndex,
+                    const std::vector<std::pair<int, std::string>>& plannedGvarSlots,
+                    std::string& validationError) {
+                    if (!_resourcesShared) {
+                        validationError = "the target resource registries are unavailable.";
+                        return false;
+                    }
+                    _resourcesShared->files().refresh();
+                    const auto scriptReport = _resourcesShared->rebuildFissionScriptRegistry();
+                    if (!scriptReport.vanillaListFound || !scriptReport.vanillaListValid
+                        || !scriptReport.error.empty() || scriptReport.malformedEntries != 0
+                        || !scriptReport.collisions.empty()) {
+                        validationError = "the mounted script registry is missing, malformed, or has hash collisions.";
+                        return false;
+                    }
+                    const auto currentScriptIndex = project::fissionScriptIndex(
+                        scriptName, scriptReport.vanillaScriptCount);
+                    if (!currentScriptIndex || *currentScriptIndex != plannedScriptIndex
+                        || _resourcesShared->fissionScriptByName(scriptName)) {
+                        validationError = "the target script index or registration for '" + std::string(scriptName)
+                            + "' changed after planning.";
+                        return false;
+                    }
+                    if (!plannedGvarSlots.empty()) {
+                        const auto gvarReport = _resourcesShared->rebuildFissionGvarRegistry();
+                        if (!gvarReport.vanillaFileFound || !gvarReport.vanillaSectionFound
+                            || !gvarReport.error.empty() || gvarReport.malformedModEntries != 0
+                            || !gvarReport.collisions.empty()) {
+                            validationError = "the mounted GVAR registry is missing, malformed, or has hashed-slot collisions.";
+                            return false;
+                        }
+                        for (const auto& [index, identity] : plannedGvarSlots) {
+                            if (_resourcesShared->fissionGvar(index)) {
+                                validationError = "the proposed GVAR slot for '" + identity + "' is no longer free.";
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                };
+                const FissionScriptImportResult importResult =
+                    FissionScriptDependencyImporter::execute(*scriptImportPlan, project, validateTarget);
+                if (!importResult.success) {
+                    QtDialogs::showError(this, tr("SSL Import Failed"),
+                        QString::fromUtf8(importResult.error.data(), static_cast<qsizetype>(importResult.error.size())));
+                    continue;
+                }
+                if (_resourcesShared) {
+                    _resourcesShared->files().refresh();
+                    (void)_resourcesShared->rebuildFissionGvarRegistry();
+                    (void)_resourcesShared->rebuildFissionScriptRegistry();
+                }
+                refreshFileBrowser();
+                showStatusMessage(tr("Imported SSL script '%1' and its supported dependencies into the project.")
+                    .arg(QString::fromStdString(scriptImportPlan->scriptName)));
+                return std::nullopt;
+            }
+            if (previewImportPlan == nullptr || scriptChoice.clickedButton() != previewImportPlan) {
+                break;
+            }
+            QMessageBox planPreview(QMessageBox::Information,
+                tr("FISSION SSL Import Plan"),
+                tr("MUCK has assembled an import plan for the SSL and its supported dependency closure. Review the planned identities, warnings, and blockers below."),
+                QMessageBox::Ok, this);
+            planPreview.setDetailedText(QString::fromStdString(scriptImportPlan->toText()));
+            planPreview.setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+            planPreview.exec();
+        }
         if (scriptChoice.clickedButton() != adoptWithoutScript) {
             return std::nullopt;
         }

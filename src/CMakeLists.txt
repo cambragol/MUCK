@@ -34,6 +34,8 @@ set(GECK_APP_SOURCES
     ui/ScriptSourceService.cpp
     ui/FissionScriptCompiler.h
     ui/FissionScriptCompiler.cpp
+    ui/FissionScriptDependencyImporter.h
+    ui/FissionScriptDependencyImporter.cpp
     ui/FissionScriptDiagnosticsDialog.h
     ui/FissionScriptDiagnosticsDialog.cpp
 
@@ -575,6 +577,8 @@ add_library(gecko_resource STATIC
     fission/FissionScriptDependencyAnalyzer.cpp
     fission/FissionScriptDependencyCompatibility.h
     fission/FissionScriptDependencyCompatibility.cpp
+    fission/FissionScriptDependencyImportPlan.h
+    fission/FissionScriptDependencyImportPlan.cpp
 
     fission/FissionPipboyRegistry.h
     fission/FissionPipboyRegistry.cpp

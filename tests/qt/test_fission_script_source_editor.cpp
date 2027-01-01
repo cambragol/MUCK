@@ -3,11 +3,13 @@
 #include "project/FissionScriptProject.h"
 #include "fission/FissionScriptDependencyAnalyzer.h"
 #include "fission/FissionScriptDependencyCompatibility.h"
+#include "fission/FissionScriptDependencyImportPlan.h"
 #include "fission/FissionIds.h"
 #include "format/map/MapScript.h"
 #include "format/pro/Pro.h"
 #include "resource/GameResources.h"
 #include "ui/FissionScriptCompiler.h"
+#include "ui/FissionScriptDependencyImporter.h"
 #include "ui/dialogs/FissionScriptSourceEditorDialog.h"
 #include "writer/pro/ProWriter.h"
 
@@ -63,6 +65,328 @@ void saveSourceEditor(FissionScriptSourceEditorDialog& dialog)
 }
 
 } // namespace
+
+TEST_CASE(
+    "FISSION SSL import planner does not prepare a plan from incomplete analysis",
+    "[qt][project][fission][scripts][dependency][import-plan]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "IncompleteImportPlanProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = false;
+    analysis.preprocessingSucceeded = false;
+    fission::FissionScriptTargetCompatibility compatibility;
+    compatibility.evaluated = false;
+    resource::GameResources source;
+    resource::GameResources target;
+
+    const auto plan = fission::FissionScriptDependencyImportPlanner::build(
+        analysis, compatibility, source, target, project);
+    CHECK_FALSE(plan.previewable);
+    CHECK_FALSE(plan.executionReady);
+    CHECK(plan.items.empty());
+    REQUIRE_FALSE(plan.blockers.empty());
+    CHECK(plan.toText().find("Plan generation is read-only") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "data" / "gvar_script_source_test.txt"));
+}
+
+TEST_CASE(
+    "FISSION SSL import planner keeps a complete proposal read-only when target registries are unavailable",
+    "[qt][project][fission][scripts][dependency][import-plan]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ReadOnlyImportPlanProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceFile = "external/ZIHDisk.SSL";
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptTargetCompatibility compatibility;
+    compatibility.evaluated = true;
+    compatibility.prototypeScanComplete = true;
+    resource::GameResources source;
+    resource::GameResources target;
+
+    const auto plan = fission::FissionScriptDependencyImportPlanner::build(
+        analysis, compatibility, source, target, project);
+    CHECK(plan.previewable);
+    CHECK_FALSE(plan.executionReady);
+    CHECK(plan.items.empty());
+    CHECK_FALSE(plan.blockers.empty());
+    CHECK(plan.toText().find("Execution: blocked; preview only") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "data" / "gvar_script_source_test.txt"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "ZIHDisk.ssl"));
+}
+
+
+namespace {
+
+fission::FissionScriptDependencyImportPlan makeExecutableImportPlan(
+    const project::Project& project,
+    const std::filesystem::path& sourceRoot,
+    bool validSource)
+{
+    const std::string scriptName = "import_test";
+    const std::string modName = project.descriptor().internalName;
+    const std::int64_t sourceGvarIndex = 17;
+    const std::int64_t targetGvarIndex = static_cast<std::int64_t>(
+        fission::makeGvarIndex(modName, "IMPORTED_TEST"));
+
+    std::filesystem::create_directories(sourceRoot / "headers");
+    {
+        std::ofstream header(sourceRoot / "headers" / "import_test.h", std::ios::binary);
+        header << "#define GVAR_IMPORTED_TEST 17 // source registry index\n";
+    }
+    {
+        std::ofstream source(sourceRoot / "import_test.ssl", std::ios::binary);
+        if (validSource) {
+            source << "#include \"../headers/import_test.h\"\n"
+                   << "procedure start begin\nend\n";
+        } else {
+            source << "procedure start begin\n    this is not valid SSL;\nend\n";
+        }
+    }
+
+    fission::FissionScriptDependencyImportPlan plan;
+    plan.previewable = true;
+    plan.executionReady = true;
+    plan.prototypeScanComplete = true;
+    plan.scriptName = scriptName;
+
+    fission::FissionScriptImportPlanItem script;
+    script.kind = fission::FissionScriptImportPlanItemKind::Script;
+    script.identity = scriptName;
+    script.localVarsCount = 2;
+    script.sourcePath = sourceRoot / "import_test.ssl";
+    script.targetPath = "scripts/import_test.ssl";
+    script.secondaryTargetPath = *project::fissionScriptListRelativePath(modName);
+    script.additionalTargetPaths.push_back(*project::fissionScriptProgramRelativePath(scriptName));
+    script.additionalTargetPaths.push_back(std::filesystem::path(".muck") / "fission_script_project.json");
+    plan.items.push_back(std::move(script));
+
+    fission::FissionScriptImportPlanItem include;
+    include.kind = fission::FissionScriptImportPlanItemKind::IncludeFile;
+    include.identity = "import_test.h";
+    include.sourcePath = sourceRoot / "headers" / "import_test.h";
+    include.targetPath = "headers/import_test.h";
+    plan.items.push_back(std::move(include));
+
+    fission::FissionScriptImportPlanItem gvar;
+    gvar.kind = fission::FissionScriptImportPlanItemKind::GlobalVariable;
+    gvar.identity = "IMPORTED_TEST";
+    gvar.sourceValue = sourceGvarIndex;
+    gvar.targetValue = targetGvarIndex;
+    gvar.initialValue = 0;
+    gvar.targetPath = std::filesystem::path("data") / ("gvar_" + modName + ".txt");
+    gvar.detail = "Test GVAR registration.";
+    plan.items.push_back(std::move(gvar));
+
+    fission::FissionScriptImportPlanItem rewrite;
+    rewrite.kind = fission::FissionScriptImportPlanItemKind::SymbolRewrite;
+    rewrite.identity = "GVAR_IMPORTED_TEST";
+    rewrite.sourcePath = sourceRoot / "headers" / "import_test.h";
+    rewrite.targetPath = "headers/import_test.h";
+    rewrite.sourceValue = sourceGvarIndex;
+    rewrite.targetValue = targetGvarIndex;
+    rewrite.sourceLine = 1;
+    rewrite.sourceExpression = "17";
+    plan.items.push_back(std::move(rewrite));
+    return plan;
+}
+
+} // namespace
+
+TEST_CASE(
+    "FISSION SSL dependency importer stages, compiles and commits an SSL GVAR include closure",
+    "[qt][project][fission][scripts][dependency][import]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "TransactionalImportProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const std::filesystem::path sourceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ExternalSource";
+    const std::filesystem::path gvarRegistryPath = workspaceRoot / "data"
+        / ("gvar_" + project.descriptor().internalName + ".txt");
+    {
+        std::ofstream registry(gvarRegistryPath, std::ios::binary);
+        REQUIRE(registry.is_open());
+        registry << "EXISTING_GVAR := 7;\n";
+    }
+    auto plan = makeExecutableImportPlan(project, sourceRoot, true);
+    const auto imported = FissionScriptDependencyImporter::execute(plan, project);
+    INFO(imported.compilation.output);
+    INFO(imported.compilation.error);
+    INFO(imported.error);
+    REQUIRE(imported.success);
+
+    const auto sourceRelative = project::fissionScriptSourceRelativePath("import_test");
+    const auto programRelative = project::fissionScriptProgramRelativePath("import_test");
+    const auto listRelative = project::fissionScriptListRelativePath(project.descriptor().internalName);
+    REQUIRE(sourceRelative.has_value());
+    REQUIRE(programRelative.has_value());
+    REQUIRE(listRelative.has_value());
+    CHECK(std::filesystem::is_regular_file(workspaceRoot / *sourceRelative));
+    CHECK(std::filesystem::is_regular_file(workspaceRoot / *programRelative));
+    CHECK(readTextFile(workspaceRoot / "headers" / "import_test.h").find(
+        "#define GVAR_IMPORTED_TEST " + std::to_string(fission::makeGvarIndex(
+            project.descriptor().internalName, "IMPORTED_TEST"))
+        ) != std::string::npos);
+    const std::string gvarRegistry = readTextFile(gvarRegistryPath);
+    CHECK(gvarRegistry.find("EXISTING_GVAR := 7;") != std::string::npos);
+    CHECK(gvarRegistry.find("IMPORTED_TEST := 0;") != std::string::npos);
+    const std::string scriptList = readTextFile(workspaceRoot / *listRelative);
+    CHECK(scriptList.find("import_test.int") != std::string::npos);
+    CHECK(scriptList.find("local_vars=2") != std::string::npos);
+    CHECK(readTextFile(workspaceRoot / ".muck" / "fission_script_project.json").find("import_test") != std::string::npos);
+}
+
+TEST_CASE(
+    "FISSION SSL dependency importer rolls back without touching the project when staging compilation fails",
+    "[qt][project][fission][scripts][dependency][import]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "FailedTransactionalImportProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const std::filesystem::path sourceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "InvalidExternalSource";
+    auto plan = makeExecutableImportPlan(project, sourceRoot, false);
+    const auto imported = FissionScriptDependencyImporter::execute(plan, project);
+    CHECK_FALSE(imported.success);
+    CHECK(imported.error.find("failed to compile") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "import_test.ssl"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "import_test.int"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "headers" / "import_test.h"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "data" / ("gvar_" + project.descriptor().internalName + ".txt")));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / ".muck" / "fission_script_project.json"));
+}
+
+TEST_CASE(
+    "FISSION SSL dependency importer rejects a GVAR identity added after planning",
+    "[qt][project][fission][scripts][dependency][import]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ChangedRegistryProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const std::filesystem::path sourceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ExternalSource";
+    auto plan = makeExecutableImportPlan(project, sourceRoot, true);
+    const std::filesystem::path gvarRegistryPath = workspaceRoot / "data"
+        / ("gvar_" + project.descriptor().internalName + ".txt");
+    {
+        std::ofstream registry(gvarRegistryPath, std::ios::binary);
+        REQUIRE(registry.is_open());
+        registry << "IMPORTED_TEST := 0;\n";
+    }
+
+    const auto imported = FissionScriptDependencyImporter::execute(plan, project);
+    CHECK_FALSE(imported.success);
+    CHECK(imported.error.find("already contains") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "import_test.ssl"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "import_test.int"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "headers" / "import_test.h"));
+    CHECK(readTextFile(gvarRegistryPath) == "IMPORTED_TEST := 0;\n");
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / ".muck" / "fission_script_project.json"));
+}
+
+TEST_CASE(
+    "FISSION SSL dependency importer rejects a different GVAR identity that takes the planned hash slot",
+    "[qt][project][fission][scripts][dependency][import]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ChangedGvarSlotProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const std::filesystem::path sourceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ExternalSource";
+    auto plan = makeExecutableImportPlan(project, sourceRoot, true);
+    const std::int64_t plannedIndex = static_cast<std::int64_t>(
+        fission::makeGvarIndex(project.descriptor().internalName, "IMPORTED_TEST"));
+    std::string conflictingSymbol;
+    for (int suffix = 0; suffix < 100000 && conflictingSymbol.empty(); ++suffix) {
+        const std::string candidate = "COLLISION_" + std::to_string(suffix);
+        if (fission::makeGvarIndex(project.descriptor().internalName, candidate)
+            == static_cast<std::uint32_t>(plannedIndex)) {
+            conflictingSymbol = candidate;
+        }
+    }
+    REQUIRE_FALSE(conflictingSymbol.empty());
+
+    const std::filesystem::path gvarRegistryPath = workspaceRoot / "data"
+        / ("gvar_" + project.descriptor().internalName + ".txt");
+    {
+        std::ofstream registry(gvarRegistryPath, std::ios::binary);
+        REQUIRE(registry.is_open());
+        registry << conflictingSymbol << " := 0;\n";
+    }
+
+    const auto imported = FissionScriptDependencyImporter::execute(plan, project);
+    CHECK_FALSE(imported.success);
+    CHECK(imported.error.find("hashed slot") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "import_test.ssl"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "import_test.int"));
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "headers" / "import_test.h"));
+    CHECK(readTextFile(gvarRegistryPath) == conflictingSymbol + " := 0;\n");
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / ".muck" / "fission_script_project.json"));
+}
+
+TEST_CASE(
+    "FISSION SSL dependency importer refuses PRO plans before writing project files",
+    "[qt][project][fission][scripts][dependency][import]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "BlockedTransactionalImportProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    fission::FissionScriptDependencyImportPlan plan;
+    plan.previewable = true;
+    plan.executionReady = true;
+    plan.scriptName = "blocked";
+    fission::FissionScriptImportPlanItem prototype;
+    prototype.kind = fission::FissionScriptImportPlanItemKind::Prototype;
+    prototype.identity = "PID_BLOCKED";
+    plan.items.push_back(std::move(prototype));
+
+    const auto imported = FissionScriptDependencyImporter::execute(plan, project);
+    CHECK_FALSE(imported.success);
+    CHECK(imported.error.find("PRO dependencies") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(workspaceRoot / "scripts" / "blocked.ssl"));
+}
 
 TEST_CASE("FISSION script source editor loads and saves a project SSL file", "[qt][project][fission][scripts]")
 {
