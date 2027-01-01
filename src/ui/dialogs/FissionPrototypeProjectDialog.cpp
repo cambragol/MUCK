@@ -1,11 +1,13 @@
 #include "FissionPrototypeProjectDialog.h"
 
 #include "fission/FissionIds.h"
+#include "fission/FissionAiRegistry.h"
 #include "format/pro/Pro.h"
 #include "project/FissionProtoProjectStore.h"
 #include "reader/pro/ProReader.h"
 #include "resource/GameResources.h"
 #include "ui/QtDialogs.h"
+#include "ui/dialogs/FissionAiPacketProjectDialog.h"
 #include "ui/dialogs/ProEditorDialog.h"
 #include "ui/dialogs/ScriptSelectorDialog.h"
 
@@ -16,6 +18,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -275,8 +278,8 @@ void FissionPrototypeProjectDialog::setupUi()
 
     _objectTree = new QTreeWidget(this);
     _objectTree->setObjectName(QStringLiteral("fissionObjectTree"));
-    _objectTree->setColumnCount(4);
-    _objectTree->setHeaderLabels({ tr("Type"), tr("Object name"), tr("File"), tr("Script") });
+    _objectTree->setColumnCount(5);
+    _objectTree->setHeaderLabels({ tr("Type"), tr("Object name"), tr("File"), tr("Script"), tr("AI Packet") });
     _objectTree->setRootIsDecorated(false);
     _objectTree->setAlternatingRowColors(true);
     _objectTree->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -284,6 +287,7 @@ void FissionPrototypeProjectDialog::setupUi()
     _objectTree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     _objectTree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     _objectTree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    _objectTree->header()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
     connect(_objectTree, &QTreeWidget::itemSelectionChanged, this, &FissionPrototypeProjectDialog::updateSelection);
     connect(_objectTree, &QTreeWidget::itemDoubleClicked, this, [this] { editSelectedProperties(); });
     layout->addWidget(_objectTree, 1);
@@ -318,6 +322,24 @@ void FissionPrototypeProjectDialog::setupUi()
     scriptActions->addWidget(_clearScriptButton);
     scriptActions->addStretch();
     layout->addLayout(scriptActions);
+
+    auto* aiActions = new QHBoxLayout();
+    _manageAiPacketsButton = new QPushButton(tr("Manage AI Packets..."), this);
+    _manageAiPacketsButton->setObjectName(QStringLiteral("manageFissionAiPacketsButton"));
+    connect(_manageAiPacketsButton, &QPushButton::clicked, this, &FissionPrototypeProjectDialog::manageAiPackets);
+    aiActions->addWidget(_manageAiPacketsButton);
+
+    _assignAiPacketButton = new QPushButton(tr("Assign AI Packet..."), this);
+    _assignAiPacketButton->setObjectName(QStringLiteral("assignFissionObjectAiPacketButton"));
+    connect(_assignAiPacketButton, &QPushButton::clicked, this, &FissionPrototypeProjectDialog::assignAiPacketToSelectedObject);
+    aiActions->addWidget(_assignAiPacketButton);
+
+    _clearAiPacketButton = new QPushButton(tr("Clear AI Packet"), this);
+    _clearAiPacketButton->setObjectName(QStringLiteral("clearFissionObjectAiPacketButton"));
+    connect(_clearAiPacketButton, &QPushButton::clicked, this, &FissionPrototypeProjectDialog::clearAiPacketFromSelectedObject);
+    aiActions->addWidget(_clearAiPacketButton);
+    aiActions->addStretch();
+    layout->addLayout(aiActions);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -365,6 +387,20 @@ void FissionPrototypeProjectDialog::refreshObjectList(int selectedIndex)
         } else {
             item->setText(3, tr("None"));
         }
+        if (definition.overrides.aiPacket) {
+            const auto packet = _resources.fissionAiPacket(*definition.overrides.aiPacket);
+            if (packet) {
+                item->setText(4, qString(packet->packet.name));
+                item->setToolTip(4, tr("FISSION packet number: %1\nSource: %2")
+                    .arg(packet->packet.packetNum)
+                    .arg(packet->vanilla ? tr("Target") : qString(packet->modName)));
+            } else {
+                item->setText(4, tr("Unresolved (%1)").arg(*definition.overrides.aiPacket));
+                item->setToolTip(4, tr("The stored AI packet number is not present in the active target, dependencies or project."));
+            }
+        } else {
+            item->setText(4, tr("None"));
+        }
         item->setData(0, Qt::UserRole, static_cast<qulonglong>(index));
         if (static_cast<int>(index) == selectedIndex) {
             _objectTree->setCurrentItem(item);
@@ -398,6 +434,12 @@ void FissionPrototypeProjectDialog::updateSelection()
     _assignScriptButton->setEnabled(supportsScript);
     _clearScriptButton->setEnabled(supportsScript
         && _protoProject.prototypes[static_cast<std::size_t>(index)].overrides.script.has_value());
+
+    const bool supportsAiPacket = selected
+        && _protoProject.prototypes[static_cast<std::size_t>(index)].type == FissionProtoType::Critter;
+    _assignAiPacketButton->setEnabled(supportsAiPacket);
+    _clearAiPacketButton->setEnabled(supportsAiPacket
+        && _protoProject.prototypes[static_cast<std::size_t>(index)].overrides.aiPacket.has_value());
 }
 
 bool FissionPrototypeProjectDialog::saveProjectData(FissionProtoProject updated)
@@ -593,6 +635,97 @@ void FissionPrototypeProjectDialog::clearScriptFromSelectedObject()
         return;
     }
 
+    if (saveProjectData(std::move(updated))) {
+        refreshObjectList(index);
+    }
+}
+
+void FissionPrototypeProjectDialog::manageAiPackets()
+{
+    const int selectedIndex = selectedObjectIndex();
+    FissionAiPacketProjectDialog dialog(_project, _resources, this);
+    (void)dialog.exec();
+    if (dialog.changed()) {
+        _resources.files().refresh();
+        _resources.clearCaches();
+        _changed = true;
+        refreshObjectList(selectedIndex);
+    }
+}
+
+void FissionPrototypeProjectDialog::assignAiPacketToSelectedObject()
+{
+    const int index = selectedObjectIndex();
+    if (index < 0) {
+        return;
+    }
+    const FissionProtoDefinition& definition = _protoProject.prototypes[static_cast<std::size_t>(index)];
+    if (definition.type != FissionProtoType::Critter) {
+        return;
+    }
+
+    const std::vector<fission::FissionAiPacketEntry> packets = _resources.fissionAiPackets();
+    if (packets.empty()) {
+        QtDialogs::showError(this, tr("No AI Packets Available"),
+            tr("MUCK could not find any complete combat-AI packets in the active target, dependencies or project."));
+        return;
+    }
+
+    std::vector<std::size_t> order(packets.size());
+    for (std::size_t packetIndex = 0; packetIndex < order.size(); ++packetIndex) {
+        order[packetIndex] = packetIndex;
+    }
+    std::sort(order.begin(), order.end(), [&packets](std::size_t left, std::size_t right) {
+        if (packets[left].packet.name != packets[right].packet.name) {
+            return packets[left].packet.name < packets[right].packet.name;
+        }
+        if (packets[left].modName != packets[right].modName) {
+            return packets[left].modName < packets[right].modName;
+        }
+        return packets[left].packet.packetNum < packets[right].packet.packetNum;
+    });
+
+    QStringList labels;
+    int currentIndex = -1;
+    for (std::size_t listIndex = 0; listIndex < order.size(); ++listIndex) {
+        const auto& packet = packets[order[listIndex]];
+        const QString source = packet.vanilla ? tr("Target") : qString(packet.modName);
+        labels.push_back(tr("%1  [%2]  (%3)")
+            .arg(qString(packet.packet.name), source)
+            .arg(packet.packet.packetNum));
+        if (definition.overrides.aiPacket == packet.packet.packetNum) {
+            currentIndex = static_cast<int>(listIndex);
+        }
+    }
+
+    bool accepted = false;
+    const QString selected = QInputDialog::getItem(
+        this, tr("Assign AI Packet"), tr("Choose the combat behaviour for this critter:"),
+        labels, std::max(0, currentIndex), false, &accepted);
+    if (!accepted) {
+        return;
+    }
+    const int selectedListIndex = labels.indexOf(selected);
+    if (selectedListIndex < 0 || static_cast<std::size_t>(selectedListIndex) >= order.size()) {
+        return;
+    }
+
+    FissionProtoProject updated = _protoProject;
+    updated.prototypes[static_cast<std::size_t>(index)].overrides.aiPacket =
+        packets[order[static_cast<std::size_t>(selectedListIndex)]].packet.packetNum;
+    if (saveProjectData(std::move(updated))) {
+        refreshObjectList(index);
+    }
+}
+
+void FissionPrototypeProjectDialog::clearAiPacketFromSelectedObject()
+{
+    const int index = selectedObjectIndex();
+    if (index < 0) {
+        return;
+    }
+    FissionProtoProject updated = _protoProject;
+    updated.prototypes[static_cast<std::size_t>(index)].overrides.aiPacket.reset();
     if (saveProjectData(std::move(updated))) {
         refreshObjectList(index);
     }

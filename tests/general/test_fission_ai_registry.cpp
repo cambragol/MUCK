@@ -121,6 +121,8 @@ TEST_CASE("FISSION AI registry loads complete vanilla packets and skips incomple
     CHECK(packet->packet.areaAttackMode == "sometimes");
     CHECK(packet->packet.bestWeapon == "ranged");
     CHECK(packet->packet.distance == "snipe");
+    CHECK(packet->fields.at("max_dist") == "10");
+    CHECK(packet->fields.at("run_start") == "1");
     CHECK(registry.findByPacketNum(13) == nullptr);
     CHECK(report.entriesLoaded == 1);
 

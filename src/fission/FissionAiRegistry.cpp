@@ -362,6 +362,7 @@ FissionAiRegistryReport FissionAiRegistry::rebuild(const resource::DataFileSyste
         FissionAiPacketEntry entry;
         entry.packet.packetNum = packetNum;
         entry.packet.name = section.name;
+        entry.fields = section.fields;
         applyPacketFields(entry.packet, section);
         entry.modName = modName;
         entry.vanilla = vanilla;

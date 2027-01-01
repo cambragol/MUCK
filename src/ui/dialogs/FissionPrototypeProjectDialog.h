@@ -34,6 +34,9 @@ private slots:
     void editSelectedText();
     void assignScriptToSelectedObject();
     void clearScriptFromSelectedObject();
+    void manageAiPackets();
+    void assignAiPacketToSelectedObject();
+    void clearAiPacketFromSelectedObject();
     void updateSelection();
 
 private:
@@ -50,6 +53,9 @@ private:
     QPushButton* _editTextButton = nullptr;
     QPushButton* _assignScriptButton = nullptr;
     QPushButton* _clearScriptButton = nullptr;
+    QPushButton* _manageAiPacketsButton = nullptr;
+    QPushButton* _assignAiPacketButton = nullptr;
+    QPushButton* _clearAiPacketButton = nullptr;
     bool _changed = false;
 };
 

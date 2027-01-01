@@ -7,11 +7,14 @@
 #include "ui/widgets/ProInfoPanelWidget.h"
 #include "ui/widgets/pro/ProTileWidget.h"
 #include "fission/FissionIds.h"
+#include "fission/FissionAiRegistry.h"
 #include "format/pro/Pro.h"
 #include "writer/pro/ProWriter.h"
 #include "util/FalloutEngineEnums.h"
 
 #include <QPushButton>
+#include <QComboBox>
+#include <QInputDialog>
 #include <QApplication>
 #include <QDialog>
 #include <QTableWidget>
@@ -43,6 +46,55 @@ project::ProjectDescriptor makeDescriptor()
     descriptor.internalName = "object_test";
     descriptor.target = project::TargetProfileId::FissionFallout2;
     return descriptor;
+}
+
+std::string aiPacketSection(const std::string& name, bool includePacketNum)
+{
+    std::string text = "[" + name + "]\n";
+    if (includePacketNum) {
+        text += "packet_num=12\n";
+    }
+    text +=
+        "max_dist=10\n"
+        "min_to_hit=20\n"
+        "min_hp=30\n"
+        "aggression=4\n"
+        "secondary_freq=5\n"
+        "called_freq=6\n"
+        "font=101\n"
+        "color=2\n"
+        "outline_color=3\n"
+        "chance=75\n"
+        "run_start=1\n"
+        "run_end=2\n"
+        "move_start=3\n"
+        "move_end=4\n"
+        "attack_start=5\n"
+        "attack_end=6\n"
+        "miss_start=7\n"
+        "miss_end=8\n"
+        "hit_head_start=9\n"
+        "hit_head_end=10\n"
+        "hit_left_arm_start=11\n"
+        "hit_left_arm_end=12\n"
+        "hit_right_arm_start=13\n"
+        "hit_right_arm_end=14\n"
+        "hit_torso_start=15\n"
+        "hit_torso_end=16\n"
+        "hit_right_leg_start=17\n"
+        "hit_right_leg_end=18\n"
+        "hit_left_leg_start=19\n"
+        "hit_left_leg_end=20\n"
+        "hit_eyes_start=21\n"
+        "hit_eyes_end=22\n"
+        "hit_groin_start=23\n"
+        "hit_groin_end=24\n"
+        "disposition=aggressive\n"
+        "run_away_mode=never\n"
+        "area_attack_mode=sometimes\n"
+        "best_weapon=ranged\n"
+        "distance=snipe\n";
+    return text;
 }
 
 void mountMaterialMessages(resource::GameResources& resources, const std::filesystem::path& root)
@@ -88,14 +140,20 @@ TEST_CASE("FISSION object project dialog presents a simple project object workfl
     auto* editText = dialog.findChild<QPushButton*>(QStringLiteral("editFissionObjectTextButton"));
     auto* assignScript = dialog.findChild<QPushButton*>(QStringLiteral("assignFissionObjectScriptButton"));
     auto* clearScript = dialog.findChild<QPushButton*>(QStringLiteral("clearFissionObjectScriptButton"));
+    auto* manageAi = dialog.findChild<QPushButton*>(QStringLiteral("manageFissionAiPacketsButton"));
+    auto* assignAi = dialog.findChild<QPushButton*>(QStringLiteral("assignFissionObjectAiPacketButton"));
+    auto* clearAi = dialog.findChild<QPushButton*>(QStringLiteral("clearFissionObjectAiPacketButton"));
     REQUIRE(tree != nullptr);
     REQUIRE(newButton != nullptr);
     REQUIRE(editProperties != nullptr);
     REQUIRE(editText != nullptr);
     REQUIRE(assignScript != nullptr);
     REQUIRE(clearScript != nullptr);
+    REQUIRE(manageAi != nullptr);
+    REQUIRE(assignAi != nullptr);
+    REQUIRE(clearAi != nullptr);
 
-    CHECK(tree->columnCount() == 4);
+    CHECK(tree->columnCount() == 5);
     CHECK(tree->topLevelItemCount() == 0);
     CHECK(newButton->text() == QStringLiteral("New Object..."));
     CHECK(editProperties->text() == QStringLiteral("Edit Properties..."));
@@ -104,6 +162,9 @@ TEST_CASE("FISSION object project dialog presents a simple project object workfl
     CHECK_FALSE(editText->isEnabled());
     CHECK_FALSE(assignScript->isEnabled());
     CHECK_FALSE(clearScript->isEnabled());
+    CHECK(manageAi->isEnabled());
+    CHECK_FALSE(assignAi->isEnabled());
+    CHECK_FALSE(clearAi->isEnabled());
     CHECK_FALSE(dialog.changed());
 }
 
@@ -133,7 +194,7 @@ TEST_CASE("FISSION object project dialog shows deliberately omitted script depen
     FissionPrototypeProjectDialog dialog(project, protoProject, resources);
     auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("fissionObjectTree"));
     REQUIRE(tree != nullptr);
-    REQUIRE(tree->columnCount() == 4);
+    REQUIRE(tree->columnCount() == 5);
     REQUIRE(tree->topLevelItemCount() == 1);
 
     const QTreeWidgetItem* item = tree->topLevelItem(0);
@@ -292,6 +353,122 @@ TEST_CASE("FISSION object project dialog assigns and clears registered scripts",
     REQUIRE(clearedList.is_open());
     const std::string clearedListText{ std::istreambuf_iterator<char>(clearedList), std::istreambuf_iterator<char>() };
     CHECK(clearedListText.find("script=") == std::string::npos);
+}
+
+TEST_CASE("FISSION object project dialog assigns and clears combat AI packets", "[qt][project][fission][objects][ai]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root(temporary.path().toStdString());
+    const std::filesystem::path targetRoot = root / "Target";
+    const std::filesystem::path vanillaAiPath = targetRoot / "data/ai.txt";
+    std::filesystem::create_directories(vanillaAiPath.parent_path());
+    {
+        std::ofstream vanillaAi(vanillaAiPath, std::ios::binary);
+        REQUIRE(vanillaAi.is_open());
+        vanillaAi << aiPacketSection("Vanilla Guard", true);
+        REQUIRE(vanillaAi.good());
+    }
+
+    project::Project project = project::Project::create(makeDescriptor(), root / "ObjectAiProject");
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const std::filesystem::path projectAiPath = project.workspace().rootPath() / "data/ai_object_test.txt";
+    std::filesystem::create_directories(projectAiPath.parent_path());
+    {
+        std::ofstream projectAi(projectAiPath, std::ios::binary);
+        REQUIRE(projectAi.is_open());
+        projectAi << aiPacketSection("Custom Guard", false);
+        REQUIRE(projectAi.good());
+    }
+
+    project::FissionProtoProject protoProject;
+    project::FissionProtoDefinition definition;
+    definition.type = project::FissionProtoType::Critter;
+    definition.protoName = "custom_guard";
+    definition.displayName = "Custom Guard";
+    definition.description = "A project-owned critter.";
+    protoProject.prototypes.push_back(definition);
+
+    const auto relativeProtoPath = project::fissionProtoRelativePath(
+        project::FissionProtoType::Critter, definition.protoName);
+    REQUIRE(relativeProtoPath.has_value());
+    const auto protoPath = project.workspace().resolveContentPath(*relativeProtoPath);
+    REQUIRE(protoPath.has_value());
+    std::filesystem::create_directories(protoPath->parent_path());
+    Pro proto(*protoPath);
+    proto.header.PID = static_cast<int32_t>(fission::makeProtoPid(
+        "object_test", definition.protoName, Pro::OBJECT_TYPE::CRITTER));
+    proto.header.message_id = fission::makeMessageBlockBaseId(
+        fission::MessageBlockType::PROTO, "object_test", "crit");
+    ProWriter protoWriter;
+    protoWriter.openFile(*protoPath);
+    REQUIRE(protoWriter.write(proto));
+
+    resource::GameResources resources;
+    resources.files().addDataPath(targetRoot);
+    resources.files().addDataPath(project.workspace().rootPath());
+    const int expectedPacket = fission::makeCombatAiPacketNumber("object_test", "Custom Guard");
+    const auto registeredPacket = resources.fissionAiPacket(expectedPacket);
+    REQUIRE(registeredPacket.has_value());
+    CHECK(registeredPacket->packet.name == "Custom Guard");
+
+    FissionPrototypeProjectDialog dialog(project, protoProject, resources);
+    auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("fissionObjectTree"));
+    auto* assignButton = dialog.findChild<QPushButton*>(QStringLiteral("assignFissionObjectAiPacketButton"));
+    auto* clearButton = dialog.findChild<QPushButton*>(QStringLiteral("clearFissionObjectAiPacketButton"));
+    REQUIRE(tree != nullptr);
+    REQUIRE(assignButton != nullptr);
+    REQUIRE(clearButton != nullptr);
+    REQUIRE(tree->topLevelItemCount() == 1);
+    tree->setCurrentItem(tree->topLevelItem(0));
+    CHECK(assignButton->isEnabled());
+    CHECK_FALSE(clearButton->isEnabled());
+
+    bool selectorFound = false;
+    QTimer::singleShot(0, [&] {
+        auto* selector = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        if (selector == nullptr) {
+            return;
+        }
+        auto* combo = selector->findChild<QComboBox*>();
+        if (combo == nullptr) {
+            return;
+        }
+        const int row = combo->findText(QStringLiteral("Custom Guard"), Qt::MatchContains);
+        if (row < 0) {
+            return;
+        }
+        combo->setCurrentIndex(row);
+        selectorFound = true;
+        selector->accept();
+    });
+    assignButton->click();
+    CHECK(selectorFound);
+    CHECK(dialog.changed());
+    CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("Custom Guard"));
+    CHECK(clearButton->isEnabled());
+
+    auto saved = project::FissionProtoProjectStore::load(project, &error);
+    REQUIRE(saved.has_value());
+    REQUIRE(saved->prototypes.size() == 1);
+    REQUIRE(saved->prototypes[0].overrides.aiPacket.has_value());
+    CHECK(*saved->prototypes[0].overrides.aiPacket == expectedPacket);
+    const auto generatedListPath = project.workspace().resolveContentPath("proto/critters/critters_object_test.lst");
+    REQUIRE(generatedListPath.has_value());
+    std::ifstream generatedList(*generatedListPath, std::ios::binary);
+    REQUIRE(generatedList.is_open());
+    const std::string generatedListText{ std::istreambuf_iterator<char>(generatedList), std::istreambuf_iterator<char>() };
+    CHECK(generatedListText.find("ai=" + std::to_string(expectedPacket)) != std::string::npos);
+
+    clearButton->click();
+    CHECK_FALSE(clearButton->isEnabled());
+    CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("None"));
+    saved = project::FissionProtoProjectStore::load(project, &error);
+    REQUIRE(saved.has_value());
+    REQUIRE(saved->prototypes.size() == 1);
+    CHECK_FALSE(saved->prototypes[0].overrides.aiPacket.has_value());
 }
 
 TEST_CASE("Object palette includes objects authored by the active FISSION project", "[qt][project][fission][objects][palette]")

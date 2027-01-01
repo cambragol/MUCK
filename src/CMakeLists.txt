@@ -119,6 +119,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/FissionMapProjectDialog.cpp
     ui/dialogs/FissionPrototypeProjectDialog.h
     ui/dialogs/FissionPrototypeProjectDialog.cpp
+    ui/dialogs/FissionAiPacketProjectDialog.h
+    ui/dialogs/FissionAiPacketProjectDialog.cpp
     ui/dialogs/FissionScriptProjectDialog.h
     ui/dialogs/FissionScriptProjectDialog.cpp
     ui/dialogs/FissionScriptSourceEditorDialog.h
@@ -638,6 +640,10 @@ add_library(gecko_project STATIC
     project/FissionProtoProject.cpp
     project/FissionProtoProjectStore.h
     project/FissionProtoProjectStore.cpp
+    project/FissionAiProject.h
+    project/FissionAiProject.cpp
+    project/FissionAiProjectStore.h
+    project/FissionAiProjectStore.cpp
     project/FissionProjectResourcePolicy.h
     project/FissionProjectResourcePolicy.cpp
     project/FissionScriptProject.h

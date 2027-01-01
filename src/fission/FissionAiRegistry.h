@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,6 +19,9 @@ namespace geck::fission {
 
 struct FissionAiPacketEntry {
     AiPacket packet;
+    // Preserve the complete source section so project-authored packets can be
+    // cloned without losing animation, display, or engine-specific settings.
+    std::map<std::string, std::string> fields;
     std::string modName; // Empty for vanilla entries.
     bool vanilla = false;
     uint32_t messageBlockBaseId = 0; // Zero for vanilla packets.
