@@ -53,7 +53,7 @@ void ProMiscObjectWidget::loadFromPro(const std::shared_ptr<Pro>& pro)
     }
 
     _extendedFlagsEdit->setText(
-        QString::number(static_cast<qulonglong>(pro->commonItemData.flagsExt), 16)
+        QString::number(static_cast<qulonglong>(pro->miscObjectData.extendedFlags), 16)
             .rightJustified(8, QLatin1Char('0')).toUpper());
 }
 
@@ -66,7 +66,7 @@ void ProMiscObjectWidget::saveToPro(std::shared_ptr<Pro>& pro)
     bool ok = false;
     const uint32_t value = _extendedFlagsEdit->text().toUInt(&ok, 16);
     if (ok) {
-        pro->commonItemData.flagsExt = static_cast<uint32_t>(value);
+        pro->miscObjectData.extendedFlags = static_cast<uint32_t>(value);
     }
 }
 

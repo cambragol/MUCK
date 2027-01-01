@@ -392,13 +392,11 @@ void ProWriter::writeTileData(const Pro& pro) {
 void ProWriter::writeMiscData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
-    // MISC's only type-specific field is its extended flags: the common prefix in
-    // write() skips flagsExt for MISC, so the proto's final field is its
-    // extendedFlags (matching Fallout 2 CE's OBJ_TYPE_MISC layout). Write the real
-    // value instead of zero so a read->write round-trip preserves it.
-    utils.writeBE32(pro.commonItemData.flagsExt);
+    // FISSION MiscProto ends with its type-specific extendedFlags word.
+    utils.writeBE32(pro.miscObjectData.extendedFlags);
 
-    spdlog::debug("ProWriter: Misc data written - flagsExt: {}", pro.commonItemData.flagsExt);
+    spdlog::debug("ProWriter: Misc data written - extendedFlags: {}",
+        pro.miscObjectData.extendedFlags);
 }
 
 } // namespace geck

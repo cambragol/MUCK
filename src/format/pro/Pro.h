@@ -53,6 +53,7 @@ public:
     void initializeFissionSceneryDefaults(SCENERY_TYPE sceneryType = SCENERY_TYPE::GENERIC);
     void initializeFissionWallDefaults();
     void initializeFissionTileDefaults();
+    void initializeFissionMiscDefaults();
 
     // PRO file format constants
     static constexpr int SPECIAL_STATS_COUNT = 7;  // STR, PER, END, CHR, INT, AGL, LCK
@@ -397,6 +398,13 @@ public:
         uint32_t SID;
         uint32_t materialId;
     } tileData;
+
+    // FISSION MiscProto has the common six-word header followed by one
+    // type-specific 32-bit extendedFlags word. This is distinct from the
+    // ITEM subtype MiscData above and from commonItemData used by other types.
+    struct MiscObjectData {
+        uint32_t extendedFlags;
+    } miscObjectData;
 
     unsigned int objectSubtypeId() const;
     void setObjectSubtypeId(unsigned int objectSubtypeId);

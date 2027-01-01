@@ -109,6 +109,22 @@ TEST_CASE("New FISSION CRITTER defaults match proto_critter_init", "[pro][fissio
     for (const auto value : critter.critterData.bonusDamageResistance) CHECK(value == 0);
 }
 
+TEST_CASE("New FISSION MISC defaults match proto_misc_init", "[pro][fission][misc][defaults]") {
+    geck::Pro misc{ "new-misc.pro" };
+    misc.header.PID = static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::MISC, 0x1234));
+    misc.header.message_id = 0x12345678u;
+
+    misc.initializeFissionMiscDefaults();
+
+    CHECK(misc.header.PID == static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::MISC, 0x1234)));
+    CHECK(misc.header.message_id == 0x12345678u);
+    CHECK(misc.header.FID == 0x05000000);
+    CHECK(misc.header.light_distance == 0u);
+    CHECK(misc.header.light_intensity == 0u);
+    CHECK(misc.header.flags == 0u);
+    CHECK(misc.miscObjectData.extendedFlags == 0u);
+}
+
 TEST_CASE("New FISSION TILE defaults match proto_tile_init", "[pro][fission][tile][defaults]") {
     geck::Pro tile{ "tile.pro" };
     tile.header.PID = static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::TILE, 0x1234));
@@ -538,12 +554,12 @@ TEST_CASE("PRO tile round-trip omits the common header prefix", "[pro][roundtrip
     CHECK(std::filesystem::file_size(tempPath) == 28u);
 }
 
-TEST_CASE("PRO misc round-trip carries no trailing field", "[pro][roundtrip][misc]") {
+TEST_CASE("FISSION MISC round-trip preserves native extended flags", "[pro][roundtrip][misc]") {
     TempFile tmpFile{ "test_pro_roundtrip_misc", ".pro" };
     const auto& tempPath = tmpFile.path();
 
-    // MISC carries no type-specific data: the record ends at flagsExt, matching
-    // FISSION (proto.cc OBJ_TYPE_MISC reads/writes only through extendedFlags).
+    // FISSION MiscProto carries one type-specific word after the common header:
+    // extendedFlags. The record is therefore seven BE32 words (28 bytes).
     geck::Pro misc{ tempPath };
     misc.header.PID = static_cast<int32_t>(
         (static_cast<uint32_t>(geck::Pro::OBJECT_TYPE::MISC) << 24) | 0x11u);
@@ -551,7 +567,8 @@ TEST_CASE("PRO misc round-trip carries no trailing field", "[pro][roundtrip][mis
     misc.header.light_distance = 7;
     misc.header.light_intensity = 0x10000;
     misc.header.flags = 0x00000004;
-    misc.commonItemData.flagsExt = 0xFEDCBA98u;
+    misc.commonItemData.flagsExt = 0x12345678u; // Not part of top-level MISC.
+    misc.miscObjectData.extendedFlags = 0xFEDCBA98u;
 
     const geck::Pro got = proRoundTrip(misc, tempPath);
 
@@ -561,10 +578,11 @@ TEST_CASE("PRO misc round-trip carries no trailing field", "[pro][roundtrip][mis
     REQUIRE(got.header.light_distance == 7);
     REQUIRE(got.header.light_intensity == 0x10000);
     REQUIRE(got.header.flags == 0x00000004);
-    REQUIRE(got.commonItemData.flagsExt == 0xFEDCBA98u);
+    REQUIRE(got.commonItemData.flagsExt == 0u);
+    REQUIRE(got.miscObjectData.extendedFlags == 0xFEDCBA98u);
 
-    // Exactly 7 BE32 fields (PID, message_id, FID, light_distance, light_intensity,
-    // flags, flagsExt) = 28 bytes — not 32 with a phantom trailing field.
+    // Exactly 7 BE32 fields (PID, message_id, FID, light_distance,
+    // light_intensity, flags, extendedFlags) = 28 bytes.
     REQUIRE(std::filesystem::file_size(tempPath) == 28);
 }
 

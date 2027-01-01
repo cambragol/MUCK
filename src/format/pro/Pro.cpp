@@ -21,6 +21,7 @@ void Pro::initializeDataStructures() {
     memset(&critterData, 0, sizeof(critterData));
     memset(&sceneryData, 0, sizeof(sceneryData));
     memset(&tileData, 0, sizeof(tileData));
+    memset(&miscObjectData, 0, sizeof(miscObjectData));
 
     _objectSubtypeId = 0;
 }
@@ -191,6 +192,18 @@ void Pro::initializeFissionTileDefaults() {
     tileData.extendedFlags = static_cast<uint32_t>(ExtendedItemFlags::LOOK);
     tileData.SID = static_cast<uint32_t>(-1);
     tileData.materialId = 1;
+}
+
+void Pro::initializeFissionMiscDefaults() {
+    // Match FISSION proto_misc_init() for a newly-authored top-level MISC
+    // prototype. The project-assigned PID and message ID remain untouched.
+    // FISSION falls back to MISC art index zero when the PID-derived art is
+    // unavailable; use that deterministic fallback for a new project object.
+    header.FID = 0x05000000;
+    header.light_distance = 0;
+    header.light_intensity = 0;
+    header.flags = 0;
+    miscObjectData.extendedFlags = 0;
 }
 
 unsigned int Pro::objectSubtypeId() const {

@@ -820,6 +820,8 @@ void FissionPrototypeProjectDialog::createObject()
         pro->initializeFissionWallDefaults();
     } else if (definition.type == FissionProtoType::Tile) {
         pro->initializeFissionTileDefaults();
+    } else if (definition.type == FissionProtoType::Misc) {
+        pro->initializeFissionMiscDefaults();
     }
     setPrototypeScriptIndex(*pro, std::nullopt);
 

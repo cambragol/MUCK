@@ -412,7 +412,7 @@ TEST_CASE("MISC object widget edits the complete raw extended-flags word", "[qt]
     geck::ProMiscObjectWidget widget(resources.resources());
     auto pro = std::make_shared<geck::Pro>(std::filesystem::path("misc.pro"));
     pro->header.PID = static_cast<int32_t>(geck::Pro::OBJECT_TYPE::MISC) << 24;
-    pro->commonItemData.flagsExt = 0xA1B2C3D4u;
+    pro->miscObjectData.extendedFlags = 0xA1B2C3D4u;
 
     REQUIRE(widget.canHandle(pro));
     CHECK(widget.getTabLabel() == "Misc");
@@ -426,10 +426,37 @@ TEST_CASE("MISC object widget edits the complete raw extended-flags word", "[qt]
     flagsEdit->setText("FEDCBA98");
     REQUIRE(widget.hasValidExtendedFlags());
     widget.saveToPro(pro);
-    CHECK(pro->commonItemData.flagsExt == 0xFEDCBA98u);
+    CHECK(pro->miscObjectData.extendedFlags == 0xFEDCBA98u);
 
     auto itemMisc = makeItemPro(geck::Pro::ITEM_TYPE::MISC);
     CHECK_FALSE(widget.canHandle(itemMisc));
+}
+
+TEST_CASE("MISC common editor preserves native header fields and unknown flag bits", "[qt][pro][misc]") {
+    ResourceDataScope resources;
+    resources.writeGameMessageFile("text/english/game/proto.msg", buildProtoMsg());
+    resources.mount();
+
+    auto pro = std::make_shared<geck::Pro>(std::filesystem::path("misc-common.pro"));
+    pro->header.PID = static_cast<int32_t>(geck::Pro::OBJECT_TYPE::MISC) << 24;
+    pro->header.light_distance = 7;
+    pro->header.light_intensity = 0x10000u;
+    pro->header.flags = 0x20000004u; // FISSION LIGHT_THRU plus an unassigned bit.
+    pro->miscObjectData.extendedFlags = 0xA1B2C3D4u;
+
+    geck::ProCommonFieldsWidget widget(resources.resources());
+    widget.loadFromPro(pro);
+    widget.setItemFieldsVisible(false);
+
+    auto* flat = widget.findChild<QCheckBox*>("protoFlatFlagCheck");
+    REQUIRE(flat != nullptr);
+    flat->setChecked(true);
+    widget.saveToPro(pro);
+
+    CHECK(pro->header.light_distance == 7u);
+    CHECK(pro->header.light_intensity == 0x10000u);
+    CHECK(pro->header.flags == 0x2000000Cu);
+    CHECK(pro->miscObjectData.extendedFlags == 0xA1B2C3D4u);
 }
 
 TEST_CASE("MISC object PRO editor exposes its native extended-flags field", "[qt][pro][misc]") {
@@ -442,7 +469,7 @@ TEST_CASE("MISC object PRO editor exposes its native extended-flags field", "[qt
     auto pro = std::make_shared<geck::Pro>(std::filesystem::path("misc.pro"));
     pro->header.PID = static_cast<int32_t>(geck::Pro::OBJECT_TYPE::MISC) << 24;
     pro->header.message_id = 0;
-    pro->commonItemData.flagsExt = 0xFEDCBA98u;
+    pro->miscObjectData.extendedFlags = 0xFEDCBA98u;
 
     geck::ProEditorDialog dialog(resources.resources(), pro);
     auto* tabs = dialog.findChild<QTabWidget*>();
