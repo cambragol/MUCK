@@ -2,6 +2,7 @@
 
 #include "project/ProjectDescriptor.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -63,6 +64,11 @@ struct FissionScriptProjectFiles {
 [[nodiscard]] std::optional<int> fissionScriptIndex(
     std::string_view scriptName,
     int vanillaScriptCount) noexcept;
+
+/// Resolve the raw native PRO SID field used by FISSION for Critter dialogue.
+/// PRO SIDs contain the zero-based program index directly (not a packed map SID);
+/// 0xFFFFFFFF is the no-script sentinel and values outside FISSION's 4096 slots are invalid.
+[[nodiscard]] std::optional<int> fissionScriptProgramIndexFromProtoSid(std::uint32_t sid) noexcept;
 
 /// Generate the mod's scripts/scripts_<internalName>.lst registration file.
 /// Source and compiled program files are intentionally not generated here.

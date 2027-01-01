@@ -4611,6 +4611,46 @@ void MainWindow::showDialogueEditor(std::shared_ptr<MapObject> critter) {
     if (!critter || !map) {
         return;
     }
+
+    // FISSION Critter dialogue is the native script assigned in the Critter PRO.
+    // Keep the visual DLG/Mod Tools workflow below for existing non-FISSION projects.
+    if (_activeProject && _activeProject->isFissionMod()) {
+        const Pro* critterPro = resources().loadPro(critter->pro_pid);
+        if (critterPro == nullptr || critterPro->type() != Pro::OBJECT_TYPE::CRITTER) {
+            QtDialogs::showWarning(this, tr("FISSION Dialogue"),
+                tr("The selected map object does not resolve to a Critter prototype."));
+            return;
+        }
+
+        const auto programIndex = project::fissionScriptProgramIndexFromProtoSid(
+            critterPro->commonItemData.SID);
+        if (!programIndex) {
+            QtDialogs::showWarning(this, tr("FISSION Dialogue"),
+                tr("This Critter has no valid native FISSION script assigned in its PRO file. "
+                   "Assign a project script in Project > Objects before editing its dialogue."));
+            return;
+        }
+
+        const auto script = resources().fissionScript(*programIndex);
+        if (!script) {
+            QtDialogs::showWarning(this, tr("FISSION Dialogue"),
+                tr("The Critter's PRO references script index %1, but that index is not present in the "
+                   "active FISSION script catalogue. Check the project's script registrations.")
+                    .arg(*programIndex));
+            return;
+        }
+
+        if (_scriptSourceService) {
+            showStatusMessage(tr("Opening native FISSION dialogue script '%1'.")
+                .arg(QString::fromStdString(script->name)));
+            _scriptSourceService->editScriptSource(*programIndex);
+        } else {
+            QtDialogs::showError(this, tr("FISSION Dialogue"),
+                tr("The FISSION script source editor is unavailable."));
+        }
+        return;
+    }
+
     auto runner = makeModToolsRunner();
     if (!runner) {
         return;

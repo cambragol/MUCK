@@ -3,6 +3,7 @@
 #include "ExternalEditorLauncher.h"
 #include "dialogs/FissionScriptSourceEditorDialog.h"
 #include "project/Project.h"
+#include "project/FissionScriptProject.h"
 #include "QtDialogs.h"
 #include "Settings.h"
 #include "format/lst/Lst.h"
@@ -99,8 +100,34 @@ void ScriptSourceService::editScriptSource(int programIndex) {
     // FISSION projects own their editable script overrides. Open those in MUCK's editor,
     // seeding a new project copy from an existing target/dependency/source-root SSL when found.
     if (_project != nullptr && _project->isFissionMod()) {
+        std::optional<std::string> initialSource;
+        bool projectSourceExists = false;
+        if (const auto relative = project::fissionScriptSourceRelativePath(baseName)) {
+            const auto path = _project->workspace().resolveContentPath(*relative);
+            std::error_code ec;
+            projectSourceExists = path && _project->workspace().isSafeContentPath(*path)
+                && std::filesystem::is_regular_file(*path, ec) && !ec;
+        }
+        if (!projectSourceExists) {
+            initialSource = readInitialSourceContents(baseName);
+        }
+
+        // Do not offer a blank source editor for an existing compiled program. FISSION's
+        // runtime .int files cannot be decompiled, and saving an empty replacement would
+        // silently destroy behavior. A new, not-yet-compiled project script may start blank.
+        const auto registeredScript = _resources != nullptr
+            ? _resources->fissionScript(programIndex) : std::nullopt;
+        if (!projectSourceExists && !initialSource && registeredScript && registeredScript->programAvailable) {
+            QtDialogs::showError(_dialogParent, "Edit FISSION Script",
+                QString("No SSL source is available for '%1'. MUCK will not replace its existing compiled "
+                        "program with an empty source file. Add the script's source tree or import its source "
+                        "into the project first.")
+                    .arg(QString::fromStdString(baseName)));
+            return;
+        }
+
         FissionScriptSourceEditorDialog dialog(
-            *_project, baseName, _dialogParent, readInitialSourceContents(baseName));
+            *_project, baseName, _dialogParent, std::move(initialSource));
         QObject::connect(&dialog, &FissionScriptSourceEditorDialog::compiledOutputChanged,
             _dialogParent, [this]() {
                 if (_resources != nullptr) {

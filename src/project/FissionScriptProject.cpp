@@ -74,6 +74,14 @@ std::optional<int> fissionScriptIndex(
     }
 }
 
+std::optional<int> fissionScriptProgramIndexFromProtoSid(std::uint32_t sid) noexcept
+{
+    if (sid == 0xFFFFFFFFu || sid >= static_cast<std::uint32_t>(fission::MOD_SCRIPT_MAX)) {
+        return std::nullopt;
+    }
+    return static_cast<int>(sid);
+}
+
 std::optional<std::string> fissionScriptSourceRelativePath(std::string_view scriptName)
 {
     if (!validScriptName(scriptName)) {
