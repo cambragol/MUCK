@@ -19,6 +19,7 @@ add_executable(general_tests
     general/test_fission_gvar_registry.cpp
     general/test_fission_ai_registry.cpp
     general/test_fission_ai_project.cpp
+    general/test_fission_game_content_project.cpp
     general/test_fission_elevator_registry.cpp
     general/test_fission_map_registry.cpp
     general/test_fission_city_registry.cpp
@@ -146,6 +147,7 @@ add_executable(qt_tests
     qt/test_fission_map_project_dialog.cpp
     qt/test_fission_prototype_project_dialog.cpp
     qt/test_fission_script_project_dialog.cpp
+    qt/test_fission_game_content_project_dialog.cpp
     qt/test_fission_script_source_editor.cpp
     qt/test_critter_art_set_selector.cpp
     qt/test_dat_archive.cpp

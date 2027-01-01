@@ -1,0 +1,331 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <system_error>
+
+#include "fission/FissionIds.h"
+#include "fission/FissionGvarRegistry.h"
+#include "fission/FissionMessageRegistry.h"
+#include "fission/FissionPipboyRegistry.h"
+#include "fission/FissionVanillaGvarCatalog.h"
+#include "project/FissionGameContentProject.h"
+#include "reader/msg/MsgReader.h"
+#include "resource/DataFileSystem.h"
+#include "project/FissionGameContentProjectStore.h"
+#include "project/Project.h"
+
+namespace fs = std::filesystem;
+using namespace geck::project;
+
+namespace {
+
+ProjectDescriptor makeDescriptor()
+{
+    ProjectDescriptor descriptor;
+    descriptor.projectId = "123e4567-e89b-42d3-a456-426614174000";
+    descriptor.displayName = "Game Content Test";
+    descriptor.internalName = "game_content_test";
+    descriptor.target = TargetProfileId::FissionFallout2;
+    descriptor.dependencies = { "base_dependency" };
+    return descriptor;
+}
+
+FissionGameContentProject makeContent()
+{
+    FissionGameContentProject content;
+    content.gvars.push_back({ "QUEST_RESCUED_SLAVES", 0, "Quest progression" });
+    content.gvars.push_back({ "QUEST_REACTOR_STATUS", -1, "Reactor state" });
+
+    FissionQuestDefinition quest;
+    quest.offset = 7;
+    quest.areaName = "ModTown";
+    quest.gvar.modName = "game_content_test";
+    quest.gvar.symbol = "QUEST_RESCUED_SLAVES";
+    quest.displayThreshold = 1;
+    quest.completedThreshold = 3;
+    quest.description = "Rescue the slaves from the raiders.";
+    quest.audio = "QUEST_RESCUE";
+    content.quests.push_back(std::move(quest));
+    return content;
+}
+
+FissionGameContentResolveContext makeResolver()
+{
+    FissionGameContentResolveContext resolver;
+    resolver.resolveGvarIndex = [](const FissionGvarReference& reference) -> std::optional<int> {
+        if (reference.vanilla) {
+            return reference.vanillaIndex;
+        }
+        if (reference.modName == "game_content_test") {
+            return static_cast<int>(geck::fission::makeGvarIndex(reference.modName, reference.symbol));
+        }
+        if (reference.modName == "base_dependency" && reference.symbol == "BASE_QUEST_STATE") {
+            return 4123;
+        }
+        return std::nullopt;
+    };
+    resolver.resolveAreaId = [](std::string_view name) -> std::optional<int> {
+        if (name == "ModTown") {
+            return 237;
+        }
+        return std::nullopt;
+    };
+    return resolver;
+}
+
+void writeFile(const fs::path& path, const std::string& contents)
+{
+    fs::create_directories(path.parent_path());
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(output.is_open());
+    output << contents;
+    REQUIRE(output.good());
+}
+
+std::string readFile(const fs::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    REQUIRE(input.is_open());
+    return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+}
+
+} // namespace
+
+TEST_CASE("FISSION vanilla GVAR catalog uses source enum order only for known table sizes", "[fission][gvar][catalog]")
+{
+    REQUIRE(geck::fission::fissionVanillaGvarName(0, 696).has_value());
+    CHECK(*geck::fission::fissionVanillaGvarName(0, 696) == "GVAR_PLAYER_REPUTATION");
+    CHECK(*geck::fission::fissionVanillaGvarName(0, 618) == "F1_GVAR_CHILD_KILLER_SHADY");
+    CHECK(*geck::fission::fissionVanillaGvarName(207, 618) == "F1_GVAR_Loxley_known");
+    CHECK(*geck::fission::fissionVanillaGvarName(617, 618) == "F1_GVAR_ENEMY_BLADE");
+    CHECK_FALSE(geck::fission::fissionVanillaGvarName(0, 617).has_value());
+    CHECK_FALSE(geck::fission::fissionVanillaGvarName(0, 5).has_value());
+    CHECK_FALSE(geck::fission::fissionVanillaGvarName(696, 696).has_value());
+}
+
+TEST_CASE("FISSION game content validates symbols, stable offsets and symbolic references", "[fission][game-content][validation]")
+{
+    const ProjectDescriptor descriptor = makeDescriptor();
+    const auto content = makeContent();
+    CHECK(validateFissionGameContentProject(descriptor, content).empty());
+
+    auto invalid = content;
+    invalid.gvars.push_back({ "quest_rescued_slaves", 10, {} });
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+
+    invalid = content;
+    invalid.gvars[0].symbol = "1QUEST_STAGE";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+
+    invalid = content;
+    invalid.quests[0].offset = 100;
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+
+    invalid = content;
+    invalid.quests[0].gvar.modName = "unlisted_mod";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+
+    invalid = content;
+    invalid.quests[0].areaName.clear();
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+
+    invalid = content;
+    invalid.quests[0].description = "line one\nline two";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+}
+
+TEST_CASE("FISSION game content generates symbolic GVARs and resolved Quest runtime files", "[fission][game-content][serialize]")
+{
+    const ProjectDescriptor descriptor = makeDescriptor();
+    const auto content = makeContent();
+    std::string error;
+    const auto files = serializeFissionGameContentProject(descriptor, content, makeResolver(), &error);
+    REQUIRE(files.has_value());
+    REQUIRE(files->files.size() == 3);
+
+    CHECK(files->files[0].relativePath == "data/gvar_game_content_test.txt");
+    CHECK(files->files[0].contents.find("QUEST_RESCUED_SLAVES := 0;") != std::string::npos);
+    CHECK(files->files[0].contents.find("QUEST_REACTOR_STATUS := -1;") != std::string::npos);
+
+    CHECK(files->files[1].relativePath == "data/quests_game_content_test.txt");
+    const int expectedGvar = static_cast<int>(geck::fission::makeGvarIndex(
+        "game_content_test", "QUEST_RESCUED_SLAVES"));
+    CHECK(files->files[1].contents == "237, 7, " + std::to_string(expectedGvar) + ", 1, 3\n");
+
+    CHECK(files->files[2].relativePath == "text/english/game/quests_game_content_test.msg");
+    CHECK(files->files[2].contents == "{7}{QUEST_RESCUE}{Rescue the slaves from the raiders.}\n");
+    geck::Msg parsedMessages = geck::parseMsg(files->files[2].relativePath, files->files[2].contents);
+    REQUIRE(parsedMessages.getMessages().size() == 1);
+    CHECK(parsedMessages.getMessages().at(7).audio == "QUEST_RESCUE");
+    CHECK(parsedMessages.getMessages().at(7).text == "Rescue the slaves from the raiders.");
+
+    // The emitted files must be accepted by the same registries MUCK uses to
+    // inspect FISSION runtime data, not merely match expected text.
+    const fs::path registryRoot = fs::path(GECK_TEST_TMP_DIR) / "fission_game_content_registry_roundtrip";
+    std::error_code registryError;
+    fs::remove_all(registryRoot, registryError);
+    writeFile(registryRoot / "data/vault13.gam", "GAME_GLOBAL_VARS:\nBASE_GVAR=0;\n");
+    writeFile(registryRoot / "data/quests.txt", "# Vanilla quest definitions\n");
+    for (const FissionGameContentProjectFile& file : files->files) {
+        writeFile(registryRoot / file.relativePath, file.contents);
+    }
+
+    geck::resource::DataFileSystem registryFiles;
+    registryFiles.addDataPath(registryRoot);
+    geck::fission::FissionGvarRegistry gvarRegistry;
+    const auto gvarReport = gvarRegistry.rebuild(registryFiles);
+    CHECK(gvarReport.vanillaCount == 1);
+    CHECK(gvarReport.modEntriesScanned == 2);
+    CHECK(gvarReport.entriesLoaded == 3);
+    const auto* loadedGvar = gvarRegistry.findByName("game_content_test", "QUEST_RESCUED_SLAVES");
+    REQUIRE(loadedGvar != nullptr);
+    CHECK(loadedGvar->index == expectedGvar);
+    CHECK(loadedGvar->defaultValue == 0);
+
+    geck::fission::FissionMessageRegistry messageRegistry;
+    const auto messageReport = messageRegistry.rebuild(registryFiles);
+    CHECK(messageReport.messagesLoaded == 1);
+    geck::fission::FissionPipboyRegistry pipboyRegistry;
+    const auto pipboyReport = pipboyRegistry.rebuild(registryFiles, messageRegistry);
+    CHECK(pipboyReport.modQuestEntriesLoaded == 1);
+    const int expectedQuestSlot = static_cast<int>(geck::fission::makeQuestSlot("game_content_test", 7));
+    const auto loadedQuest = pipboyRegistry.findQuest(expectedQuestSlot);
+    REQUIRE(loadedQuest.has_value());
+    CHECK(loadedQuest->location == 237);
+    CHECK(loadedQuest->gvar == expectedGvar);
+    CHECK(loadedQuest->displayThreshold == 1);
+    CHECK(loadedQuest->completedThreshold == 3);
+    const uint32_t expectedMessageId = geck::fission::makeMessageBlockBaseId(
+        geck::fission::MessageBlockType::QUESTS, "game_content_test", "quests") + 7;
+    CHECK(loadedQuest->descriptionMessageId == static_cast<int>(expectedMessageId));
+    const auto loadedDescription = messageRegistry.find(
+        geck::fission::FissionMessageList::QUESTS, static_cast<int>(expectedMessageId));
+    REQUIRE(loadedDescription.has_value());
+    CHECK(loadedDescription->audio == "QUEST_RESCUE");
+    CHECK(loadedDescription->text == "Rescue the slaves from the raiders.");
+    fs::remove_all(registryRoot, registryError);
+
+    auto missingArea = makeResolver();
+    missingArea.resolveAreaId = [](std::string_view) -> std::optional<int> { return std::nullopt; };
+    CHECK_FALSE(serializeFissionGameContentProject(descriptor, content, missingArea, &error).has_value());
+    CHECK(error.find("ModTown") != std::string::npos);
+
+    // Every project GVAR must resolve, even when no Quest currently references
+    // it, because FISSION will reject a colliding hash in the generated list.
+    auto unusedGvarCollision = makeResolver();
+    unusedGvarCollision.resolveGvarIndex = [](const FissionGvarReference& reference) -> std::optional<int> {
+        if (reference.vanilla) {
+            return reference.vanillaIndex;
+        }
+        if (reference.modName == "game_content_test" && reference.symbol == "QUEST_REACTOR_STATUS") {
+            return std::nullopt;
+        }
+        if (reference.modName == "game_content_test") {
+            return static_cast<int>(geck::fission::makeGvarIndex(reference.modName, reference.symbol));
+        }
+        if (reference.modName == "base_dependency" && reference.symbol == "BASE_QUEST_STATE") {
+            return 4123;
+        }
+        return std::nullopt;
+    };
+    CHECK_FALSE(serializeFissionGameContentProject(descriptor, content, unusedGvarCollision, &error).has_value());
+    CHECK(error.find("QUEST_REACTOR_STATUS") != std::string::npos);
+
+    auto fieldBoundaries = content;
+    fieldBoundaries.quests[0].description.assign(1023, 'D');
+    fieldBoundaries.quests[0].audio.assign(1023, 'A');
+    CHECK(serializeFissionGameContentProject(descriptor, fieldBoundaries, makeResolver(), &error).has_value());
+    fieldBoundaries.quests[0].description.push_back('D');
+    CHECK_FALSE(serializeFissionGameContentProject(descriptor, fieldBoundaries, makeResolver(), &error).has_value());
+    fieldBoundaries.quests[0].description.assign(1023, 'D');
+    fieldBoundaries.quests[0].audio.push_back('A');
+    CHECK_FALSE(serializeFissionGameContentProject(descriptor, fieldBoundaries, makeResolver(), &error).has_value());
+}
+
+TEST_CASE("FISSION game content store atomically saves and reloads authoring metadata", "[fission][game-content][store]")
+{
+    const fs::path root = fs::path(GECK_TEST_TMP_DIR) / "fission_game_content_store";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    Project project = Project::create(makeDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const FissionGameContentProject source = makeContent();
+    REQUIRE(FissionGameContentProjectStore::save(project, source, makeResolver(), &error));
+
+    const auto gvarPath = project.workspace().resolveContentPath("data/gvar_game_content_test.txt");
+    const auto questPath = project.workspace().resolveContentPath("data/quests_game_content_test.txt");
+    const auto messagesPath = project.workspace().resolveContentPath("text/english/game/quests_game_content_test.msg");
+    REQUIRE(gvarPath.has_value());
+    REQUIRE(questPath.has_value());
+    REQUIRE(messagesPath.has_value());
+    CHECK(fs::is_regular_file(*gvarPath));
+    CHECK(fs::is_regular_file(*questPath));
+    CHECK(fs::is_regular_file(*messagesPath));
+
+    const auto loaded = FissionGameContentProjectStore::load(project, &error);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->gvars.size() == 2);
+    REQUIRE(loaded->quests.size() == 1);
+    CHECK(loaded->gvars[1].initialValue == -1);
+    CHECK(loaded->quests[0].offset == 7);
+    CHECK(loaded->quests[0].gvar.symbol == "QUEST_RESCUED_SLAVES");
+    CHECK(loaded->quests[0].description == "Rescue the slaves from the raiders.");
+
+    auto updated = *loaded;
+    updated.gvars[0].initialValue = 4;
+    REQUIRE(FissionGameContentProjectStore::save(project, updated, makeResolver(), &error));
+    CHECK(readFile(*gvarPath).find("QUEST_RESCUED_SLAVES := 4;") != std::string::npos);
+
+    // Missing generated files are restored from the project model, while
+    // externally modified files are still protected by the snapshot check.
+    fs::remove(*messagesPath, ec);
+    REQUIRE(FissionGameContentProjectStore::save(project, updated, makeResolver(), &error));
+    CHECK(fs::is_regular_file(*messagesPath));
+    CHECK(readFile(*messagesPath).find("Rescue the slaves") != std::string::npos);
+
+    // Removing a Quest must not require resolving its previous area or GVAR.
+    // The store compares the previously generated file snapshots instead of
+    // regenerating old output from references that may no longer be available.
+    auto withoutQuest = updated;
+    withoutQuest.quests.clear();
+    auto unavailableOldArea = makeResolver();
+    unavailableOldArea.resolveAreaId = [](std::string_view) -> std::optional<int> { return std::nullopt; };
+    REQUIRE(FissionGameContentProjectStore::save(project, withoutQuest, unavailableOldArea, &error));
+    CHECK(readFile(*questPath).empty());
+    CHECK(readFile(*messagesPath).empty());
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION game content store protects unimported and externally modified runtime files", "[fission][game-content][store][safety]")
+{
+    const fs::path root = fs::path(GECK_TEST_TMP_DIR) / "fission_game_content_protection";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    Project project = Project::create(makeDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+    const auto preexisting = project.workspace().resolveContentPath("data/gvar_game_content_test.txt");
+    REQUIRE(preexisting.has_value());
+    writeFile(*preexisting, "HAND_AUTHORED := 7;\n");
+    CHECK_FALSE(FissionGameContentProjectStore::load(project, &error).has_value());
+    CHECK(error.find("without MUCK game-content metadata") != std::string::npos);
+
+    fs::remove(*preexisting, ec);
+    REQUIRE(FissionGameContentProjectStore::save(project, makeContent(), makeResolver(), &error));
+    writeFile(*preexisting, "CHANGED_OUTSIDE_MUCK := 99;\n");
+    auto updated = makeContent();
+    updated.gvars[0].initialValue = 22;
+    CHECK_FALSE(FissionGameContentProjectStore::save(project, updated, makeResolver(), &error));
+    CHECK(error.find("changed outside MUCK") != std::string::npos);
+    CHECK(readFile(*preexisting) == "CHANGED_OUTSIDE_MUCK := 99;\n");
+
+    fs::remove_all(root, ec);
+}

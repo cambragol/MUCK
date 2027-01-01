@@ -258,10 +258,12 @@ fission::FissionMessageRegistryReport GameResources::rebuildFissionMessageRegist
     {
         const std::scoped_lock pipboyLock(_fissionPipboyRegistryMutex);
         _fissionPipboyRegistry.clear();
+        _fissionQuestCollisions.clear();
         _fissionPipboyRegistryBuilt = false;
     }
     _fissionMessageLanguage = language.empty() ? "english" : std::string(language);
     fission::FissionMessageRegistryReport report = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+    _fissionMessageCollisions = report.collisions;
     _fissionMessageRegistryBuilt = true;
     spdlog::info("FISSION message registry loaded {} message(s) from {} file(s)",
         report.messagesLoaded, report.messageFilesLoaded);
@@ -286,6 +288,7 @@ void GameResources::ensureFissionMessageRegistry() {
         return;
     }
     const fission::FissionMessageRegistryReport report = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+    _fissionMessageCollisions = report.collisions;
     _fissionMessageRegistryBuilt = true;
     spdlog::info("FISSION message registry loaded {} message(s) from {} file(s)",
         report.messagesLoaded, report.messageFilesLoaded);
@@ -309,6 +312,12 @@ std::optional<fission::FissionMessageEntry> GameResources::fissionMessage(
     return _fissionMessageRegistry.find(list, id);
 }
 
+std::vector<fission::FissionMessageCollision> GameResources::fissionMessageCollisions() {
+    ensureFissionMessageRegistry();
+    const std::scoped_lock lock(_fissionMessageRegistryMutex);
+    return _fissionMessageCollisions;
+}
+
 std::optional<fission::FissionMessageEntry> GameResources::fissionProtoMessage(
     Pro::OBJECT_TYPE type, int id) {
     const auto list = fission::fissionProtoMessageList(type);
@@ -321,6 +330,7 @@ std::optional<fission::FissionMessageEntry> GameResources::fissionProtoMessage(
 fission::FissionGvarRegistryReport GameResources::rebuildFissionGvarRegistry() {
     const std::scoped_lock lock(_fissionGvarRegistryMutex);
     const fission::FissionGvarRegistryReport report = _fissionGvarRegistry.rebuild(_files);
+    _fissionGvarCollisions = report.collisions;
     _fissionGvarRegistryBuilt = true;
     spdlog::info("FISSION GVAR registry loaded {} variable(s) ({} vanilla, {} mod file(s))",
         report.entriesLoaded, report.vanillaCount, report.modFilesScanned);
@@ -339,6 +349,7 @@ void GameResources::ensureFissionGvarRegistryLocked() {
         return;
     }
     const fission::FissionGvarRegistryReport report = _fissionGvarRegistry.rebuild(_files);
+    _fissionGvarCollisions = report.collisions;
     _fissionGvarRegistryBuilt = true;
     spdlog::info("FISSION GVAR registry loaded {} variable(s) ({} vanilla, {} mod file(s))",
         report.entriesLoaded, report.vanillaCount, report.modFilesScanned);
@@ -364,6 +375,18 @@ std::optional<fission::FissionGvarEntry> GameResources::fissionGvarByName(
     ensureFissionGvarRegistryLocked();
     const auto* entry = _fissionGvarRegistry.findByName(modName, symbol);
     return entry ? std::optional<fission::FissionGvarEntry>(*entry) : std::nullopt;
+}
+
+std::vector<fission::FissionGvarEntry> GameResources::fissionGvars() {
+    const std::scoped_lock lock(_fissionGvarRegistryMutex);
+    ensureFissionGvarRegistryLocked();
+    return _fissionGvarRegistry.entries();
+}
+
+std::vector<fission::FissionGvarCollision> GameResources::fissionGvarCollisions() {
+    const std::scoped_lock lock(_fissionGvarRegistryMutex);
+    ensureFissionGvarRegistryLocked();
+    return _fissionGvarCollisions;
 }
 
 fission::FissionScriptRegistryReport GameResources::rebuildFissionScriptRegistry(std::string_view language) {
@@ -903,6 +926,7 @@ void GameResources::clearCaches() {
     {
         const std::scoped_lock messageLock(_fissionMessageRegistryMutex);
         _fissionMessageRegistry.clear();
+        _fissionMessageCollisions.clear();
         _fissionMessageRegistryBuilt = false;
         const std::scoped_lock pipboyLock(_fissionPipboyRegistryMutex);
         _fissionPipboyRegistry.clear();
@@ -919,6 +943,7 @@ void GameResources::clearCaches() {
     {
         const std::scoped_lock gvarLock(_fissionGvarRegistryMutex);
         _fissionGvarRegistry.clear();
+        _fissionGvarCollisions.clear();
         _fissionGvarRegistryBuilt = false;
     }
 
@@ -966,7 +991,8 @@ void GameResources::clearAllDataPaths() {
 fission::FissionPipboyRegistryReport GameResources::rebuildFissionPipboyRegistry(std::string_view language) {
     const std::scoped_lock messageLock(_fissionMessageRegistryMutex);
     _fissionMessageLanguage = language.empty() ? "english" : std::string(language);
-    (void)_fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+    const auto messageReport = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+    _fissionMessageCollisions = messageReport.collisions;
     _fissionMessageRegistryBuilt = true;
 
     const std::scoped_lock pipboyLock(_fissionPipboyRegistryMutex);
@@ -974,6 +1000,7 @@ fission::FissionPipboyRegistryReport GameResources::rebuildFissionPipboyRegistry
         _fissionPipboyRegistry.rebuild(_files, _fissionMessageRegistry, _fissionMessageLanguage);
     _fissionPipboyRegistryBuilt = true;
     _fissionPipboyLanguage = _fissionMessageLanguage;
+    _fissionQuestCollisions = report.collisions;
 
     spdlog::info("FISSION Pip-Boy registry loaded {} vanilla quest(s), {} mod quest(s), {} vanilla holodisk(s), and {} mod holodisk(s)",
         report.vanillaQuestsLoaded,
@@ -1002,6 +1029,7 @@ void GameResources::ensureFissionPipboyRegistry() {
     const std::scoped_lock messageLock(_fissionMessageRegistryMutex);
     if (!_fissionMessageRegistryBuilt) {
         const auto report = _fissionMessageRegistry.rebuild(_files, _fissionMessageLanguage);
+        _fissionMessageCollisions = report.collisions;
         _fissionMessageRegistryBuilt = true;
         spdlog::info("FISSION message registry loaded {} message(s) from {} file(s)",
             report.messagesLoaded, report.messageFilesLoaded);
@@ -1014,6 +1042,7 @@ void GameResources::ensureFissionPipboyRegistry() {
     const auto report = _fissionPipboyRegistry.rebuild(_files, _fissionMessageRegistry, _fissionMessageLanguage);
     _fissionPipboyRegistryBuilt = true;
     _fissionPipboyLanguage = _fissionMessageLanguage;
+    _fissionQuestCollisions = report.collisions;
     spdlog::info("FISSION Pip-Boy registry loaded {} vanilla quest(s), {} mod quest(s), {} vanilla holodisk(s), and {} mod holodisk(s)",
         report.vanillaQuestsLoaded,
         report.modQuestEntriesLoaded,
@@ -1044,6 +1073,12 @@ std::optional<fission::FissionQuestEntry> GameResources::fissionQuest(int slot) 
 std::vector<fission::FissionQuestEntry> GameResources::fissionQuests() {
     ensureFissionPipboyRegistry();
     return _fissionPipboyRegistry.quests();
+}
+
+std::vector<fission::FissionQuestCollision> GameResources::fissionQuestCollisions() {
+    ensureFissionPipboyRegistry();
+    const std::scoped_lock lock(_fissionPipboyRegistryMutex);
+    return _fissionQuestCollisions;
 }
 
 std::vector<fission::FissionHolodiskEntry> GameResources::fissionHolodisks() {

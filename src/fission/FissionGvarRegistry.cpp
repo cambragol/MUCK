@@ -1,6 +1,7 @@
 #include "FissionGvarRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionVanillaGvarCatalog.h"
 #include "FissionRegistryUtils.h"
 #include "resource/DataFileSystem.h"
 
@@ -235,6 +236,16 @@ FissionGvarRegistryReport FissionGvarRegistry::rebuild(const resource::DataFileS
     }
 
     _vanillaCount = report.vanillaCount;
+    // Attach source-defined vanilla symbols only when the complete positional
+    // count matches a known FISSION game_vars.h enum. Never guess for custom data.
+    for (FissionGvarEntry& entry : _entries) {
+        if (!entry.vanilla) {
+            continue;
+        }
+        if (const auto symbol = fissionVanillaGvarName(entry.index, _vanillaCount)) {
+            entry.symbol = std::string(*symbol);
+        }
+    }
 
     std::unordered_map<int, std::size_t> occupied;
     const auto listFiles = modGvarFiles(files);

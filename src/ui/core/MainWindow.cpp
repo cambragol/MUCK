@@ -41,6 +41,7 @@
 #include "ui/dialogs/FissionMapProjectDialog.h"
 #include "ui/dialogs/FissionPrototypeProjectDialog.h"
 #include "ui/dialogs/FissionScriptProjectDialog.h"
+#include "ui/dialogs/FissionGameContentProjectDialog.h"
 #include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
@@ -72,6 +73,7 @@
 #include "project/FissionMapProjectStore.h"
 #include "project/FissionProtoProjectStore.h"
 #include "project/FissionScriptProjectStore.h"
+#include "project/FissionGameContentProjectStore.h"
 #include "project/FissionProtoProject.h"
 #include "project/FissionProjectResourcePolicy.h"
 #include "fission/FissionIds.h"
@@ -692,6 +694,16 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showFissionScriptProjectDialog, QKeySequence(),
         "Create and manage scripts registered by this FISSION mod");
     _fissionScriptProjectAction->setEnabled(false);
+    _fissionGvarProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&GVARs...",
+        &MainWindow::showFissionGvarProjectDialog, QKeySequence(),
+        "Create and manage symbolic FISSION global variables for this project");
+    _fissionGvarProjectAction->setEnabled(false);
+    _fissionQuestProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Quests...",
+        &MainWindow::showFissionQuestProjectDialog, QKeySequence(),
+        "Create and manage FISSION Pip-Boy quests for this project");
+    _fissionQuestProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -4257,6 +4269,68 @@ void MainWindow::showFissionScriptProjectDialog() {
         .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
 }
 
+void MainWindow::showFissionGvarProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project GVARs"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::Gvars, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION GVARs and quests for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
+void MainWindow::showFissionQuestProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Quests"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::Quests, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION GVARs and quests for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
 void MainWindow::showProjectPropertiesDialog() {
     if (!_activeProject) {
         return;
@@ -4327,6 +4401,12 @@ void MainWindow::updateProjectActions() {
     }
     if (_fissionScriptProjectAction != nullptr) {
         _fissionScriptProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionGvarProjectAction != nullptr) {
+        _fissionGvarProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionQuestProjectAction != nullptr) {
+        _fissionQuestProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
 }
 

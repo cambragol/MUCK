@@ -121,6 +121,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/FissionPrototypeProjectDialog.cpp
     ui/dialogs/FissionAiPacketProjectDialog.h
     ui/dialogs/FissionAiPacketProjectDialog.cpp
+    ui/dialogs/FissionGameContentProjectDialog.h
+    ui/dialogs/FissionGameContentProjectDialog.cpp
     ui/dialogs/FissionScriptProjectDialog.h
     ui/dialogs/FissionScriptProjectDialog.cpp
     ui/dialogs/FissionScriptSourceEditorDialog.h
@@ -565,6 +567,10 @@ add_library(gecko_resource STATIC
     fission/FissionMessageRegistry.cpp
     fission/FissionGvarRegistry.h
     fission/FissionGvarRegistry.cpp
+    fission/FissionGvarReferences.h
+    fission/FissionGvarReferences.cpp
+    fission/FissionVanillaGvarCatalog.h
+    fission/FissionVanillaGvarCatalog.cpp
     fission/FissionAiRegistry.h
     fission/FissionAiRegistry.cpp
     fission/FissionElevatorRegistry.h
@@ -646,6 +652,10 @@ add_library(gecko_project STATIC
     project/FissionAiProject.cpp
     project/FissionAiProjectStore.h
     project/FissionAiProjectStore.cpp
+    project/FissionGameContentProject.h
+    project/FissionGameContentProject.cpp
+    project/FissionGameContentProjectStore.h
+    project/FissionGameContentProjectStore.cpp
     project/FissionProjectResourcePolicy.h
     project/FissionProjectResourcePolicy.cpp
     project/FissionScriptProject.h
@@ -665,7 +675,7 @@ add_library(gecko::project ALIAS gecko_project)
 target_include_directories(gecko_project PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
-target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json gecko_fission_ids)
+target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json gecko_fission_ids vault)
 
 add_library(gecko::resource ALIAS gecko_resource)
 
