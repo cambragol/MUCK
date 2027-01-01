@@ -11,9 +11,10 @@
 
 namespace geck::project {
 
-/// FISSION can override selected prototype fields from the matching .lst line.
-/// Values are stored as decimal integers, matching the runtime's atoi parsing.
-struct FissionProtoOverrides {
+/// Legacy values read from older MUCK project metadata. They are materialized
+/// into the project-owned .pro file when the project object manager opens.
+/// New authoring never writes or emits FISSION prototype-list overrides.
+struct FissionProtoLegacyProperties {
     std::optional<int> fid;
     std::optional<int> inventoryFid;
     std::optional<int> aiPacket;
@@ -56,13 +57,15 @@ struct FissionProtoDefinition {
     std::string sourceKey;
     /// Present when the source prototype's script was deliberately omitted during adoption.
     std::optional<FissionProtoScriptOmission> omittedScript;
-    FissionProtoOverrides overrides;
+    FissionProtoLegacyProperties legacyProperties; // Read only from pre-v4 metadata during migration.
 };
 
 /// Ordered prototype definitions for one FISSION project. Order within each
 /// object type determines the prototype's paired name/description message IDs.
 struct FissionProtoProject {
     std::vector<FissionProtoDefinition> prototypes;
+    /// True when loaded from a pre-v4 MUCK metadata file. Not serialized.
+    bool needsLegacyMigration = false;
 };
 
 struct FissionProtoProjectIssue {
@@ -86,7 +89,7 @@ struct FissionProtoProjectFiles {
 };
 
 /// Validate prototype names, message text, FISSION's per-type message capacity
-/// and supported type-specific overrides.
+/// and project-owned prototype definitions.
 [[nodiscard]] std::vector<FissionProtoProjectIssue> validateFissionProtoProject(
     const ProjectDescriptor& descriptor,
     const FissionProtoProject& protoProject);

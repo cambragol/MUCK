@@ -2,7 +2,9 @@
 
 #include "fission/FissionIds.h"
 #include "fission/FissionAiRegistry.h"
+#include "fission/FissionProtoLoader.h"
 #include "format/pro/Pro.h"
+#include "format/map/MapScript.h"
 #include "project/FissionProtoProjectStore.h"
 #include "reader/pro/ProReader.h"
 #include "resource/GameResources.h"
@@ -10,6 +12,7 @@
 #include "ui/dialogs/FissionAiPacketProjectDialog.h"
 #include "ui/dialogs/ProEditorDialog.h"
 #include "ui/dialogs/ScriptSelectorDialog.h"
+#include "writer/pro/ProWriter.h"
 
 #include <QAbstractItemView>
 #include <QByteArray>
@@ -31,6 +34,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <exception>
+#include <limits>
+#include <optional>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -99,6 +105,163 @@ std::string utf8String(const QString& value)
 {
     const QByteArray bytes = value.toUtf8();
     return std::string(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+}
+
+std::optional<fs::path> projectProtoPath(
+    const project::Project& project,
+    const FissionProtoDefinition& definition)
+{
+    const auto relativePath = project::fissionProtoRelativePath(definition.type, definition.protoName);
+    if (!relativePath) {
+        return std::nullopt;
+    }
+    const auto path = project.workspace().resolveContentPath(*relativePath);
+    if (!path || !project.workspace().isSafeContentPath(*path)) {
+        return std::nullopt;
+    }
+    return *path;
+}
+
+std::unique_ptr<Pro> readProjectProto(
+    const project::Project& project,
+    const FissionProtoDefinition& definition,
+    std::string* error = nullptr)
+{
+    const auto path = projectProtoPath(project, definition);
+    if (!path) {
+        if (error != nullptr) *error = "The prototype file path is not safe inside the project workspace";
+        return nullptr;
+    }
+
+    ProReader reader;
+    std::unique_ptr<Pro> proto;
+    try {
+        proto = reader.openFile(*path);
+    } catch (const std::exception& exception) {
+        if (error != nullptr) *error = exception.what();
+        return nullptr;
+    }
+    if (!proto || proto->type() != toObjectType(definition.type)) {
+        if (error != nullptr) *error = "The project prototype file is missing, invalid, or has the wrong object type";
+        return nullptr;
+    }
+
+    const uint32_t expectedPid = fission::makeProtoPid(
+        project.descriptor().internalName, definition.protoName, toObjectType(definition.type));
+    if (static_cast<uint32_t>(proto->header.PID) != expectedPid) {
+        if (error != nullptr) *error = "The prototype's stored game ID does not match its project identity";
+        return nullptr;
+    }
+    return proto;
+}
+
+bool writeProjectProto(
+    const fs::path& path,
+    const Pro& proto,
+    std::string* error = nullptr)
+{
+    const std::string transactionId = project::generateProjectId();
+    fs::path temporaryPath = path;
+    temporaryPath += ".tmp." + transactionId;
+    fs::path backupPath = path;
+    backupPath += ".bak." + transactionId;
+
+    try {
+        {
+            ProWriter writer;
+            writer.openFile(temporaryPath, true);
+            if (!writer.write(proto)) {
+                std::error_code cleanupError;
+                fs::remove(temporaryPath, cleanupError);
+                if (error != nullptr) *error = "MUCK could not write the updated prototype file";
+                return false;
+            }
+        }
+
+        std::error_code ec;
+        fs::rename(path, backupPath, ec);
+        if (ec) {
+            const std::string backupError = ec.message();
+            std::error_code cleanupError;
+            fs::remove(temporaryPath, cleanupError);
+            if (error != nullptr) *error = "Could not preserve the existing prototype file: " + backupError;
+            return false;
+        }
+
+        ec.clear();
+        fs::rename(temporaryPath, path, ec);
+        if (ec) {
+            const std::string installError = ec.message();
+            std::error_code restoreError;
+            fs::rename(backupPath, path, restoreError);
+            std::error_code cleanupError;
+            fs::remove(temporaryPath, cleanupError);
+            if (error != nullptr) {
+                *error = restoreError
+                    ? "Could not install the prototype or restore its backup: " + installError + "; " + restoreError.message()
+                    : "Could not install the prototype; the previous file was restored: " + installError;
+            }
+            return false;
+        }
+
+        std::error_code cleanupError;
+        fs::remove(backupPath, cleanupError);
+        if (error != nullptr) error->clear();
+        return true;
+    } catch (const std::exception& exception) {
+        std::error_code cleanupError;
+        fs::remove(temporaryPath, cleanupError);
+        if (error != nullptr) *error = exception.what();
+        return false;
+    }
+}
+
+std::optional<int> prototypeScriptIndex(const Pro& proto)
+{
+    uint32_t sid = MapScript::NONE;
+    switch (proto.type()) {
+    case Pro::OBJECT_TYPE::ITEM:
+    case Pro::OBJECT_TYPE::CRITTER:
+    case Pro::OBJECT_TYPE::SCENERY:
+    case Pro::OBJECT_TYPE::WALL:
+        sid = proto.commonItemData.SID;
+        break;
+    case Pro::OBJECT_TYPE::TILE:
+        sid = proto.header.flags;
+        break;
+    case Pro::OBJECT_TYPE::MISC:
+        return std::nullopt;
+    }
+    if (sid == MapScript::NONE) {
+        return std::nullopt;
+    }
+    // FISSION prototype SIDs are raw zero-based program indices. Map-script
+    // instance SIDs use a packed type/index value, but that format does not
+    // apply to the SID stored in a .pro file.
+    if (sid > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+        return std::nullopt;
+    }
+    return static_cast<int>(sid);
+}
+
+void setPrototypeScriptIndex(Pro& proto, std::optional<int> programIndex)
+{
+    const uint32_t sid = programIndex
+        ? static_cast<uint32_t>(*programIndex)
+        : MapScript::NONE;
+    switch (proto.type()) {
+    case Pro::OBJECT_TYPE::ITEM:
+    case Pro::OBJECT_TYPE::CRITTER:
+    case Pro::OBJECT_TYPE::SCENERY:
+    case Pro::OBJECT_TYPE::WALL:
+        proto.commonItemData.SID = sid;
+        break;
+    case Pro::OBJECT_TYPE::TILE:
+        proto.header.flags = sid;
+        break;
+    case Pro::OBJECT_TYPE::MISC:
+        break;
+    }
 }
 
 QStringList objectTypeChoices()
@@ -264,6 +427,9 @@ FissionPrototypeProjectDialog::FissionPrototypeProjectDialog(
     setWindowTitle(tr("Objects in This Mod"));
     setModal(true);
     resize(760, 500);
+    if (!migrateLegacyProjectProperties()) {
+        setEnabled(false);
+    }
     setupUi();
     refreshObjectList();
 }
@@ -334,7 +500,8 @@ void FissionPrototypeProjectDialog::setupUi()
     connect(_assignAiPacketButton, &QPushButton::clicked, this, &FissionPrototypeProjectDialog::assignAiPacketToSelectedObject);
     aiActions->addWidget(_assignAiPacketButton);
 
-    _clearAiPacketButton = new QPushButton(tr("Clear AI Packet"), this);
+    _clearAiPacketButton = new QPushButton(tr("Reset AI Packet"), this);
+    _clearAiPacketButton->setToolTip(tr("Set the critter's AI packet number to 0."));
     _clearAiPacketButton->setObjectName(QStringLiteral("clearFissionObjectAiPacketButton"));
     connect(_clearAiPacketButton, &QPushButton::clicked, this, &FissionPrototypeProjectDialog::clearAiPacketFromSelectedObject);
     aiActions->addWidget(_clearAiPacketButton);
@@ -355,52 +522,72 @@ void FissionPrototypeProjectDialog::refreshObjectList(int selectedIndex)
         item->setText(0, tr(protoTypeLabel(definition.type)));
         item->setText(1, qString(definition.displayName));
         item->setText(2, qString(definition.protoName) + QStringLiteral(".pro"));
-        if (definition.overrides.script) {
-            const int runtimeIndex = *definition.overrides.script - 1;
-            std::optional<fission::FissionScriptEntry> script;
-            if (runtimeIndex >= 0) {
-                script = _resources.fissionScript(runtimeIndex);
-            }
-            if (script) {
-                item->setText(3, qString(script->name));
-                item->setToolTip(3, tr("FISSION program index: %1\nCompiled .int: %2")
-                    .arg(runtimeIndex)
-                    .arg(script->programAvailable ? tr("Available") : tr("Missing")));
-            } else {
-                item->setText(3, tr("Unresolved script (%1)").arg(runtimeIndex));
-                item->setToolTip(3, tr("The stored script override refers to FISSION program index %1, but that script is not present in the active script catalogue.")
-                    .arg(runtimeIndex));
-            }
-        } else if (definition.omittedScript) {
+
+        const auto showOmittedScript = [&] {
             const project::FissionProtoScriptOmission& omission = *definition.omittedScript;
             const QString scriptName = omission.sourceName.empty()
                 ? tr("script index %1").arg(static_cast<qulonglong>(omission.sourceIndex))
                 : qString(omission.sourceName);
             item->setText(3, tr("Omitted: %1").arg(scriptName));
             const QString sourceStatus = omission.sourceAvailable
-                ? tr("A matching SSL source was found.")
-                : tr("No matching SSL source was found.");
+                ? tr("SSL source found.")
+                : tr("SSL source not found.");
             item->setToolTip(3, tr("The original script '%1' (source index %2) was deliberately omitted. %3\n\nReason: %4")
                 .arg(scriptName)
                 .arg(static_cast<qulonglong>(omission.sourceIndex))
                 .arg(sourceStatus, qString(omission.reason)));
-        } else {
-            item->setText(3, tr("None"));
-        }
-        if (definition.overrides.aiPacket) {
-            const auto packet = _resources.fissionAiPacket(*definition.overrides.aiPacket);
-            if (packet) {
-                item->setText(4, qString(packet->packet.name));
-                item->setToolTip(4, tr("FISSION packet number: %1\nSource: %2")
-                    .arg(packet->packet.packetNum)
-                    .arg(packet->vanilla ? tr("Target") : qString(packet->modName)));
-            } else {
-                item->setText(4, tr("Unresolved (%1)").arg(*definition.overrides.aiPacket));
-                item->setToolTip(4, tr("The stored AI packet number is not present in the active target, dependencies or project."));
+        };
+
+        std::string error;
+        const auto proto = readProjectProto(_project, definition, &error);
+        if (!proto) {
+            item->setText(3, tr("Unavailable"));
+            item->setText(4, tr("Unavailable"));
+            item->setToolTip(2, qString(error));
+            if (definition.omittedScript) {
+                showOmittedScript();
             }
         } else {
-            item->setText(4, tr("None"));
+            const auto scriptIndex = prototypeScriptIndex(*proto);
+            if (scriptIndex) {
+                const auto script = _resources.fissionScript(*scriptIndex);
+                if (script) {
+                    item->setText(3, qString(script->name));
+                    item->setToolTip(3, tr("FISSION program index: %1\nCompiled .int: %2")
+                        .arg(*scriptIndex)
+                        .arg(script->programAvailable ? tr("Available") : tr("Missing")));
+                } else {
+                    item->setText(3, tr("Unresolved (%1)").arg(*scriptIndex));
+                    item->setToolTip(3, tr("The .pro file refers to FISSION program index %1, but that script is not present in the active catalogue.")
+                        .arg(*scriptIndex));
+                }
+            } else if (definition.omittedScript) {
+                showOmittedScript();
+            } else {
+                item->setText(3, tr("None"));
+            }
+
+            if (definition.type == FissionProtoType::Critter) {
+                const uint32_t packetNumber = proto->critterData.aiPacket;
+                const auto packet = packetNumber <= static_cast<uint32_t>(std::numeric_limits<int>::max())
+                    ? _resources.fissionAiPacket(static_cast<int>(packetNumber))
+                    : std::nullopt;
+                if (packet) {
+                    item->setText(4, qString(packet->packet.name));
+                    item->setToolTip(4, tr("FISSION packet number: %1\nSource: %2")
+                        .arg(packet->packet.packetNum)
+                        .arg(packet->vanilla ? tr("Target") : qString(packet->modName)));
+                } else if (packetNumber == 0) {
+                    item->setText(4, tr("Default (0)"));
+                } else {
+                    item->setText(4, tr("Unresolved (%1)").arg(packetNumber));
+                    item->setToolTip(4, tr("The .pro file refers to an AI packet that is not present in the active target, dependencies or project."));
+                }
+            } else {
+                item->setText(4, tr("Not applicable"));
+            }
         }
+
         item->setData(0, Qt::UserRole, static_cast<qulonglong>(index));
         if (static_cast<int>(index) == selectedIndex) {
             _objectTree->setCurrentItem(item);
@@ -429,17 +616,136 @@ void FissionPrototypeProjectDialog::updateSelection()
     _editPropertiesButton->setEnabled(selected);
     _editTextButton->setEnabled(selected);
 
-    const bool supportsScript = selected
-        && _protoProject.prototypes[static_cast<std::size_t>(index)].type != FissionProtoType::Misc;
-    _assignScriptButton->setEnabled(supportsScript);
-    _clearScriptButton->setEnabled(supportsScript
-        && _protoProject.prototypes[static_cast<std::size_t>(index)].overrides.script.has_value());
+    if (!selected) {
+        _assignScriptButton->setEnabled(false);
+        _clearScriptButton->setEnabled(false);
+        _assignAiPacketButton->setEnabled(false);
+        _clearAiPacketButton->setEnabled(false);
+        return;
+    }
 
-    const bool supportsAiPacket = selected
-        && _protoProject.prototypes[static_cast<std::size_t>(index)].type == FissionProtoType::Critter;
-    _assignAiPacketButton->setEnabled(supportsAiPacket);
-    _clearAiPacketButton->setEnabled(supportsAiPacket
-        && _protoProject.prototypes[static_cast<std::size_t>(index)].overrides.aiPacket.has_value());
+    const FissionProtoDefinition& definition = _protoProject.prototypes[static_cast<std::size_t>(index)];
+    std::string error;
+    const auto proto = readProjectProto(_project, definition, &error);
+    const bool supportsScript = definition.type != FissionProtoType::Misc && proto != nullptr;
+    _assignScriptButton->setEnabled(supportsScript);
+    _clearScriptButton->setEnabled(supportsScript && prototypeScriptIndex(*proto).has_value());
+
+    const bool supportsAi = definition.type == FissionProtoType::Critter && proto != nullptr;
+    _assignAiPacketButton->setEnabled(supportsAi);
+    _clearAiPacketButton->setEnabled(supportsAi && proto->critterData.aiPacket != 0);
+}
+
+bool FissionPrototypeProjectDialog::migrateLegacyProjectProperties()
+{
+    bool hasLegacyData = false;
+    for (const FissionProtoDefinition& definition : _protoProject.prototypes) {
+        hasLegacyData = hasLegacyData || definition.legacyProperties.fid.has_value()
+            || definition.legacyProperties.inventoryFid.has_value() || definition.legacyProperties.aiPacket.has_value()
+            || definition.legacyProperties.script.has_value() || definition.legacyProperties.maleFid.has_value()
+            || definition.legacyProperties.femaleFid.has_value();
+    }
+    if (!hasLegacyData) {
+        if (!_protoProject.needsLegacyMigration) {
+            return true;
+        }
+
+        // Upgrade older metadata and regenerate name-only registration lists
+        // even when the old project did not use any list-line properties.
+        _protoProject.needsLegacyMigration = false;
+        std::string error;
+        if (!project::FissionProtoProjectStore::save(_project, _protoProject, &error)) {
+            QtDialogs::showError(this, tr("Could Not Upgrade Prototype Metadata"), qString(error));
+            return false;
+        }
+        _resources.files().refresh();
+        _resources.clearCaches();
+        _changed = true;
+        return true;
+    }
+
+    for (FissionProtoDefinition& definition : _protoProject.prototypes) {
+        const project::FissionProtoLegacyProperties& legacy = definition.legacyProperties;
+        if (!legacy.fid && !legacy.inventoryFid && !legacy.aiPacket && !legacy.script
+            && !legacy.maleFid && !legacy.femaleFid) {
+            continue;
+        }
+
+        std::string error;
+        auto proto = readProjectProto(_project, definition, &error);
+        if (!proto) {
+            QtDialogs::showError(this, tr("Could Not Migrate Prototype Properties"),
+                qString(definition.protoName + ": " + error));
+            return false;
+        }
+
+        const bool hasArmorArt = legacy.maleFid || legacy.femaleFid;
+        if ((legacy.fid && *legacy.fid < 0)
+            || (legacy.inventoryFid && *legacy.inventoryFid < 0)
+            || (legacy.aiPacket && *legacy.aiPacket < 0)
+            || (legacy.script && *legacy.script < 0)
+            || (legacy.maleFid && *legacy.maleFid < 0)
+            || (legacy.femaleFid && *legacy.femaleFid < 0)) {
+            QtDialogs::showError(this, tr("Could Not Migrate Prototype Properties"),
+                tr("The legacy properties for '%1' contain a negative value.").arg(qString(definition.protoName)));
+            return false;
+        }
+        if ((legacy.inventoryFid && definition.type != FissionProtoType::Item)
+            || (legacy.aiPacket && definition.type != FissionProtoType::Critter)
+            || (legacy.script && definition.type == FissionProtoType::Misc)
+            || (hasArmorArt && (definition.type != FissionProtoType::Item
+                || proto->itemType() != Pro::ITEM_TYPE::ARMOR))) {
+            QtDialogs::showError(this, tr("Could Not Migrate Prototype Properties"),
+                tr("The legacy properties for '%1' do not match the type of its .pro file.")
+                    .arg(qString(definition.protoName)));
+            return false;
+        }
+
+        fission::FissionProtoOverrides runtimeOverrides;
+        runtimeOverrides.fid = legacy.fid;
+        runtimeOverrides.inventoryFid = legacy.inventoryFid;
+        runtimeOverrides.aiPacket = legacy.aiPacket;
+        runtimeOverrides.script = legacy.script;
+        runtimeOverrides.maleFid = legacy.maleFid;
+        runtimeOverrides.femaleFid = legacy.femaleFid;
+
+        fission::FissionProtoLoadOptions options;
+        options.artExists = [this](uint32_t fid) {
+            try {
+                return !_resources.frmResolver().resolve(fid).empty();
+            } catch (...) {
+                return false;
+            }
+        };
+        try {
+            fission::applyFissionProtoOverrides(*proto, runtimeOverrides, options);
+        } catch (const std::exception& exception) {
+            QtDialogs::showError(this, tr("Could Not Migrate Prototype Properties"),
+                tr("%1: %2").arg(qString(definition.protoName), qString(exception.what())));
+            return false;
+        }
+
+        const auto path = projectProtoPath(_project, definition);
+        if (!path || !writeProjectProto(*path, *proto, &error)) {
+            QtDialogs::showError(this, tr("Could Not Migrate Prototype Properties"),
+                tr("%1: %2").arg(qString(definition.protoName),
+                    qString(error.empty() ? "Could not determine the project prototype path" : error)));
+            return false;
+        }
+        definition.legacyProperties = {};
+    }
+
+    _protoProject.needsLegacyMigration = false;
+    std::string error;
+    if (!project::FissionProtoProjectStore::save(_project, _protoProject, &error)) {
+        QtDialogs::showError(this, tr("Could Not Finish Prototype Migration"), qString(error));
+        return false;
+    }
+
+    _resources.files().refresh();
+    _resources.clearCaches();
+    _changed = true;
+    return true;
 }
 
 bool FissionPrototypeProjectDialog::saveProjectData(FissionProtoProject updated)
@@ -507,6 +813,7 @@ void FissionPrototypeProjectDialog::createObject()
     if (definition.type == FissionProtoType::Item) {
         pro->setObjectSubtypeId(newDialog.itemSubtype());
     }
+    setPrototypeScriptIndex(*pro, std::nullopt);
 
     ProEditorDialog editor(_resources, pro, *objectPath,
         qString(definition.displayName), qString(definition.description), this);
@@ -556,7 +863,10 @@ void FissionPrototypeProjectDialog::editSelectedProperties()
         ProEditorDialog editor(_resources, std::shared_ptr<Pro>(pro.release()), *objectPath,
             qString(definition.displayName), qString(definition.description), this);
         if (editor.exec() == QDialog::Accepted) {
+            _resources.files().refresh();
+            _resources.clearCaches();
             _changed = true;
+            refreshObjectList(index);
         }
     } catch (const std::exception& exception) {
         QtDialogs::showError(this, tr("Could Not Open Object"), qString(exception.what()));
@@ -583,10 +893,13 @@ void FissionPrototypeProjectDialog::assignScriptToSelectedObject()
         return;
     }
 
-    int currentRuntimeIndex = -1;
-    if (definition.overrides.script && *definition.overrides.script > 0) {
-        currentRuntimeIndex = *definition.overrides.script - 1;
+    std::string error;
+    auto proto = readProjectProto(_project, definition, &error);
+    if (!proto) {
+        QtDialogs::showError(this, tr("Could Not Open Object"), qString(error));
+        return;
     }
+    const int currentRuntimeIndex = prototypeScriptIndex(*proto).value_or(-1);
     ScriptSelectorDialog selector(entries, currentRuntimeIndex, this);
     if (selector.exec() != QDialog::Accepted) {
         return;
@@ -596,23 +909,31 @@ void FissionPrototypeProjectDialog::assignScriptToSelectedObject()
     if (selectedRuntimeIndex < 0) {
         return;
     }
-
-    FissionProtoProject updated = _protoProject;
-    FissionProtoDefinition& updatedDefinition = updated.prototypes[static_cast<std::size_t>(index)];
-    // FISSION prototype-list script overrides are 1-based; the shared script
-    // catalogue and selector expose the engine's 0-based runtime program index.
-    updatedDefinition.overrides.script = selectedRuntimeIndex + 1;
-    updatedDefinition.omittedScript.reset();
-
-    const auto issues = project::validateFissionProtoProject(_project.descriptor(), updated);
-    if (!issues.empty()) {
-        QtDialogs::showError(this, tr("Script Cannot Be Assigned"), qString(issues.front().message));
+    setPrototypeScriptIndex(*proto, selectedRuntimeIndex);
+    const auto path = projectProtoPath(_project, definition);
+    if (!path || !writeProjectProto(*path, *proto, &error)) {
+        QtDialogs::showError(this, tr("Could Not Save Script"),
+            qString(error.empty() ? "Could not determine the project prototype path" : error));
         return;
     }
 
-    if (saveProjectData(std::move(updated))) {
-        refreshObjectList(index);
+    if (definition.omittedScript) {
+        FissionProtoProject updated = _protoProject;
+        updated.prototypes[static_cast<std::size_t>(index)].omittedScript.reset();
+        std::string metadataError;
+        if (project::FissionProtoProjectStore::save(_project, updated, &metadataError)) {
+            _protoProject = std::move(updated);
+        } else {
+            QtDialogs::showError(this, tr("Script Was Saved"),
+                tr("The script was written into the .pro file, but MUCK could not clear its old omission note: %1")
+                    .arg(qString(metadataError)));
+        }
     }
+
+    _resources.files().refresh();
+    _resources.clearCaches();
+    _changed = true;
+    refreshObjectList(index);
 }
 
 void FissionPrototypeProjectDialog::clearScriptFromSelectedObject()
@@ -623,21 +944,38 @@ void FissionPrototypeProjectDialog::clearScriptFromSelectedObject()
     }
 
     const FissionProtoDefinition& definition = _protoProject.prototypes[static_cast<std::size_t>(index)];
-    if (definition.type == FissionProtoType::Misc || !definition.overrides.script) {
+    if (definition.type == FissionProtoType::Misc) {
+        return;
+    }
+    std::string error;
+    auto proto = readProjectProto(_project, definition, &error);
+    if (!proto) {
+        QtDialogs::showError(this, tr("Could Not Open Object"), qString(error));
+        return;
+    }
+    if (!prototypeScriptIndex(*proto) && !definition.omittedScript) {
+        return;
+    }
+    setPrototypeScriptIndex(*proto, std::nullopt);
+    const auto path = projectProtoPath(_project, definition);
+    if (!path || !writeProjectProto(*path, *proto, &error)) {
+        QtDialogs::showError(this, tr("Could Not Clear Script"),
+            qString(error.empty() ? "Could not determine the project prototype path" : error));
         return;
     }
 
-    FissionProtoProject updated = _protoProject;
-    updated.prototypes[static_cast<std::size_t>(index)].overrides.script.reset();
-    const auto issues = project::validateFissionProtoProject(_project.descriptor(), updated);
-    if (!issues.empty()) {
-        QtDialogs::showError(this, tr("Script Cannot Be Cleared"), qString(issues.front().message));
-        return;
+    if (definition.omittedScript) {
+        FissionProtoProject updated = _protoProject;
+        updated.prototypes[static_cast<std::size_t>(index)].omittedScript.reset();
+        std::string metadataError;
+        if (project::FissionProtoProjectStore::save(_project, updated, &metadataError)) {
+            _protoProject = std::move(updated);
+        }
     }
-
-    if (saveProjectData(std::move(updated))) {
-        refreshObjectList(index);
-    }
+    _resources.files().refresh();
+    _resources.clearCaches();
+    _changed = true;
+    refreshObjectList(index);
 }
 
 void FissionPrototypeProjectDialog::manageAiPackets()
@@ -661,6 +999,13 @@ void FissionPrototypeProjectDialog::assignAiPacketToSelectedObject()
     }
     const FissionProtoDefinition& definition = _protoProject.prototypes[static_cast<std::size_t>(index)];
     if (definition.type != FissionProtoType::Critter) {
+        return;
+    }
+
+    std::string error;
+    auto proto = readProjectProto(_project, definition, &error);
+    if (!proto) {
+        QtDialogs::showError(this, tr("Could Not Open Object"), qString(error));
         return;
     }
 
@@ -693,7 +1038,7 @@ void FissionPrototypeProjectDialog::assignAiPacketToSelectedObject()
         labels.push_back(tr("%1  [%2]  (%3)")
             .arg(qString(packet.packet.name), source)
             .arg(packet.packet.packetNum));
-        if (definition.overrides.aiPacket == packet.packet.packetNum) {
+        if (proto->critterData.aiPacket == static_cast<uint32_t>(packet.packet.packetNum)) {
             currentIndex = static_cast<int>(listIndex);
         }
     }
@@ -710,12 +1055,19 @@ void FissionPrototypeProjectDialog::assignAiPacketToSelectedObject()
         return;
     }
 
-    FissionProtoProject updated = _protoProject;
-    updated.prototypes[static_cast<std::size_t>(index)].overrides.aiPacket =
-        packets[order[static_cast<std::size_t>(selectedListIndex)]].packet.packetNum;
-    if (saveProjectData(std::move(updated))) {
-        refreshObjectList(index);
+    proto->critterData.aiPacket = static_cast<uint32_t>(
+        packets[order[static_cast<std::size_t>(selectedListIndex)]].packet.packetNum);
+    const auto path = projectProtoPath(_project, definition);
+    if (!path || !writeProjectProto(*path, *proto, &error)) {
+        QtDialogs::showError(this, tr("Could Not Save AI Packet"),
+            qString(error.empty() ? "Could not determine the project prototype path" : error));
+        return;
     }
+
+    _resources.files().refresh();
+    _resources.clearCaches();
+    _changed = true;
+    refreshObjectList(index);
 }
 
 void FissionPrototypeProjectDialog::clearAiPacketFromSelectedObject()
@@ -724,11 +1076,31 @@ void FissionPrototypeProjectDialog::clearAiPacketFromSelectedObject()
     if (index < 0) {
         return;
     }
-    FissionProtoProject updated = _protoProject;
-    updated.prototypes[static_cast<std::size_t>(index)].overrides.aiPacket.reset();
-    if (saveProjectData(std::move(updated))) {
-        refreshObjectList(index);
+    const FissionProtoDefinition& definition = _protoProject.prototypes[static_cast<std::size_t>(index)];
+    if (definition.type != FissionProtoType::Critter) {
+        return;
     }
+    std::string error;
+    auto proto = readProjectProto(_project, definition, &error);
+    if (!proto) {
+        QtDialogs::showError(this, tr("Could Not Open Object"), qString(error));
+        return;
+    }
+    if (proto->critterData.aiPacket == 0) {
+        return;
+    }
+    // Packet zero is the engine's neutral/default AI packet value.
+    proto->critterData.aiPacket = 0;
+    const auto path = projectProtoPath(_project, definition);
+    if (!path || !writeProjectProto(*path, *proto, &error)) {
+        QtDialogs::showError(this, tr("Could Not Reset AI Packet"),
+            qString(error.empty() ? "Could not determine the project prototype path" : error));
+        return;
+    }
+    _resources.files().refresh();
+    _resources.clearCaches();
+    _changed = true;
+    refreshObjectList(index);
 }
 
 void FissionPrototypeProjectDialog::editSelectedText()

@@ -23,6 +23,14 @@ struct FissionProtoLoadOptions {
     std::function<bool(uint32_t)> artExists;
 };
 
+/// Apply FISSION list-line compatibility properties while loading third-party
+/// prototypes, and while migrating pre-v4 MUCK project metadata into native .pro fields.
+/// New MUCK-authored prototypes store these values directly in their .pro files.
+void applyFissionProtoOverrides(
+    Pro& proto,
+    const FissionProtoOverrides& overrides,
+    const FissionProtoLoadOptions& options = {});
+
 /**
  * Read a registered FISSION prototype through MUCK's existing PRO reader and
  * apply the runtime identity, message ID and list-line overrides that FISSION

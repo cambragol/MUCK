@@ -14,6 +14,7 @@
 #include "ui/widgets/pro/ProWeaponWidget.h"
 
 #include <QMessageBox>
+#include <QTimer>
 #include <QFileDialog>
 #include <filesystem>
 #include <algorithm>
@@ -38,6 +39,7 @@ struct ProjectProContext {
     QString displayName;
     QString description;
     bool registeredProjectObject = false;
+    bool legacyPropertiesNeedMigration = false;
 };
 
 std::optional<ProjectProContext> resolveProjectProContext(
@@ -140,6 +142,13 @@ std::optional<ProjectProContext> resolveProjectProContext(
         context.displayName = QString::fromStdString(definition.displayName);
         context.description = QString::fromStdString(definition.description);
         context.registeredProjectObject = true;
+        context.legacyPropertiesNeedMigration = protoProject->needsLegacyMigration
+            && (definition.legacyProperties.fid.has_value()
+                || definition.legacyProperties.inventoryFid.has_value()
+                || definition.legacyProperties.aiPacket.has_value()
+                || definition.legacyProperties.script.has_value()
+                || definition.legacyProperties.maleFid.has_value()
+                || definition.legacyProperties.femaleFid.has_value());
         break;
     }
 
@@ -161,6 +170,14 @@ ProEditorDialog::ProEditorDialog(resource::GameResources& resources, std::shared
     _projectSavePath = projectContext->savePath;
     spdlog::debug("ProEditorDialog: Project-owned PRO will save directly to '{}'",
         _projectSavePath.string());
+    if (projectContext->legacyPropertiesNeedMigration) {
+        QMessageBox::warning(this, tr("Project Migration Required"),
+            tr("This prototype has properties stored in an older MUCK project format. "
+               "Open Project > Objects first so MUCK can move those values into the .pro file, "
+               "then reopen this editor."));
+        QTimer::singleShot(0, this, [this] { reject(); });
+        return;
+    }
     if (projectContext->registeredProjectObject) {
         _projectObjectMode = true;
         _projectDisplayName = projectContext->displayName;

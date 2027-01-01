@@ -373,7 +373,7 @@ void ObjectPalettePanel::loadCategoryObjects(ObjectCategory category) {
 
     try {
         const Lst* lst = nullptr;
-        if (!projectOnly) {
+        if (!projectOnly && resources.files().exists(lstPath.toStdString())) {
             lst = resources.repository().find<Lst>(lstPath.toStdString());
             if (!lst) {
                 lst = resources.repository().load<Lst>(lstPath.toStdString());
@@ -460,8 +460,8 @@ void ObjectPalettePanel::appendProjectObjects(
         default: return;
     }
 
-    // FISSION project prototypes need loadPro(): it applies the registry's generated PID and
-    // per-list overrides. Their files are also found by the scan below, so remember their names.
+    // FISSION project prototypes are registered by names-only lists. Their native .pro
+    // files are also found by the scan below, so remember their names.
     if (!_fissionProjectModName.isEmpty()) {
         const QByteArray modNameUtf8 = _fissionProjectModName.toUtf8();
         const auto entries = resources.fissionPrototypes(

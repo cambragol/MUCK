@@ -1,8 +1,11 @@
 #include "FissionAiPacketProjectDialog.h"
 
 #include "fission/FissionAiRegistry.h"
+#include "fission/FissionIds.h"
+#include "format/pro/Pro.h"
 #include "project/FissionAiProjectStore.h"
 #include "project/FissionProtoProjectStore.h"
+#include "reader/pro/ProReader.h"
 #include "resource/GameResources.h"
 #include "ui/QtDialogs.h"
 
@@ -22,6 +25,10 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cstdint>
+#include <exception>
+#include <optional>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <utility>
@@ -57,6 +64,55 @@ std::string lowerAscii(std::string_view value)
 QString packetSourceLabel(const fission::FissionAiPacketEntry& entry)
 {
     return entry.vanilla ? QObject::tr("Target") : QObject::tr("%1").arg(qString(entry.modName));
+}
+
+struct ProjectPacketUse {
+    bool used = false;
+    std::string prototypeName;
+    std::string error;
+};
+
+ProjectPacketUse findProjectPacketUse(const project::Project& project, int packetNumber)
+{
+    ProjectPacketUse result;
+    const auto definitions = project::FissionProtoProjectStore::load(project, &result.error);
+    if (!definitions) {
+        return result;
+    }
+
+    for (const project::FissionProtoDefinition& definition : definitions->prototypes) {
+        if (definition.type != project::FissionProtoType::Critter) {
+            continue;
+        }
+        const auto relativePath = project::fissionProtoRelativePath(definition.type, definition.protoName);
+        const auto path = relativePath ? project.workspace().resolveContentPath(*relativePath) : std::nullopt;
+        if (!path || !project.workspace().isSafeContentPath(*path)) {
+            result.error = "The project prototype path is not safe: " + definition.protoName;
+            return result;
+        }
+
+        try {
+            ProReader reader;
+            const auto proto = reader.openFile(*path);
+            const uint32_t expectedPid = fission::makeProtoPid(
+                project.descriptor().internalName, definition.protoName, Pro::OBJECT_TYPE::CRITTER);
+            if (!proto || proto->type() != Pro::OBJECT_TYPE::CRITTER
+                || static_cast<uint32_t>(proto->header.PID) != expectedPid) {
+                result.error = "The project critter prototype is missing, invalid, or has an unexpected game ID: "
+                    + definition.protoName;
+                return result;
+            }
+            if (proto->critterData.aiPacket == static_cast<uint32_t>(packetNumber)) {
+                result.used = true;
+                result.prototypeName = definition.protoName;
+                return result;
+            }
+        } catch (const std::exception& exception) {
+            result.error = "Could not inspect project critter '" + definition.protoName + "': " + exception.what();
+            return result;
+        }
+    }
+    return result;
 }
 
 class NewAiPacketDialog final : public QDialog {
@@ -435,8 +491,26 @@ void FissionAiPacketProjectDialog::editSelectedPacket()
         return;
     }
 
+    const project::FissionAiPacketDefinition& original = _aiProject.packets[static_cast<std::size_t>(index)];
+    const project::FissionAiPacketDefinition edited = editor.definition();
+    const int originalNumber = project::fissionAiPacketNumber(_project.descriptor().internalName, original.name);
+    const int editedNumber = project::fissionAiPacketNumber(_project.descriptor().internalName, edited.name);
+    if (originalNumber != editedNumber) {
+        const ProjectPacketUse use = findProjectPacketUse(_project, originalNumber);
+        if (!use.error.empty()) {
+            QtDialogs::showError(this, tr("Could Not Check Packet Usage"), qString(use.error));
+            return;
+        }
+        if (use.used) {
+            QtDialogs::showError(this, tr("AI Packet Is Assigned"),
+                tr("This packet is assigned to project critter '%1'. Change that critter's AI packet before renaming this packet.")
+                    .arg(qString(use.prototypeName)));
+            return;
+        }
+    }
+
     project::FissionAiProject updated = _aiProject;
-    updated.packets[static_cast<std::size_t>(index)] = editor.definition();
+    updated.packets[static_cast<std::size_t>(index)] = edited;
     if (saveProjectData(std::move(updated))) {
         refreshPacketList(index);
     }
@@ -451,19 +525,15 @@ void FissionAiPacketProjectDialog::removeSelectedPacket()
 
     const auto& packet = _aiProject.packets[static_cast<std::size_t>(index)];
     const int packetNumber = project::fissionAiPacketNumber(_project.descriptor().internalName, packet.name);
-    std::string error;
-    const auto prototypes = project::FissionProtoProjectStore::load(_project, &error);
-    if (!prototypes) {
-        QtDialogs::showError(this, tr("Could Not Check Packet Usage"), qString(error));
+    const ProjectPacketUse use = findProjectPacketUse(_project, packetNumber);
+    if (!use.error.empty()) {
+        QtDialogs::showError(this, tr("Could Not Check Packet Usage"), qString(use.error));
         return;
     }
-    const auto usedBy = std::find_if(prototypes->prototypes.begin(), prototypes->prototypes.end(), [packetNumber](const auto& proto) {
-        return proto.overrides.aiPacket && *proto.overrides.aiPacket == packetNumber;
-    });
-    if (usedBy != prototypes->prototypes.end()) {
+    if (use.used) {
         QtDialogs::showError(this, tr("AI Packet Is In Use"),
-            tr("'%1' is assigned to at least one project prototype. Change or clear that assignment before removing the packet.")
-                .arg(qString(packet.name)));
+            tr("'%1' is assigned to project critter '%2'. Change that critter's AI packet before removing the packet.")
+                .arg(qString(packet.name), qString(use.prototypeName)));
         return;
     }
 

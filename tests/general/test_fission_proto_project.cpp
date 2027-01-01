@@ -43,9 +43,6 @@ TEST_CASE("FISSION prototype project serializes typed lists and paired messages"
     rifle.protoName = "plasma_rifle";
     rifle.displayName = "Plasma Rifle";
     rifle.description = "A powerful energy weapon.";
-    rifle.overrides.fid = 123456;
-    rifle.overrides.inventoryFid = 77;
-    rifle.overrides.script = 12;
     project.prototypes.push_back(rifle);
 
     FissionProtoDefinition stimpack;
@@ -60,7 +57,6 @@ TEST_CASE("FISSION prototype project serializes typed lists and paired messages"
     critter.protoName = "mod_deathclaw";
     critter.displayName = "Mutated Deathclaw";
     critter.description = "A dangerous creature.";
-    critter.overrides.aiPacket = 4321;
     project.prototypes.push_back(critter);
 
     std::string error;
@@ -71,9 +67,7 @@ TEST_CASE("FISSION prototype project serializes typed lists and paired messages"
 
     const auto* itemList = findFile(*serialized, "proto/items/items_prototype_project.lst");
     REQUIRE(itemList != nullptr);
-    CHECK(itemList->contents ==
-        "plasma_rifle fid=123456 inventory_fid=77 script=12\n"
-        "stimpak\n");
+    CHECK(itemList->contents == "plasma_rifle\nstimpak\n");
 
     const auto* itemMessages = findFile(*serialized, "text/english/game/pro_item_prototype_project.msg");
     REQUIRE(itemMessages != nullptr);
@@ -85,7 +79,7 @@ TEST_CASE("FISSION prototype project serializes typed lists and paired messages"
 
     const auto* critterList = findFile(*serialized, "proto/critters/critters_prototype_project.lst");
     REQUIRE(critterList != nullptr);
-    CHECK(critterList->contents == "mod_deathclaw ai=4321\n");
+    CHECK(critterList->contents == "mod_deathclaw\n");
 
     const auto* critterMessages = findFile(*serialized, "text/english/game/pro_crit_prototype_project.msg");
     REQUIRE(critterMessages != nullptr);
@@ -101,7 +95,7 @@ TEST_CASE("FISSION prototype project serializes typed lists and paired messages"
         == "text/english/game/pro_scen_prototype_project.msg");
 }
 
-TEST_CASE("FISSION prototype project validation rejects unsafe names and invalid overrides", "[project][fission][proto][validation]")
+TEST_CASE("FISSION prototype project validation rejects unsafe names and legacy properties", "[project][fission][proto][validation]")
 {
     const auto descriptor = makeDescriptor();
     FissionProtoProject project;
@@ -125,16 +119,17 @@ TEST_CASE("FISSION prototype project validation rejects unsafe names and invalid
     project.prototypes.front().description.clear();
     CHECK(validateFissionProtoProject(descriptor, project).empty());
     project.prototypes.front().description = "A valid item.";
-    project.prototypes.front().overrides.aiPacket = 17;
+    project.prototypes.front().legacyProperties.aiPacket = 17;
     CHECK_FALSE(validateFissionProtoProject(descriptor, project).empty());
 
-    project.prototypes.front().overrides.aiPacket.reset();
-    project.prototypes.front().overrides.fid = -1;
+    project.prototypes.front().legacyProperties.aiPacket.reset();
+    project.prototypes.front().legacyProperties.fid = -1;
     CHECK_FALSE(validateFissionProtoProject(descriptor, project).empty());
 
-    project.prototypes.front().overrides.fid.reset();
+    project.prototypes.front().legacyProperties.fid.reset();
+    project.prototypes.front().legacyProperties.script.reset();
     project.prototypes.front().type = FissionProtoType::Misc;
-    project.prototypes.front().overrides.script = 3;
+    project.prototypes.front().legacyProperties.script = 3;
     CHECK_FALSE(validateFissionProtoProject(descriptor, project).empty());
 
     CHECK_FALSE(validateFissionProtoProject(makeDescriptor(TargetProfileId::Fallout2), FissionProtoProject{}).empty());

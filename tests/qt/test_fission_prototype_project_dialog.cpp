@@ -9,6 +9,8 @@
 #include "fission/FissionIds.h"
 #include "fission/FissionAiRegistry.h"
 #include "format/pro/Pro.h"
+#include "format/map/MapScript.h"
+#include "reader/pro/ProReader.h"
 #include "writer/pro/ProWriter.h"
 #include "util/FalloutEngineEnums.h"
 
@@ -262,9 +264,11 @@ TEST_CASE("FISSION object project dialog assigns and clears registered scripts",
         "object_test", definition.protoName, Pro::OBJECT_TYPE::ITEM));
     proto.header.message_id = fission::makeMessageBlockBaseId(
         fission::MessageBlockType::PROTO, "object_test", "item");
+    proto.commonItemData.SID = MapScript::NONE;
     ProWriter protoWriter;
     protoWriter.openFile(*protoPath);
     REQUIRE(protoWriter.write(proto));
+    REQUIRE(project::FissionProtoProjectStore::save(project, protoProject, &error));
 
     resource::GameResources resources;
     resources.files().addDataPath(targetRoot);
@@ -329,30 +333,111 @@ TEST_CASE("FISSION object project dialog assigns and clears registered scripts",
     CHECK(tree->topLevelItem(0)->text(3) == QStringLiteral("proj_script"));
     CHECK(clearButton->isEnabled());
 
+    ProReader protoReader;
+    auto savedProto = protoReader.openFile(*protoPath);
+    REQUIRE(savedProto != nullptr);
+    CHECK(savedProto->commonItemData.SID == static_cast<uint32_t>(projectScript->index));
     auto saved = project::FissionProtoProjectStore::load(project, &error);
     REQUIRE(saved.has_value());
     REQUIRE(saved->prototypes.size() == 1);
-    REQUIRE(saved->prototypes[0].overrides.script.has_value());
-    CHECK(*saved->prototypes[0].overrides.script == projectScript->index + 1);
+    CHECK_FALSE(saved->prototypes[0].legacyProperties.script.has_value());
     const auto generatedListPath = project.workspace().resolveContentPath("proto/items/items_object_test.lst");
     REQUIRE(generatedListPath.has_value());
     std::ifstream generatedList(*generatedListPath, std::ios::binary);
     REQUIRE(generatedList.is_open());
     const std::string generatedListText{ std::istreambuf_iterator<char>(generatedList), std::istreambuf_iterator<char>() };
-    CHECK(generatedListText.find("script=" + std::to_string(projectScript->index + 1)) != std::string::npos);
+    CHECK(generatedListText == "scripted_item\n");
 
     clearButton->click();
     CHECK_FALSE(clearButton->isEnabled());
     CHECK(tree->topLevelItem(0)->text(3) == QStringLiteral("None"));
 
+    savedProto = protoReader.openFile(*protoPath);
+    REQUIRE(savedProto != nullptr);
+    CHECK(savedProto->commonItemData.SID == MapScript::NONE);
     saved = project::FissionProtoProjectStore::load(project, &error);
     REQUIRE(saved.has_value());
     REQUIRE(saved->prototypes.size() == 1);
-    CHECK_FALSE(saved->prototypes[0].overrides.script.has_value());
+    CHECK_FALSE(saved->prototypes[0].legacyProperties.script.has_value());
     std::ifstream clearedList(*generatedListPath, std::ios::binary);
     REQUIRE(clearedList.is_open());
     const std::string clearedListText{ std::istreambuf_iterator<char>(clearedList), std::istreambuf_iterator<char>() };
     CHECK(clearedListText.find("script=") == std::string::npos);
+}
+
+TEST_CASE("FISSION object project dialog migrates legacy list properties into native PRO fields", "[qt][project][fission][objects][migration]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root(temporary.path().toStdString());
+
+    project::Project project = project::Project::create(makeDescriptor(), root / "LegacyMigrationProject");
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    project::FissionProtoDefinition definition;
+    definition.type = project::FissionProtoType::Critter;
+    definition.protoName = "legacy_guard";
+    definition.displayName = "Legacy Guard";
+    definition.description = "A prototype created by an older MUCK version.";
+    const auto relativeProtoPath = project::fissionProtoRelativePath(definition.type, definition.protoName);
+    REQUIRE(relativeProtoPath.has_value());
+    const auto protoPath = project.workspace().resolveContentPath(*relativeProtoPath);
+    REQUIRE(protoPath.has_value());
+    std::filesystem::create_directories(protoPath->parent_path());
+
+    Pro proto(*protoPath);
+    proto.header.PID = static_cast<int32_t>(fission::makeProtoPid(
+        "object_test", definition.protoName, Pro::OBJECT_TYPE::CRITTER));
+    proto.header.message_id = fission::makeMessageBlockBaseId(
+        fission::MessageBlockType::PROTO, "object_test", "crit");
+    proto.commonItemData.SID = MapScript::NONE;
+    ProWriter protoWriter;
+    protoWriter.openFile(*protoPath);
+    REQUIRE(protoWriter.write(proto));
+
+    const std::filesystem::path metadataPath = project.workspace().rootPath() / ".muck/fission_proto_project.json";
+    std::filesystem::create_directories(metadataPath.parent_path());
+    {
+        std::ofstream metadata(metadataPath, std::ios::binary);
+        REQUIRE(metadata.is_open());
+        metadata << R"({"format":"muck-fission-proto-project","schemaVersion":3,"prototypes":[{"type":1,"protoName":"legacy_guard","displayName":"Legacy Guard","description":"A prototype created by an older MUCK version.","overrides":{"fid":null,"inventoryFid":null,"aiPacket":4321,"script":8,"maleFid":null,"femaleFid":null}}]})";
+        REQUIRE(metadata.good());
+    }
+
+    auto legacyProject = project::FissionProtoProjectStore::load(project, &error);
+    REQUIRE(legacyProject.has_value());
+    REQUIRE(legacyProject->prototypes.size() == 1);
+    REQUIRE(legacyProject->prototypes.front().legacyProperties.script.has_value());
+    REQUIRE(legacyProject->prototypes.front().legacyProperties.aiPacket.has_value());
+    CHECK(*legacyProject->prototypes.front().legacyProperties.script == 8);
+    CHECK(*legacyProject->prototypes.front().legacyProperties.aiPacket == 4321);
+    resource::GameResources resources;
+    FissionPrototypeProjectDialog dialog(project, *legacyProject, resources);
+    ProReader protoReader;
+    const auto migratedProto = protoReader.openFile(*protoPath);
+    REQUIRE(migratedProto != nullptr);
+    CHECK(migratedProto->commonItemData.SID == 7U);
+    CHECK(migratedProto->critterData.aiPacket == 4321U);
+
+    std::ifstream migratedMetadata(metadataPath, std::ios::binary);
+    REQUIRE(migratedMetadata.is_open());
+    const std::string metadataText{ std::istreambuf_iterator<char>(migratedMetadata), std::istreambuf_iterator<char>() };
+    CHECK(metadataText.find("\"schemaVersion\": 4") != std::string::npos);
+    CHECK(metadataText.find("\"overrides\"") == std::string::npos);
+    const auto migratedProject = project::FissionProtoProjectStore::load(project, &error);
+    REQUIRE(migratedProject.has_value());
+    CHECK_FALSE(migratedProject->needsLegacyMigration);
+    CHECK_FALSE(migratedProject->prototypes.front().legacyProperties.script.has_value());
+    CHECK_FALSE(migratedProject->prototypes.front().legacyProperties.aiPacket.has_value());
+
+    const auto listPath = project.workspace().resolveContentPath("proto/critters/critters_object_test.lst");
+    REQUIRE(listPath.has_value());
+    std::ifstream list(*listPath, std::ios::binary);
+    REQUIRE(list.is_open());
+    const std::string listText{ std::istreambuf_iterator<char>(list), std::istreambuf_iterator<char>() };
+    CHECK(listText == "legacy_guard\n");
+    CHECK(dialog.changed());
 }
 
 TEST_CASE("FISSION object project dialog assigns and clears combat AI packets", "[qt][project][fission][objects][ai]")
@@ -402,9 +487,14 @@ TEST_CASE("FISSION object project dialog assigns and clears combat AI packets", 
         "object_test", definition.protoName, Pro::OBJECT_TYPE::CRITTER));
     proto.header.message_id = fission::makeMessageBlockBaseId(
         fission::MessageBlockType::PROTO, "object_test", "crit");
+    proto.commonItemData.SID = MapScript::NONE;
     ProWriter protoWriter;
     protoWriter.openFile(*protoPath);
     REQUIRE(protoWriter.write(proto));
+    // The direct-PRO authoring workflow does not create project metadata as a
+    // side effect of assigning an AI packet. Seed the prototype list first, as
+    // the normal object-creation workflow does.
+    REQUIRE(project::FissionProtoProjectStore::save(project, protoProject, &error));
 
     resource::GameResources resources;
     resources.files().addDataPath(targetRoot);
@@ -450,25 +540,31 @@ TEST_CASE("FISSION object project dialog assigns and clears combat AI packets", 
     CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("Custom Guard"));
     CHECK(clearButton->isEnabled());
 
+    ProReader protoReader;
+    auto savedProto = protoReader.openFile(*protoPath);
+    REQUIRE(savedProto != nullptr);
+    CHECK(savedProto->critterData.aiPacket == static_cast<uint32_t>(expectedPacket));
     auto saved = project::FissionProtoProjectStore::load(project, &error);
     REQUIRE(saved.has_value());
     REQUIRE(saved->prototypes.size() == 1);
-    REQUIRE(saved->prototypes[0].overrides.aiPacket.has_value());
-    CHECK(*saved->prototypes[0].overrides.aiPacket == expectedPacket);
+    CHECK_FALSE(saved->prototypes[0].legacyProperties.aiPacket.has_value());
     const auto generatedListPath = project.workspace().resolveContentPath("proto/critters/critters_object_test.lst");
     REQUIRE(generatedListPath.has_value());
     std::ifstream generatedList(*generatedListPath, std::ios::binary);
     REQUIRE(generatedList.is_open());
     const std::string generatedListText{ std::istreambuf_iterator<char>(generatedList), std::istreambuf_iterator<char>() };
-    CHECK(generatedListText.find("ai=" + std::to_string(expectedPacket)) != std::string::npos);
+    CHECK(generatedListText == "custom_guard\n");
 
     clearButton->click();
     CHECK_FALSE(clearButton->isEnabled());
-    CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("None"));
+    CHECK(tree->topLevelItem(0)->text(4) == QStringLiteral("Default (0)"));
+    savedProto = protoReader.openFile(*protoPath);
+    REQUIRE(savedProto != nullptr);
+    CHECK(savedProto->critterData.aiPacket == 0U);
     saved = project::FissionProtoProjectStore::load(project, &error);
     REQUIRE(saved.has_value());
     REQUIRE(saved->prototypes.size() == 1);
-    CHECK_FALSE(saved->prototypes[0].overrides.aiPacket.has_value());
+    CHECK_FALSE(saved->prototypes[0].legacyProperties.aiPacket.has_value());
 }
 
 TEST_CASE("Object palette includes objects authored by the active FISSION project", "[qt][project][fission][objects][palette]")

@@ -87,6 +87,9 @@ TEST_CASE("FISSION prototype project store saves and reloads editor data and run
     REQUIRE(FissionProtoProjectStore::save(project, protoProject, &error));
     CHECK(error.empty());
     CHECK(fs::exists(root / ".muck/fission_proto_project.json"));
+    const std::string metadata = readFile(root / ".muck/fission_proto_project.json");
+    CHECK(metadata.find("\"schemaVersion\": 4") != std::string::npos);
+    CHECK(metadata.find("\"overrides\"") == std::string::npos);
     CHECK(readFile(root / "proto/items/items_prototype_store_test.lst") == "test_item\n");
     CHECK(readFile(root / "text/english/game/pro_item_prototype_store_test.msg") ==
         "{0}{}{Test Item}\n"
@@ -97,6 +100,7 @@ TEST_CASE("FISSION prototype project store saves and reloads editor data and run
     REQUIRE(loaded.has_value());
     CHECK(error.empty());
     REQUIRE(loaded->prototypes.size() == 1);
+    CHECK_FALSE(loaded->needsLegacyMigration);
     CHECK(loaded->prototypes.front().type == FissionProtoType::Item);
     CHECK(loaded->prototypes.front().protoName == "test_item");
     CHECK(loaded->prototypes.front().displayName == "Test Item");
@@ -129,6 +133,7 @@ TEST_CASE("FISSION prototype project store remains compatible with schema versio
     REQUIRE(loaded->prototypes.size() == 1);
     CHECK(loaded->prototypes.front().protoName == "legacy_item");
     CHECK(loaded->prototypes.front().sourceKey.empty());
+    CHECK(loaded->needsLegacyMigration);
 
     fs::remove_all(root, ec);
 }
@@ -151,6 +156,7 @@ TEST_CASE("FISSION prototype project store remains compatible with schema versio
     CHECK(loaded->prototypes.front().protoName == "legacy_v2_item");
     CHECK(loaded->prototypes.front().sourceKey == "0123456789abcdef");
     CHECK_FALSE(loaded->prototypes.front().omittedScript.has_value());
+    CHECK(loaded->needsLegacyMigration);
 
     fs::remove_all(root, ec);
 }

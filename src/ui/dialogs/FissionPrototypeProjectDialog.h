@@ -44,6 +44,7 @@ private:
     void refreshObjectList(int selectedIndex = -1);
     [[nodiscard]] int selectedObjectIndex() const;
     [[nodiscard]] bool saveProjectData(project::FissionProtoProject updated);
+    [[nodiscard]] bool migrateLegacyProjectProperties();
 
     const project::Project& _project;
     project::FissionProtoProject _protoProject;

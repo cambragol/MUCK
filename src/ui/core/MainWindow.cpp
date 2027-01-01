@@ -4999,6 +4999,12 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         QtDialogs::showWarning(this, tr("Cannot Adopt Object"), QString::fromStdString(error));
         return std::nullopt;
     }
+    if (protoProject->needsLegacyMigration) {
+        QtDialogs::showWarning(this, tr("Project Migration Required"),
+            tr("Open Project > Objects first so MUCK can move older prototype properties into their .pro files. "
+               "Then retry adopting this object."));
+        return std::nullopt;
+    }
 
     const auto hash64 = [](std::string_view value) {
         uint64_t hash = 14695981039346656037ull;

@@ -82,13 +82,6 @@ void addIssue(
     issues.push_back({ FissionProtoProjectIssue::Severity::Error, std::move(field), std::move(message) });
 }
 
-void appendOverride(std::ostringstream& out, std::string_view key, const std::optional<int>& value)
-{
-    if (value) {
-        out << ' ' << key << '=' << *value;
-    }
-}
-
 std::string serializeList(
     const FissionProtoProject& protoProject,
     FissionProtoType type)
@@ -98,14 +91,9 @@ std::string serializeList(
         if (proto.type != type) {
             continue;
         }
-        out << proto.protoName;
-        appendOverride(out, "fid", proto.overrides.fid);
-        appendOverride(out, "inventory_fid", proto.overrides.inventoryFid);
-        appendOverride(out, "ai", proto.overrides.aiPacket);
-        appendOverride(out, "script", proto.overrides.script);
-        appendOverride(out, "male_fid", proto.overrides.maleFid);
-        appendOverride(out, "female_fid", proto.overrides.femaleFid);
-        out << '\n';
+        // Project-owned .pro files contain the authored properties. Keep the
+        // generated FISSION registration list to names only.
+        out << proto.protoName << '\n';
     }
     return out.str();
 }
@@ -273,29 +261,10 @@ std::vector<FissionProtoProjectIssue> validateFissionProtoProject(
             addIssue(issues, field + ".description", "Description cannot exceed 1023 characters or contain line breaks or a closing brace");
         }
 
-        const auto validOverride = [&issues, &field](const std::optional<int>& value, std::string_view name) {
-            if (value && *value < 0) {
-                addIssue(issues, field + ".overrides." + std::string(name), "Override values must be zero or greater");
-            }
-        };
-        validOverride(proto.overrides.fid, "fid");
-        validOverride(proto.overrides.inventoryFid, "inventoryFid");
-        validOverride(proto.overrides.aiPacket, "aiPacket");
-        validOverride(proto.overrides.script, "script");
-        validOverride(proto.overrides.maleFid, "maleFid");
-        validOverride(proto.overrides.femaleFid, "femaleFid");
-
-        if (proto.overrides.inventoryFid && proto.type != FissionProtoType::Item) {
-            addIssue(issues, field + ".overrides.inventoryFid", "Inventory artwork can only be overridden for items");
-        }
-        if (proto.overrides.aiPacket && proto.type != FissionProtoType::Critter) {
-            addIssue(issues, field + ".overrides.aiPacket", "Combat AI can only be overridden for critters");
-        }
-        if ((proto.overrides.maleFid || proto.overrides.femaleFid) && proto.type != FissionProtoType::Item) {
-            addIssue(issues, field + ".overrides.armorFid", "Male and female armor artwork can only be overridden for items");
-        }
-        if (proto.overrides.script && proto.type == FissionProtoType::Misc) {
-            addIssue(issues, field + ".overrides.script", "FISSION does not apply script overrides to miscellaneous prototypes");
+        if (proto.legacyProperties.fid || proto.legacyProperties.inventoryFid || proto.legacyProperties.aiPacket
+            || proto.legacyProperties.script || proto.legacyProperties.maleFid || proto.legacyProperties.femaleFid) {
+            addIssue(issues, field + ".legacyProperties",
+                "Properties from older MUCK metadata must be migrated into the project-owned .pro file before saving");
         }
     }
 
