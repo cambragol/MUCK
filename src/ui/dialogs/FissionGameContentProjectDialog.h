@@ -21,13 +21,14 @@ namespace resource {
 class GameResources;
 }
 
-/// FISSION project authoring for project GVARs and Pip-Boy quests. The two
+/// FISSION project authoring for GVARs, Pip-Boy quests, and holodisks. These
 /// managers share one symbolic model and one transactional project store.
 class FissionGameContentProjectDialog final : public QDialog {
 public:
     enum class Page {
         Gvars,
         Quests,
+        Holodisks,
     };
 
     FissionGameContentProjectDialog(
@@ -49,6 +50,7 @@ private:
     void refreshGvarOptions();
     void refreshGvarTable();
     void refreshQuestTable();
+    void refreshHolodiskTable();
     void addGvar();
     void editGvar();
     void removeGvar();
@@ -56,6 +58,9 @@ private:
     void addQuest();
     void editQuest();
     void removeQuest();
+    void addHolodisk();
+    void editHolodisk();
+    void removeHolodisk();
     void saveProject();
     [[nodiscard]] project::FissionGameContentResolveContext makeResolver() const;
     [[nodiscard]] std::optional<int> resolveGvar(const project::FissionGvarReference& reference) const;
@@ -63,6 +68,7 @@ private:
     [[nodiscard]] QString gvarReferenceLabel(const project::FissionGvarReference& reference) const;
     [[nodiscard]] int selectedGvarIndex() const;
     [[nodiscard]] int selectedQuestIndex() const;
+    [[nodiscard]] int selectedHolodiskIndex() const;
 
     const project::Project& _project;
     resource::GameResources& _resources;
@@ -71,11 +77,14 @@ private:
     QTabWidget* _tabs = nullptr;
     QTableWidget* _gvarTable = nullptr;
     QTableWidget* _questTable = nullptr;
+    QTableWidget* _holodiskTable = nullptr;
     QPushButton* _editGvarButton = nullptr;
     QPushButton* _removeGvarButton = nullptr;
     QPushButton* _findGvarReferencesButton = nullptr;
     QPushButton* _editQuestButton = nullptr;
     QPushButton* _removeQuestButton = nullptr;
+    QPushButton* _editHolodiskButton = nullptr;
+    QPushButton* _removeHolodiskButton = nullptr;
     bool _changed = false;
 };
 

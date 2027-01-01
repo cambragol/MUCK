@@ -704,6 +704,11 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showFissionQuestProjectDialog, QKeySequence(),
         "Create and manage FISSION Pip-Boy quests for this project");
     _fissionQuestProjectAction->setEnabled(false);
+    _fissionHolodiskProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Holodisks...",
+        &MainWindow::showFissionHolodiskProjectDialog, QKeySequence(),
+        "Create and manage FISSION Pip-Boy holodisks for this project");
+    _fissionHolodiskProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -4296,7 +4301,7 @@ void MainWindow::showFissionGvarProjectDialog() {
     (void)_resourcesShared->rebuildFissionCityRegistry();
     (void)_resourcesShared->rebuildFissionPipboyRegistry();
     refreshFileBrowser();
-    showStatusMessage(tr("Saved FISSION GVARs and quests for '%1'.")
+    showStatusMessage(tr("Saved FISSION game content for '%1'.")
         .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
 }
 
@@ -4327,7 +4332,38 @@ void MainWindow::showFissionQuestProjectDialog() {
     (void)_resourcesShared->rebuildFissionCityRegistry();
     (void)_resourcesShared->rebuildFissionPipboyRegistry();
     refreshFileBrowser();
-    showStatusMessage(tr("Saved FISSION GVARs and quests for '%1'.")
+    showStatusMessage(tr("Saved FISSION game content for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
+void MainWindow::showFissionHolodiskProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Holodisks"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::Holodisks, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION Pip-Boy content for '%1'.")
         .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
 }
 
@@ -4407,6 +4443,9 @@ void MainWindow::updateProjectActions() {
     }
     if (_fissionQuestProjectAction != nullptr) {
         _fissionQuestProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionHolodiskProjectAction != nullptr) {
+        _fissionHolodiskProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
 }
 

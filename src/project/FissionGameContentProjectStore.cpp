@@ -20,11 +20,12 @@ namespace fs = std::filesystem;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kFormatId = "muck-fission-game-content-project";
-constexpr unsigned kSchemaVersion = 1;
+constexpr unsigned kSchemaVersion = 2;
 
 struct StoredProjectMetadata {
     FissionGameContentProject content;
     std::vector<FissionGameContentProjectFile> generatedOutputs;
+    unsigned schemaVersion = 0;
 };
 
 void setError(std::string* error, std::string message)
@@ -85,6 +86,7 @@ Json serializeProject(
     root["schemaVersion"] = kSchemaVersion;
     root["gvars"] = Json::array();
     root["quests"] = Json::array();
+    root["holodisks"] = Json::array();
 
     for (const FissionGvarDefinition& gvar : content.gvars) {
         Json item = Json::object();
@@ -109,6 +111,20 @@ Json serializeProject(
         item["audio"] = quest.audio;
         root["quests"].push_back(std::move(item));
     }
+    for (const FissionHolodiskDefinition& holodisk : content.holodisks) {
+        Json item = Json::object();
+        item["blockKey"] = holodisk.blockKey;
+        item["gvar"] = Json::object({
+            { "vanilla", holodisk.gvar.vanilla },
+            { "vanillaIndex", holodisk.gvar.vanillaIndex },
+            { "modName", holodisk.gvar.modName },
+            { "symbol", holodisk.gvar.symbol },
+        });
+        item["title"] = holodisk.title;
+        item["audio"] = holodisk.audio;
+        item["body"] = holodisk.body;
+        root["holodisks"].push_back(std::move(item));
+    }
     root["generatedOutputs"] = Json::array();
     for (const FissionGameContentProjectFile& output : generatedOutputs) {
         root["generatedOutputs"].push_back(Json::object({
@@ -123,6 +139,7 @@ bool deserializeProject(
     const Json& root,
     FissionGameContentProject& result,
     std::vector<FissionGameContentProjectFile>& generatedOutputs,
+    unsigned& schemaVersion,
     std::string* error)
 {
     if (!root.is_object()) {
@@ -133,13 +150,16 @@ bool deserializeProject(
     const auto version = root.find("schemaVersion");
     const auto gvars = root.find("gvars");
     const auto quests = root.find("quests");
+    const auto holodisks = root.find("holodisks");
     const auto outputs = root.find("generatedOutputs");
+    const bool supportedVersion = version != root.end() && version->is_number_integer()
+        && (version->get<int>() == 1 || version->get<int>() == static_cast<int>(kSchemaVersion));
     if (format == root.end() || !format->is_string() || format->get<std::string>() != kFormatId
-        || version == root.end() || !version->is_number_integer()
-        || version->get<int>() != static_cast<int>(kSchemaVersion)
+        || !supportedVersion
         || gvars == root.end() || !gvars->is_array()
         || quests == root.end() || !quests->is_array()
-        || outputs == root.end() || !outputs->is_array()) {
+        || outputs == root.end() || !outputs->is_array()
+        || (version->get<int>() >= 2 && (holodisks == root.end() || !holodisks->is_array()))) {
         setError(error, "Unsupported or invalid FISSION game-content project metadata format");
         return false;
     }
@@ -184,6 +204,30 @@ bool deserializeProject(
         parsed.quests.push_back(std::move(quest));
     }
 
+    if (version->get<int>() >= 2) {
+        for (const Json& item : *holodisks) {
+            if (!item.is_object()) {
+                setError(error, "Invalid holodisk definition in FISSION game-content metadata");
+                return false;
+            }
+            FissionHolodiskDefinition holodisk;
+            const auto gvar = item.find("gvar");
+            if (!readString(item, "blockKey", holodisk.blockKey)
+                || gvar == item.end() || !gvar->is_object()
+                || !readBool(*gvar, "vanilla", holodisk.gvar.vanilla)
+                || !readInt(*gvar, "vanillaIndex", holodisk.gvar.vanillaIndex)
+                || !readString(*gvar, "modName", holodisk.gvar.modName)
+                || !readString(*gvar, "symbol", holodisk.gvar.symbol)
+                || !readString(item, "title", holodisk.title)
+                || !readString(item, "audio", holodisk.audio)
+                || !readString(item, "body", holodisk.body)) {
+                setError(error, "Invalid holodisk definition fields in FISSION game-content metadata");
+                return false;
+            }
+            parsed.holodisks.push_back(std::move(holodisk));
+        }
+    }
+
     std::vector<FissionGameContentProjectFile> parsedOutputs;
     std::unordered_set<std::string> outputPaths;
     for (const Json& item : *outputs) {
@@ -204,6 +248,7 @@ bool deserializeProject(
 
     result = std::move(parsed);
     generatedOutputs = std::move(parsedOutputs);
+    schemaVersion = static_cast<unsigned>(version->get<int>());
     return true;
 }
 
@@ -214,6 +259,7 @@ struct PendingWrite {
     std::string contents;
     bool backedUp = false;
     bool installed = false;
+    bool removeOnly = false;
 };
 
 bool writeAll(std::vector<PendingWrite>& writes, std::string* error)
@@ -225,6 +271,9 @@ bool writeAll(std::vector<PendingWrite>& writes, std::string* error)
         }
     };
     for (PendingWrite& write : writes) {
+        if (write.removeOnly) {
+            continue;
+        }
         std::error_code ec;
         fs::create_directories(write.destination.parent_path(), ec);
         if (ec) {
@@ -286,6 +335,10 @@ bool writeAll(std::vector<PendingWrite>& writes, std::string* error)
                 return false;
             }
             write.backedUp = true;
+        }
+
+        if (write.removeOnly) {
+            continue;
         }
 
         ec.clear();
@@ -356,17 +409,35 @@ bool readRegularFile(const fs::path& path, std::string& contents, std::string* e
 
 bool validateGeneratedOutputManifest(
     const ProjectDescriptor& descriptor,
+    const FissionGameContentProject& content,
     const std::vector<FissionGameContentProjectFile>& outputs,
+    unsigned schemaVersion,
     std::string* error)
 {
     const auto gvarPath = fissionGvarProjectRelativePath(descriptor.internalName);
     const auto questPath = fissionQuestProjectRelativePath(descriptor.internalName);
-    const auto messagePath = fissionQuestMessagesProjectRelativePath(descriptor.internalName);
-    if (!gvarPath || !questPath || !messagePath || outputs.size() != 3) {
-        setError(error, "FISSION game-content metadata must contain exactly three generated output snapshots");
+    const auto questMessagesPath = fissionQuestMessagesProjectRelativePath(descriptor.internalName);
+    const auto holodiskPath = fissionHolodiskProjectRelativePath(descriptor.internalName);
+    if (!gvarPath || !questPath || !questMessagesPath || !holodiskPath) {
+        setError(error, "FISSION game-content metadata contains an invalid mod name");
         return false;
     }
-    std::unordered_set<std::string> expected{ *gvarPath, *questPath, *messagePath };
+
+    std::unordered_set<std::string> expected{ *gvarPath, *questPath, *questMessagesPath };
+    if (schemaVersion >= 2) {
+        expected.emplace(*holodiskPath);
+        for (const FissionHolodiskDefinition& holodisk : content.holodisks) {
+            const auto path = fissionHolodiskMessagesProjectRelativePath(descriptor.internalName, holodisk.blockKey);
+            if (!path || !expected.emplace(*path).second) {
+                setError(error, "Invalid or duplicate holodisk message path in FISSION game-content metadata");
+                return false;
+            }
+        }
+    }
+    if (outputs.size() != expected.size()) {
+        setError(error, "FISSION game-content metadata has an incomplete generated output manifest");
+        return false;
+    }
     for (const FissionGameContentProjectFile& output : outputs) {
         if (expected.erase(output.relativePath) == 0) {
             setError(error, "Unexpected generated output path in FISSION game-content metadata: " + output.relativePath);
@@ -395,8 +466,9 @@ std::optional<StoredProjectMetadata> loadMetadata(
         return std::nullopt;
     }
     StoredProjectMetadata result;
-    if (!deserializeProject(json, result.content, result.generatedOutputs, error)
-        || !validateGeneratedOutputManifest(descriptor, result.generatedOutputs, error)) {
+    if (!deserializeProject(json, result.content, result.generatedOutputs, result.schemaVersion, error)
+        || !validateGeneratedOutputManifest(
+            descriptor, result.content, result.generatedOutputs, result.schemaVersion, error)) {
         return std::nullopt;
     }
     return result;
@@ -418,7 +490,7 @@ std::optional<FissionGameContentProject> FissionGameContentProjectStore::load(
     std::string* error)
 {
     if (!project.isFissionMod()) {
-        setError(error, "GVAR and Quest authoring is not available for total-conversion projects");
+        setError(error, "FISSION game-content authoring is not available for total-conversion projects");
         return std::nullopt;
     }
     const auto sidecar = metadataPath(project, error);
@@ -433,11 +505,12 @@ std::optional<FissionGameContentProject> FissionGameContentProjectStore::load(
         const auto gvarRelative = fissionGvarProjectRelativePath(project.descriptor().internalName);
         const auto questRelative = fissionQuestProjectRelativePath(project.descriptor().internalName);
         const auto messageRelative = fissionQuestMessagesProjectRelativePath(project.descriptor().internalName);
-        if (!gvarRelative || !questRelative || !messageRelative) {
+        const auto holodiskRelative = fissionHolodiskProjectRelativePath(project.descriptor().internalName);
+        if (!gvarRelative || !questRelative || !messageRelative || !holodiskRelative) {
             setError(error, "Could not determine FISSION game-content output paths");
             return std::nullopt;
         }
-        for (const std::string* relative : { &*gvarRelative, &*questRelative, &*messageRelative }) {
+        for (const std::string* relative : { &*gvarRelative, &*questRelative, &*messageRelative, &*holodiskRelative }) {
             const auto path = resolveProjectPath(project, *relative, error);
             if (!path) {
                 return std::nullopt;
@@ -446,7 +519,7 @@ std::optional<FissionGameContentProject> FissionGameContentProjectStore::load(
             const fs::file_status outputStatus = fs::symlink_status(*path, ec);
             if (!ec && outputStatus.type() != fs::file_type::not_found) {
                 setError(error,
-                    "Existing FISSION GVAR or Quest output was found without MUCK game-content metadata. "
+                    "Existing FISSION game-content output was found without MUCK game-content metadata. "
                     "MUCK will not replace unimported content: " + path->string());
                 return std::nullopt;
             }
@@ -491,7 +564,7 @@ bool FissionGameContentProjectStore::save(
     std::string* error)
 {
     if (!project.isFissionMod()) {
-        setError(error, "GVAR and Quest authoring can only be saved for FISSION mod projects");
+        setError(error, "FISSION game content can only be saved for FISSION mod projects");
         return false;
     }
     const auto outputs = serializeForProject(project, content, resolver, error);
@@ -581,6 +654,34 @@ bool FissionGameContentProjectStore::save(
         }
     }
 
+    // Newly introduced outputs (for example holodisk files added after a
+    // schema-1 GVAR/Quest project) must not overwrite untracked content.
+    std::unordered_set<std::string> previouslyTracked;
+    if (currentMetadata) {
+        for (const FissionGameContentProjectFile& previous : currentMetadata->generatedOutputs) {
+            previouslyTracked.emplace(previous.relativePath);
+        }
+    }
+    for (const FissionGameContentProjectFile& output : outputs->files) {
+        if (previouslyTracked.contains(output.relativePath)) {
+            continue;
+        }
+        const auto path = resolveProjectPath(project, output.relativePath, error);
+        if (!path) {
+            return false;
+        }
+        std::error_code outputError;
+        const fs::file_status status = fs::symlink_status(*path, outputError);
+        if (!outputError && status.type() != fs::file_type::not_found) {
+            setError(error, "A new FISSION game-content output path is occupied by untracked content: " + path->string());
+            return false;
+        }
+        if (outputError != std::errc::no_such_file_or_directory && outputError) {
+            setError(error, "Could not inspect new FISSION game-content output: " + outputError.message());
+            return false;
+        }
+    }
+
     std::string metadataText;
     try {
         metadataText = serializeProject(content, outputs->files).dump(2) + "\n";
@@ -591,12 +692,28 @@ bool FissionGameContentProjectStore::save(
 
     std::vector<std::pair<fs::path, std::string>> pending;
     pending.emplace_back(*sidecar, std::move(metadataText));
+    std::unordered_set<std::string> currentOutputPaths;
     for (const FissionGameContentProjectFile& output : outputs->files) {
+        currentOutputPaths.emplace(output.relativePath);
         const auto path = resolveProjectPath(project, output.relativePath, error);
         if (!path) {
             return false;
         }
         pending.emplace_back(*path, output.contents);
+    }
+
+    std::vector<fs::path> staleOutputPaths;
+    if (currentMetadata) {
+        for (const FissionGameContentProjectFile& previous : currentMetadata->generatedOutputs) {
+            if (currentOutputPaths.contains(previous.relativePath)) {
+                continue;
+            }
+            const auto path = resolveProjectPath(project, previous.relativePath, error);
+            if (!path) {
+                return false;
+            }
+            staleOutputPaths.push_back(*path);
+        }
     }
 
     const std::string transactionId = generateProjectId();
@@ -610,6 +727,14 @@ bool FissionGameContentProjectStore::save(
         write.backup = destination;
         write.backup += ".bak." + transactionId;
         write.contents = std::move(contents);
+        writes.push_back(std::move(write));
+    }
+    for (const fs::path& stalePath : staleOutputPaths) {
+        PendingWrite write;
+        write.destination = stalePath;
+        write.backup = stalePath;
+        write.backup += ".bak." + transactionId;
+        write.removeOnly = true;
         writes.push_back(std::move(write));
     }
     return writeAll(writes, error);

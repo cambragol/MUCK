@@ -39,9 +39,23 @@ struct FissionQuestDefinition {
     std::string audio;
 };
 
+/// A project-owned FISSION Pip-Boy holodisk. The block key is a stable
+/// message-block identity; the GVAR controls visibility. Body lines are
+/// separated by newlines, with blank lines representing paragraph breaks.
+/// MUCK generates the title at message offset 0, body entries from offset 1,
+/// and FISSION's required **END-DISK** terminator.
+struct FissionHolodiskDefinition {
+    std::string blockKey;
+    FissionGvarReference gvar;
+    std::string title;
+    std::string audio;
+    std::string body;
+};
+
 struct FissionGameContentProject {
     std::vector<FissionGvarDefinition> gvars;
     std::vector<FissionQuestDefinition> quests;
+    std::vector<FissionHolodiskDefinition> holodisks;
 };
 
 struct FissionGameContentProjectIssue {
@@ -63,6 +77,10 @@ struct FissionGameContentProjectFiles {
 struct FissionGameContentResolveContext {
     std::function<std::optional<int>(const FissionGvarReference&)> resolveGvarIndex;
     std::function<std::optional<int>(std::string_view)> resolveAreaId;
+    /// Returns false when an existing FISSION Pip-Boy message block already
+    /// occupies this mod/key hash. Existing blocks owned by this project may
+    /// be treated as available so edits can replace their own generated data.
+    std::function<bool(std::string_view)> isPipboyBlockAvailable;
 };
 
 [[nodiscard]] bool isValidFissionGvarSymbol(std::string_view symbol) noexcept;
@@ -81,5 +99,8 @@ struct FissionGameContentResolveContext {
 [[nodiscard]] std::optional<std::string> fissionGvarProjectRelativePath(std::string_view modName);
 [[nodiscard]] std::optional<std::string> fissionQuestProjectRelativePath(std::string_view modName);
 [[nodiscard]] std::optional<std::string> fissionQuestMessagesProjectRelativePath(std::string_view modName);
+[[nodiscard]] std::optional<std::string> fissionHolodiskProjectRelativePath(std::string_view modName);
+[[nodiscard]] std::optional<std::string> fissionHolodiskMessagesProjectRelativePath(
+    std::string_view modName, std::string_view blockKey);
 
 } // namespace geck::project

@@ -195,6 +195,7 @@ private slots:
     void showFissionScriptProjectDialog();
     void showFissionGvarProjectDialog();
     void showFissionQuestProjectDialog();
+    void showFissionHolodiskProjectDialog();
     void showOpenProjectDialog();
     void openLastProject();
     void showProjectPropertiesDialog();
@@ -409,6 +410,7 @@ private:
     QAction* _fissionScriptProjectAction = nullptr;
     QAction* _fissionGvarProjectAction = nullptr;
     QAction* _fissionQuestProjectAction = nullptr;
+    QAction* _fissionHolodiskProjectAction = nullptr;
     QAction* _saveMapAction = nullptr;
     QAction* _saveMapAsAction = nullptr;
     QAction* _closeMapAction = nullptr;

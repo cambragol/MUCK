@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <sstream>
@@ -55,6 +56,54 @@ bool validMessageText(std::string_view value)
 {
     return validSingleLine(value) && value.size() <= kFissionMessageFieldMaxLength
         && value.find('}') == std::string_view::npos;
+}
+
+std::vector<std::string> splitHolodiskBody(std::string_view body)
+{
+    std::vector<std::string> lines;
+    std::string current;
+    for (std::size_t index = 0; index < body.size(); ++index) {
+        const char ch = body[index];
+        if (ch == '\r') {
+            if (index + 1 < body.size() && body[index + 1] == '\n') {
+                ++index;
+            }
+            lines.push_back(std::move(current));
+            current.clear();
+        } else if (ch == '\n') {
+            lines.push_back(std::move(current));
+            current.clear();
+        } else {
+            current.push_back(ch);
+        }
+    }
+    lines.push_back(std::move(current));
+
+    while (!lines.empty() && lines.front().empty()) {
+        lines.erase(lines.begin());
+    }
+    while (!lines.empty() && lines.back().empty()) {
+        lines.pop_back();
+    }
+    return lines;
+}
+
+bool validGvarReference(
+    const ProjectDescriptor& descriptor,
+    const FissionGvarReference& reference,
+    const std::unordered_set<std::string>& projectSymbols)
+{
+    if (reference.vanilla) {
+        return reference.vanillaIndex >= 0;
+    }
+    if (!isValidFissionModName(reference.modName) || !isValidFissionGvarSymbol(reference.symbol)) {
+        return false;
+    }
+    const std::string owner = lowerAscii(reference.modName);
+    const bool ownMod = owner == lowerAscii(descriptor.internalName);
+    const bool dependency = std::any_of(descriptor.dependencies.begin(), descriptor.dependencies.end(),
+        [&](const std::string& name) { return lowerAscii(name) == owner; });
+    return (ownMod || dependency) && (!ownMod || projectSymbols.contains(lowerAscii(reference.symbol)));
 }
 
 std::string serializeGvars(const FissionGameContentProject& content)
@@ -122,6 +171,23 @@ std::optional<std::string> fissionQuestMessagesProjectRelativePath(std::string_v
     return "text/english/game/quests_" + std::string(modName) + ".msg";
 }
 
+std::optional<std::string> fissionHolodiskProjectRelativePath(std::string_view modName)
+{
+    if (!isValidFissionModName(std::string(modName))) {
+        return std::nullopt;
+    }
+    return "data/holodisk_" + std::string(modName) + ".txt";
+}
+
+std::optional<std::string> fissionHolodiskMessagesProjectRelativePath(
+    std::string_view modName, std::string_view blockKey)
+{
+    if (!isValidFissionModName(std::string(modName)) || !isValidFissionGvarSymbol(blockKey)) {
+        return std::nullopt;
+    }
+    return "text/english/game/holodisk_" + std::string(modName) + "_" + std::string(blockKey) + ".msg";
+}
+
 std::vector<FissionGameContentProjectIssue> validateFissionGameContentProject(
     const ProjectDescriptor& descriptor,
     const FissionGameContentProject& content)
@@ -137,7 +203,7 @@ std::vector<FissionGameContentProjectIssue> validateFissionGameContentProject(
 
     const TargetProfile* profile = findTargetProfile(descriptor.target);
     if (profile == nullptr || !profile->supportsFissionRegistries) {
-        addIssue(issues, "target", "GVAR and Quest authoring is only supported by FISSION project targets");
+        addIssue(issues, "target", "GVAR, Quest, and holodisk authoring is only supported by FISSION project targets");
         return issues;
     }
     if (!isValidFissionModName(descriptor.internalName)) {
@@ -148,6 +214,10 @@ std::vector<FissionGameContentProjectIssue> validateFissionGameContentProject(
     }
     if (content.quests.size() > static_cast<std::size_t>(fission::MOD_QUEST_MAX - fission::MOD_QUEST_START)) {
         addIssue(issues, "quests", "A FISSION mod can define at most 100 quest offsets");
+    }
+    // FISSION's Pip-Boy block range (100000-1000000) has 4500 blocks of 200 IDs.
+    if (content.holodisks.size() > 4500) {
+        addIssue(issues, "holodisks", "FISSION's Pip-Boy message range contains at most 4500 blocks");
     }
 
     std::unordered_set<std::string> symbols;
@@ -231,6 +301,75 @@ std::vector<FissionGameContentProjectIssue> validateFissionGameContentProject(
             addIssue(issues, field + ".audio", "Quest audio identifiers must fit FISSION's 1023-byte message field and contain no braces or line breaks");
         }
     }
+
+    std::unordered_set<std::string> holodiskKeys;
+    std::unordered_set<std::string> holodiskGvars;
+    std::unordered_map<uint32_t, std::string> holodiskBlocks;
+    for (std::size_t index = 0; index < content.holodisks.size(); ++index) {
+        const FissionHolodiskDefinition& holodisk = content.holodisks[index];
+        const std::string field = "holodisks[" + std::to_string(index) + "]";
+        if (!isValidFissionGvarSymbol(holodisk.blockKey) || holodisk.blockKey.size() > 63) {
+            addIssue(issues, field + ".blockKey",
+                "Holodisk block keys must be 1-63 ASCII letters, digits or underscores");
+        } else if (!holodiskKeys.emplace(lowerAscii(holodisk.blockKey)).second) {
+            addIssue(issues, field + ".blockKey", "Holodisk block keys must be unique within the project, ignoring case");
+        }
+
+        const std::string referenceKey = fissionGvarReferenceKey(holodisk.gvar);
+        if (!holodiskGvars.emplace(referenceKey).second) {
+            addIssue(issues, field + ".gvar", "Each holodisk in a project must have a unique visibility GVAR");
+        }
+        if (!validGvarReference(descriptor, holodisk.gvar, symbols)) {
+            addIssue(issues, field + ".gvar",
+                "A holodisk must reference a valid vanilla GVAR, project GVAR, or declared dependency GVAR");
+        }
+
+        if (holodisk.title.empty() || !validMessageText(holodisk.title)) {
+            addIssue(issues, field + ".title", "Holodisk titles must be non-empty, single-line text without closing braces and at most 1023 bytes");
+        }
+        if (!validSingleLine(holodisk.audio) || holodisk.audio.find_first_of("{}/\\") != std::string::npos
+            || holodisk.audio.size() > kFissionMessageFieldMaxLength) {
+            addIssue(issues, field + ".audio", "Holodisk narration must be a bare audio filename (no path), fit FISSION's 1023-byte message field, and contain no braces or line breaks");
+        }
+
+        const std::vector<std::string> bodyLines = splitHolodiskBody(holodisk.body);
+        if (bodyLines.empty()) {
+            addIssue(issues, field + ".body", "Holodisks must contain at least one body line");
+        }
+        std::size_t messageCount = 2; // Title at offset 0 and **END-DISK**.
+        bool previousWasText = false;
+        for (const std::string& line : bodyLines) {
+            if (line.empty()) {
+                if (previousWasText) {
+                    ++messageCount; // **END-PAR**.
+                    previousWasText = false;
+                }
+                continue;
+            }
+            if (!validMessageText(line) || line == "**END-DISK**" || line == "**END-PAR**") {
+                addIssue(issues, field + ".body",
+                    "Holodisk body lines must be single-line text of at most 1023 bytes; FISSION control markers are reserved");
+            }
+            ++messageCount;
+            previousWasText = true;
+        }
+        if (messageCount > 200) {
+            addIssue(issues, field + ".body",
+                "A FISSION holodisk may use at most 200 message IDs, including its title and end marker");
+        }
+
+        const uint32_t baseId = fission::makeMessageBlockBaseId(
+            fission::MessageBlockType::PIPBOY, descriptor.internalName, holodisk.blockKey);
+        if (baseId == 0) {
+            addIssue(issues, field + ".blockKey", "FISSION could not calculate a Pip-Boy message block for this key");
+        } else {
+            const auto [existing, inserted] = holodiskBlocks.emplace(baseId, holodisk.blockKey);
+            if (!inserted && lowerAscii(existing->second) != lowerAscii(holodisk.blockKey)) {
+                addIssue(issues, field + ".blockKey",
+                    "This key hashes to the same FISSION Pip-Boy message block as '" + existing->second + "'");
+            }
+        }
+    }
     return issues;
 }
 
@@ -245,15 +384,25 @@ std::optional<FissionGameContentProjectFiles> serializeFissionGameContentProject
         setError(error, issues.front().field + ": " + issues.front().message);
         return std::nullopt;
     }
-    if (!resolver.resolveGvarIndex || !resolver.resolveAreaId) {
-        setError(error, "FISSION GVAR and area reference resolvers are required to generate quests");
+    if ((!content.gvars.empty() || !content.quests.empty() || !content.holodisks.empty())
+        && !resolver.resolveGvarIndex) {
+        setError(error, "A FISSION GVAR resolver is required to generate GVAR, Quest, or holodisk content");
+        return std::nullopt;
+    }
+    if (!content.quests.empty() && !resolver.resolveAreaId) {
+        setError(error, "A FISSION area resolver is required to generate Quest content");
+        return std::nullopt;
+    }
+    if (!content.holodisks.empty() && !resolver.isPipboyBlockAvailable) {
+        setError(error, "A FISSION Pip-Boy message-block collision check is required to generate holodisks");
         return std::nullopt;
     }
 
     const auto gvarPath = fissionGvarProjectRelativePath(descriptor.internalName);
     const auto questPath = fissionQuestProjectRelativePath(descriptor.internalName);
     const auto messagesPath = fissionQuestMessagesProjectRelativePath(descriptor.internalName);
-    if (!gvarPath || !questPath || !messagesPath) {
+    const auto holodiskPath = fissionHolodiskProjectRelativePath(descriptor.internalName);
+    if (!gvarPath || !questPath || !messagesPath || !holodiskPath) {
         setError(error, "Could not determine the FISSION game-content output paths");
         return std::nullopt;
     }
@@ -296,11 +445,63 @@ std::optional<FissionGameContentProjectFiles> serializeFissionGameContentProject
         questMessages.emplace(quest.offset, Msg::Message{ quest.offset, quest.audio, quest.description });
     }
 
+    std::ostringstream holodiskMetadata;
+    std::vector<FissionGameContentProjectFile> holodiskMessageFiles;
+    std::unordered_set<uint32_t> emittedHolodiskBases;
+    for (const FissionHolodiskDefinition& holodisk : content.holodisks) {
+        const std::optional<int> gvarIndex = resolver.resolveGvarIndex(holodisk.gvar);
+        if (!gvarIndex || *gvarIndex < 0
+            || *gvarIndex >= static_cast<int>(fission::MOD_GVAR_BASE + fission::MOD_GVAR_COUNT)) {
+            setError(error, "Could not resolve a valid runtime GVAR for holodisk '" + holodisk.blockKey + "'");
+            return std::nullopt;
+        }
+        const uint32_t baseId = fission::makeMessageBlockBaseId(
+            fission::MessageBlockType::PIPBOY, descriptor.internalName, holodisk.blockKey);
+        if (baseId == 0 || !emittedHolodiskBases.emplace(baseId).second
+            || !resolver.isPipboyBlockAvailable(holodisk.blockKey)) {
+            setError(error, "Holodisk block key '" + holodisk.blockKey
+                + "' collides with another FISSION Pip-Boy message block");
+            return std::nullopt;
+        }
+        const auto holodiskMessagesPath = fissionHolodiskMessagesProjectRelativePath(
+            descriptor.internalName, holodisk.blockKey);
+        if (!holodiskMessagesPath) {
+            setError(error, "Could not determine the FISSION holodisk message path for '" + holodisk.blockKey + "'");
+            return std::nullopt;
+        }
+
+        holodiskMetadata << *gvarIndex << ", " << holodisk.blockKey << '\n';
+        std::map<int, Msg::Message> messages;
+        messages.emplace(0, Msg::Message{ 0, holodisk.audio, holodisk.title });
+        int offset = 1;
+        bool previousWasText = false;
+        for (const std::string& line : splitHolodiskBody(holodisk.body)) {
+            if (line.empty()) {
+                if (previousWasText) {
+                    messages.emplace(offset, Msg::Message{ offset, {}, "**END-PAR**" });
+                    ++offset;
+                    previousWasText = false;
+                }
+                continue;
+            }
+            messages.emplace(offset, Msg::Message{ offset, {}, line });
+            ++offset;
+            previousWasText = true;
+        }
+        messages.emplace(offset, Msg::Message{ offset, {}, "**END-DISK**" });
+        Msg holodiskFile(*holodiskMessagesPath, std::move(messages));
+        holodiskMessageFiles.push_back({ *holodiskMessagesPath, writer::serializeMsg(holodiskFile) });
+    }
+
     Msg messageFile(*messagesPath, std::move(questMessages));
     FissionGameContentProjectFiles result;
     result.files.push_back({ *gvarPath, serializeGvars(content) });
     result.files.push_back({ *questPath, quests.str() });
     result.files.push_back({ *messagesPath, writer::serializeMsg(messageFile) });
+    result.files.push_back({ *holodiskPath, holodiskMetadata.str() });
+    result.files.insert(result.files.end(),
+        std::make_move_iterator(holodiskMessageFiles.begin()),
+        std::make_move_iterator(holodiskMessageFiles.end()));
     if (error != nullptr) {
         error->clear();
     }

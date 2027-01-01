@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -47,6 +49,7 @@ TEST_CASE("FISSION game content dialog retains symbolic Quest references and loc
 
     project::FissionGameContentProject content;
     content.gvars.push_back({ "QUEST_STAGE", 0, "UI test variable" });
+    content.gvars.push_back({ "QUEST_TERMINAL", 0, "Second UI test variable" });
     project::FissionQuestDefinition quest;
     quest.offset = 23;
     quest.areaName = "MissingArea";
@@ -57,6 +60,15 @@ TEST_CASE("FISSION game content dialog retains symbolic Quest references and loc
     quest.description = "The quest description remains attached to its symbolic GVAR.";
     content.quests.push_back(quest);
 
+    project::FissionHolodiskDefinition holodisk;
+    holodisk.blockKey = "vault_log";
+    holodisk.gvar.modName = projectModel.descriptor().internalName;
+    holodisk.gvar.symbol = "QUEST_STAGE";
+    holodisk.title = "Vault Log";
+    holodisk.audio = "VAULT_LOG";
+    holodisk.body = "First line\n\nSecond paragraph";
+    content.holodisks.push_back(holodisk);
+
     resource::GameResources resources;
     FissionGameContentProjectDialog dialog(
         projectModel, content, resources, FissionGameContentProjectDialog::Page::Quests);
@@ -64,17 +76,23 @@ TEST_CASE("FISSION game content dialog retains symbolic Quest references and loc
     auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("fissionGameContentTabs"));
     auto* gvarTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionGvarTable"));
     auto* questTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionQuestTable"));
+    auto* holodiskTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionHolodiskTable"));
     auto* editQuest = dialog.findChild<QPushButton*>(QStringLiteral("editFissionQuestButton"));
+    auto* addHolodisk = dialog.findChild<QPushButton*>(QStringLiteral("addFissionHolodiskButton"));
+    auto* editHolodisk = dialog.findChild<QPushButton*>(QStringLiteral("editFissionHolodiskButton"));
     auto* findReferences = dialog.findChild<QPushButton*>(QStringLiteral("findFissionGvarReferencesButton"));
     REQUIRE(tabs != nullptr);
     REQUIRE(gvarTable != nullptr);
     REQUIRE(questTable != nullptr);
+    REQUIRE(holodiskTable != nullptr);
     REQUIRE(editQuest != nullptr);
+    REQUIRE(addHolodisk != nullptr);
+    REQUIRE(editHolodisk != nullptr);
     REQUIRE(findReferences != nullptr);
 
-    CHECK(tabs->count() == 2);
+    CHECK(tabs->count() == 3);
     CHECK(tabs->currentIndex() == 1);
-    REQUIRE(gvarTable->rowCount() == 1);
+    REQUIRE(gvarTable->rowCount() == 2);
     CHECK(gvarTable->item(0, 0)->text() == QStringLiteral("QUEST_STAGE"));
     CHECK_FALSE(findReferences->isEnabled());
     gvarTable->selectRow(0);
@@ -84,6 +102,80 @@ TEST_CASE("FISSION game content dialog retains symbolic Quest references and loc
     CHECK(questTable->item(0, 0)->text() == QStringLiteral("23"));
     CHECK(questTable->item(0, 2)->text() == QStringLiteral("MissingArea"));
     CHECK(questTable->item(0, 3)->text().contains(QStringLiteral("QUEST_STAGE")));
+
+    REQUIRE(holodiskTable->rowCount() == 1);
+    CHECK(holodiskTable->item(0, 0)->text() == QStringLiteral("vault_log"));
+    CHECK(holodiskTable->item(0, 1)->text().contains(QStringLiteral("QUEST_STAGE")));
+    CHECK(holodiskTable->item(0, 3)->text() == QStringLiteral("Vault Log"));
+
+    holodiskTable->selectRow(0);
+    QCoreApplication::processEvents();
+    REQUIRE(editHolodisk->isEnabled());
+
+    bool observedHolodiskEditDialog = false;
+    bool blockKeyWasLocked = false;
+    bool holodiskGvarWasRetained = false;
+    bool holodiskBodyWasRetained = false;
+    QTimer::singleShot(0, [&] {
+        QWidget* modal = QApplication::activeModalWidget();
+        if (modal == nullptr) {
+            return;
+        }
+        auto* blockKey = modal->findChild<QLineEdit*>(QStringLiteral("fissionHolodiskBlockKey"));
+        auto* gvar = modal->findChild<QComboBox*>(QStringLiteral("fissionHolodiskGvar"));
+        auto* body = modal->findChild<QPlainTextEdit*>(QStringLiteral("fissionHolodiskBody"));
+        auto* buttons = modal->findChild<QDialogButtonBox*>();
+        if (blockKey == nullptr || gvar == nullptr || body == nullptr || buttons == nullptr) {
+            return;
+        }
+        observedHolodiskEditDialog = true;
+        blockKeyWasLocked = !blockKey->isEnabled() && blockKey->text() == QStringLiteral("vault_log");
+        holodiskGvarWasRetained = gvar->currentText().contains(QStringLiteral("QUEST_STAGE"));
+        holodiskBodyWasRetained = body->toPlainText() == QStringLiteral("First line\n\nSecond paragraph");
+        buttons->button(QDialogButtonBox::Cancel)->click();
+    });
+    editHolodisk->click();
+
+    CHECK(observedHolodiskEditDialog);
+    CHECK(blockKeyWasLocked);
+    CHECK(holodiskGvarWasRetained);
+    CHECK(holodiskBodyWasRetained);
+
+    bool observedNewHolodiskDialog = false;
+    bool newBlockKeyWasEditable = false;
+    QTimer::singleShot(0, [&] {
+        QWidget* modal = QApplication::activeModalWidget();
+        if (modal == nullptr) {
+            return;
+        }
+        auto* blockKey = modal->findChild<QLineEdit*>(QStringLiteral("fissionHolodiskBlockKey"));
+        auto* gvar = modal->findChild<QComboBox*>(QStringLiteral("fissionHolodiskGvar"));
+        auto* title = modal->findChild<QLineEdit*>(QStringLiteral("fissionHolodiskTitle"));
+        auto* body = modal->findChild<QPlainTextEdit*>(QStringLiteral("fissionHolodiskBody"));
+        auto* buttons = modal->findChild<QDialogButtonBox*>();
+        if (blockKey == nullptr || gvar == nullptr || title == nullptr || body == nullptr || buttons == nullptr) {
+            return;
+        }
+        observedNewHolodiskDialog = true;
+        newBlockKeyWasEditable = blockKey->isEnabled();
+        blockKey->setText(QStringLiteral("terminal_log"));
+        for (int index = 0; index < gvar->count(); ++index) {
+            if (gvar->itemText(index).contains(QStringLiteral("QUEST_TERMINAL"))) {
+                gvar->setCurrentIndex(index);
+                break;
+            }
+        }
+        title->setText(QStringLiteral("Terminal Log"));
+        body->setPlainText(QStringLiteral("A newly authored holodisk."));
+        buttons->button(QDialogButtonBox::Save)->click();
+    });
+    addHolodisk->click();
+
+    CHECK(observedNewHolodiskDialog);
+    CHECK(newBlockKeyWasEditable);
+    REQUIRE(holodiskTable->rowCount() == 2);
+    CHECK(holodiskTable->item(1, 0)->text() == QStringLiteral("terminal_log"));
+    CHECK(holodiskTable->item(1, 1)->text().contains(QStringLiteral("QUEST_TERMINAL")));
 
     questTable->selectRow(0);
     QCoreApplication::processEvents();

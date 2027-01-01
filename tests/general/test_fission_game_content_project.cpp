@@ -73,6 +73,7 @@ FissionGameContentResolveContext makeResolver()
         }
         return std::nullopt;
     };
+    resolver.isPipboyBlockAvailable = [](std::string_view) { return true; };
     return resolver;
 }
 
@@ -144,7 +145,7 @@ TEST_CASE("FISSION game content generates symbolic GVARs and resolved Quest runt
     std::string error;
     const auto files = serializeFissionGameContentProject(descriptor, content, makeResolver(), &error);
     REQUIRE(files.has_value());
-    REQUIRE(files->files.size() == 3);
+    REQUIRE(files->files.size() == 4);
 
     CHECK(files->files[0].relativePath == "data/gvar_game_content_test.txt");
     CHECK(files->files[0].contents.find("QUEST_RESCUED_SLAVES := 0;") != std::string::npos);
@@ -157,6 +158,8 @@ TEST_CASE("FISSION game content generates symbolic GVARs and resolved Quest runt
 
     CHECK(files->files[2].relativePath == "text/english/game/quests_game_content_test.msg");
     CHECK(files->files[2].contents == "{7}{QUEST_RESCUE}{Rescue the slaves from the raiders.}\n");
+    CHECK(files->files[3].relativePath == "data/holodisk_game_content_test.txt");
+    CHECK(files->files[3].contents.empty());
     geck::Msg parsedMessages = geck::parseMsg(files->files[2].relativePath, files->files[2].contents);
     REQUIRE(parsedMessages.getMessages().size() == 1);
     CHECK(parsedMessages.getMessages().at(7).audio == "QUEST_RESCUE");
@@ -245,6 +248,120 @@ TEST_CASE("FISSION game content generates symbolic GVARs and resolved Quest runt
     CHECK_FALSE(serializeFissionGameContentProject(descriptor, fieldBoundaries, makeResolver(), &error).has_value());
 }
 
+TEST_CASE("FISSION holodisk authoring generates and reloads native Pip-Boy blocks", "[fission][game-content][holodisk]")
+{
+    const ProjectDescriptor descriptor = makeDescriptor();
+    auto content = makeContent();
+    FissionHolodiskDefinition holodisk;
+    holodisk.blockKey = "archive_01";
+    holodisk.gvar.modName = "game_content_test";
+    holodisk.gvar.symbol = "QUEST_RESCUED_SLAVES";
+    holodisk.title = "Vault Log 01";
+    holodisk.audio = "VAULT_LOG_01";
+    holodisk.body = "First line\nSecond line\n\nNew paragraph";
+    content.holodisks.push_back(holodisk);
+
+    std::string error;
+    const auto files = serializeFissionGameContentProject(descriptor, content, makeResolver(), &error);
+    REQUIRE(files.has_value());
+    REQUIRE(files->files.size() == 5);
+    CHECK(files->files[3].relativePath == "data/holodisk_game_content_test.txt");
+    const int expectedGvar = static_cast<int>(geck::fission::makeGvarIndex(
+        "game_content_test", "QUEST_RESCUED_SLAVES"));
+    CHECK(files->files[3].contents == std::to_string(expectedGvar) + ", archive_01\n");
+    CHECK(files->files[4].relativePath
+        == "text/english/game/holodisk_game_content_test_archive_01.msg");
+
+    const geck::Msg parsed = geck::parseMsg(files->files[4].relativePath, files->files[4].contents);
+    REQUIRE(parsed.getMessages().size() == 6);
+    CHECK(parsed.getMessages().at(0).audio == "VAULT_LOG_01");
+    CHECK(parsed.getMessages().at(0).text == "Vault Log 01");
+    CHECK(parsed.getMessages().at(1).text == "First line");
+    CHECK(parsed.getMessages().at(2).text == "Second line");
+    CHECK(parsed.getMessages().at(3).text == "**END-PAR**");
+    CHECK(parsed.getMessages().at(4).text == "New paragraph");
+    CHECK(parsed.getMessages().at(5).text == "**END-DISK**");
+
+    const fs::path registryRoot = fs::path(GECK_TEST_TMP_DIR) / "fission_holodisk_registry_roundtrip";
+    std::error_code registryError;
+    fs::remove_all(registryRoot, registryError);
+    writeFile(registryRoot / "data/vault13.gam", "GAME_GLOBAL_VARS:\nBASE_GVAR=0;\n");
+    writeFile(registryRoot / "data/quests.txt", "# Vanilla quest definitions\n");
+    for (const FissionGameContentProjectFile& file : files->files) {
+        writeFile(registryRoot / file.relativePath, file.contents);
+    }
+
+    geck::resource::DataFileSystem registryFiles;
+    registryFiles.addDataPath(registryRoot);
+    geck::fission::FissionGvarRegistry gvarRegistry;
+    const auto gvarReport = gvarRegistry.rebuild(registryFiles);
+    CHECK(gvarReport.entriesLoaded == 3);
+    geck::fission::FissionMessageRegistry messageRegistry;
+    const auto messageReport = messageRegistry.rebuild(registryFiles);
+    CHECK(messageReport.messageFilesLoaded == 2);
+    CHECK(messageReport.messagesLoaded == 7);
+    geck::fission::FissionPipboyRegistry pipboyRegistry;
+    const auto pipboyReport = pipboyRegistry.rebuild(registryFiles, messageRegistry);
+    CHECK(pipboyReport.modHolodisksLoaded == 1);
+    CHECK(pipboyReport.missingHolodiskMessageFiles == 0);
+    CHECK(pipboyReport.invalidHolodiskMessageFiles == 0);
+    const auto holodisks = pipboyRegistry.holodisks();
+    REQUIRE(holodisks.size() == 1);
+    CHECK(holodisks[0].gvar == expectedGvar);
+    CHECK(holodisks[0].modName == "game_content_test");
+    CHECK(holodisks[0].blockKey == "archive_01");
+    const uint32_t baseId = geck::fission::makeMessageBlockBaseId(
+        geck::fission::MessageBlockType::PIPBOY, "game_content_test", "archive_01");
+    CHECK(holodisks[0].nameMessageId == static_cast<int>(baseId));
+    CHECK(holodisks[0].descriptionMessageId == static_cast<int>(baseId + 1U));
+    const auto loadedTitle = messageRegistry.find(
+        geck::fission::FissionMessageList::PIPBOY, static_cast<int>(baseId));
+    REQUIRE(loadedTitle.has_value());
+    CHECK(loadedTitle->audio == "VAULT_LOG_01");
+    CHECK(loadedTitle->text == "Vault Log 01");
+    const auto paragraphMarker = messageRegistry.find(
+        geck::fission::FissionMessageList::PIPBOY, static_cast<int>(baseId + 3U));
+    const auto endMarker = messageRegistry.find(
+        geck::fission::FissionMessageList::PIPBOY, static_cast<int>(baseId + 5U));
+    REQUIRE(paragraphMarker.has_value());
+    REQUIRE(endMarker.has_value());
+    CHECK(paragraphMarker->text == "**END-PAR**");
+    CHECK(endMarker->text == "**END-DISK**");
+    fs::remove_all(registryRoot, registryError);
+
+    auto occupiedBlock = makeResolver();
+    occupiedBlock.isPipboyBlockAvailable = [](std::string_view) { return false; };
+    CHECK_FALSE(serializeFissionGameContentProject(descriptor, content, occupiedBlock, &error).has_value());
+    CHECK(error.find("collides") != std::string::npos);
+
+    auto invalid = content;
+    invalid.holodisks[0].gvar.symbol = "MISSING_GVAR";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+    invalid = content;
+    invalid.holodisks[0].body = "Text\n**END-DISK**";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+    invalid = content;
+    invalid.holodisks.push_back(holodisk);
+    invalid.holodisks.back().blockKey = "archive_02";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+
+    invalid = content;
+    invalid.holodisks[0].audio = "sound/pipboy/invalid_path";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+
+    invalid = content;
+    invalid.holodisks[0].body.clear();
+    for (int line = 0; line < 198; ++line) {
+        if (!invalid.holodisks[0].body.empty()) {
+            invalid.holodisks[0].body += '\n';
+        }
+        invalid.holodisks[0].body += "line";
+    }
+    CHECK(validateFissionGameContentProject(descriptor, invalid).empty());
+    invalid.holodisks[0].body += "\nextra";
+    CHECK_FALSE(validateFissionGameContentProject(descriptor, invalid).empty());
+}
+
 TEST_CASE("FISSION game content store atomically saves and reloads authoring metadata", "[fission][game-content][store]")
 {
     const fs::path root = fs::path(GECK_TEST_TMP_DIR) / "fission_game_content_store";
@@ -267,6 +384,10 @@ TEST_CASE("FISSION game content store atomically saves and reloads authoring met
     CHECK(fs::is_regular_file(*gvarPath));
     CHECK(fs::is_regular_file(*questPath));
     CHECK(fs::is_regular_file(*messagesPath));
+    const auto holodiskListPath = project.workspace().resolveContentPath("data/holodisk_game_content_test.txt");
+    REQUIRE(holodiskListPath.has_value());
+    CHECK(fs::is_regular_file(*holodiskListPath));
+    CHECK(readFile(*holodiskListPath).empty());
 
     const auto loaded = FissionGameContentProjectStore::load(project, &error);
     REQUIRE(loaded.has_value());
@@ -299,6 +420,30 @@ TEST_CASE("FISSION game content store atomically saves and reloads authoring met
     REQUIRE(FissionGameContentProjectStore::save(project, withoutQuest, unavailableOldArea, &error));
     CHECK(readFile(*questPath).empty());
     CHECK(readFile(*messagesPath).empty());
+
+    // Holodisk message outputs are tracked individually and removed when the
+    // author removes the holodisk from the project model.
+    auto withHolodisk = updated;
+    FissionHolodiskDefinition holodisk;
+    holodisk.blockKey = "terminal_log";
+    holodisk.gvar.modName = "game_content_test";
+    holodisk.gvar.symbol = "QUEST_RESCUED_SLAVES";
+    holodisk.title = "Terminal Log";
+    holodisk.body = "First line\nSecond line";
+    withHolodisk.holodisks.push_back(holodisk);
+    REQUIRE(FissionGameContentProjectStore::save(project, withHolodisk, makeResolver(), &error));
+    const auto holodiskMessagesPath = project.workspace().resolveContentPath(
+        "text/english/game/holodisk_game_content_test_terminal_log.msg");
+    REQUIRE(holodiskMessagesPath.has_value());
+    CHECK(fs::is_regular_file(*holodiskMessagesPath));
+    const auto loadedWithHolodisk = FissionGameContentProjectStore::load(project, &error);
+    REQUIRE(loadedWithHolodisk.has_value());
+    REQUIRE(loadedWithHolodisk->holodisks.size() == 1);
+    CHECK(loadedWithHolodisk->holodisks[0].blockKey == "terminal_log");
+
+    withHolodisk.holodisks.clear();
+    REQUIRE(FissionGameContentProjectStore::save(project, withHolodisk, makeResolver(), &error));
+    CHECK_FALSE(fs::exists(*holodiskMessagesPath));
 
     fs::remove_all(root, ec);
 }

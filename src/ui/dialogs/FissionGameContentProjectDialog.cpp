@@ -278,6 +278,138 @@ private:
     QPlainTextEdit* _description = nullptr;
 };
 
+class EditHolodiskDialog final : public QDialog {
+public:
+    EditHolodiskDialog(
+        const project::FissionHolodiskDefinition* definition,
+        const std::vector<std::tuple<project::FissionGvarReference, int, QString>>& gvars,
+        bool isNew,
+        QWidget* parent)
+        : QDialog(parent)
+        , _gvarOptions(gvars)
+    {
+        setWindowTitle(isNew ? tr("New Holodisk") : tr("Edit Holodisk"));
+        setModal(true);
+        resize(720, 620);
+
+        auto* layout = new QVBoxLayout(this);
+        auto* form = new QFormLayout();
+        _blockKey = new QLineEdit(this);
+        _blockKey->setObjectName(QStringLiteral("fissionHolodiskBlockKey"));
+        _blockKey->setMaxLength(63);
+        _blockKey->setPlaceholderText(tr("e.g. vault_log_01"));
+        _blockKey->setEnabled(isNew);
+        form->addRow(tr("Stable message block key:"), _blockKey);
+
+        _gvar = new QComboBox(this);
+        _gvar->setObjectName(QStringLiteral("fissionHolodiskGvar"));
+        for (std::size_t index = 0; index < _gvarOptions.size(); ++index) {
+            _gvar->addItem(std::get<2>(_gvarOptions[index]), static_cast<qulonglong>(index));
+        }
+        form->addRow(tr("Visibility GVAR:"), _gvar);
+
+        _title = new QLineEdit(this);
+        _title->setObjectName(QStringLiteral("fissionHolodiskTitle"));
+        _title->setMaxLength(1023);
+        form->addRow(tr("Pip-Boy title:"), _title);
+
+        _audio = new QLineEdit(this);
+        _audio->setObjectName(QStringLiteral("fissionHolodiskAudio"));
+        _audio->setMaxLength(1023);
+        form->addRow(tr("Narration audio filename (optional):"), _audio);
+        layout->addLayout(form);
+
+        layout->addWidget(new QLabel(tr("Holodisk text:"), this));
+        _body = new QPlainTextEdit(this);
+        _body->setObjectName(QStringLiteral("fissionHolodiskBody"));
+        _body->setPlaceholderText(
+            tr("Enter one displayed line per line. Use a blank line between paragraphs.\n\n"
+               "MUCK adds FISSION's required end-of-disk marker automatically."));
+        layout->addWidget(_body, 1);
+
+        auto* hint = new QLabel(
+            tr("The GVAR must become non-zero for the holodisk to appear in the Pip-Boy. "
+               "Narration uses a bare filename resolved under sound/pipboy, not a path. "
+               "The block key determines the stable message IDs and filename, so it cannot be changed after creation. "
+               "Each holodisk uses FISSION's 200-message block; MUCK reserves the title and end marker."), this);
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+        buttons->button(QDialogButtonBox::Save)->setObjectName(QStringLiteral("saveFissionHolodiskDefinitionButton"));
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+            const std::string key = utf8String(_blockKey->text().trimmed());
+            if (!project::isValidFissionGvarSymbol(key) || key.size() > 63) {
+                QtDialogs::showError(this, tr("Invalid Holodisk Block Key"),
+                    tr("Use 1-63 ASCII letters, digits or underscores."));
+                return;
+            }
+            if (_gvar->currentIndex() < 0) {
+                QtDialogs::showError(this, tr("Visibility GVAR Required"),
+                    tr("Select a vanilla, dependency, or project GVAR for this holodisk."));
+                return;
+            }
+            if (_title->text().trimmed().isEmpty()) {
+                QtDialogs::showError(this, tr("Holodisk Title Required"), tr("Enter a title for the Pip-Boy list."));
+                return;
+            }
+            if (_body->toPlainText().trimmed().isEmpty()) {
+                QtDialogs::showError(this, tr("Holodisk Text Required"), tr("Enter at least one line of holodisk text."));
+                return;
+            }
+            accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+
+        if (definition != nullptr) {
+            _blockKey->setText(qString(definition->blockKey));
+            int gvarIndex = -1;
+            const std::string wantedKey = project::fissionGvarReferenceKey(definition->gvar);
+            for (std::size_t index = 0; index < _gvarOptions.size(); ++index) {
+                if (project::fissionGvarReferenceKey(std::get<0>(_gvarOptions[index])) == wantedKey) {
+                    gvarIndex = static_cast<int>(index);
+                    break;
+                }
+            }
+            if (gvarIndex < 0) {
+                const QString unresolvedLabel = definition->gvar.vanilla
+                    ? tr("Unresolved vanilla GVAR #%1").arg(definition->gvar.vanillaIndex)
+                    : tr("Unresolved %1:%2").arg(qString(definition->gvar.modName), qString(definition->gvar.symbol));
+                _gvarOptions.emplace_back(definition->gvar, -1, unresolvedLabel);
+                _gvar->addItem(unresolvedLabel, static_cast<qulonglong>(_gvarOptions.size() - 1));
+                gvarIndex = _gvar->count() - 1;
+            }
+            _gvar->setCurrentIndex(gvarIndex);
+            _title->setText(qString(definition->title));
+            _audio->setText(qString(definition->audio));
+            _body->setPlainText(qString(definition->body));
+        }
+    }
+
+    [[nodiscard]] project::FissionHolodiskDefinition definition() const
+    {
+        project::FissionHolodiskDefinition result;
+        result.blockKey = utf8String(_blockKey->text().trimmed());
+        const qulonglong optionIndex = _gvar->currentData().toULongLong();
+        if (optionIndex < _gvarOptions.size()) {
+            result.gvar = std::get<0>(_gvarOptions[static_cast<std::size_t>(optionIndex)]);
+        }
+        result.title = utf8String(_title->text().trimmed());
+        result.audio = utf8String(_audio->text().trimmed());
+        result.body = utf8String(_body->toPlainText());
+        return result;
+    }
+
+private:
+    std::vector<std::tuple<project::FissionGvarReference, int, QString>> _gvarOptions;
+    QLineEdit* _blockKey = nullptr;
+    QComboBox* _gvar = nullptr;
+    QLineEdit* _title = nullptr;
+    QLineEdit* _audio = nullptr;
+    QPlainTextEdit* _body = nullptr;
+};
+
 class GvarReferencesDialog final : public QDialog {
 public:
     GvarReferencesDialog(
@@ -387,7 +519,7 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
 
     auto* layout = new QVBoxLayout(this);
     auto* intro = new QLabel(
-        tr("Author project GVARs and Pip-Boy quests. MUCK stores symbolic references and generates "
+        tr("Author project GVARs, Pip-Boy quests, and holodisks. MUCK stores symbolic references and generates "
            "FISSION's hashed runtime indices when the project is saved."), this);
     intro->setWordWrap(true);
     layout->addWidget(intro);
@@ -477,6 +609,45 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     questLayout->addLayout(questActions);
     _tabs->addTab(questPage, tr("Quests"));
 
+    auto* holodiskPage = new QWidget(_tabs);
+    auto* holodiskLayout = new QVBoxLayout(holodiskPage);
+    _holodiskTable = new QTableWidget(holodiskPage);
+    _holodiskTable->setObjectName(QStringLiteral("fissionHolodiskTable"));
+    _holodiskTable->setColumnCount(4);
+    _holodiskTable->setHorizontalHeaderLabels({ tr("Block Key"), tr("Visibility GVAR"), tr("GVAR Index"), tr("Title") });
+    _holodiskTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    _holodiskTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    _holodiskTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    _holodiskTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    _holodiskTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    _holodiskTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    _holodiskTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    _holodiskTable->setAlternatingRowColors(true);
+    connect(_holodiskTable, &QTableWidget::itemSelectionChanged, this, [this] {
+        const bool hasSelection = selectedHolodiskIndex() >= 0;
+        _editHolodiskButton->setEnabled(hasSelection);
+        _removeHolodiskButton->setEnabled(hasSelection);
+    });
+    holodiskLayout->addWidget(_holodiskTable, 1);
+    auto* holodiskActions = new QHBoxLayout();
+    auto* addHolodiskButton = new QPushButton(tr("Add Holodisk"), holodiskPage);
+    addHolodiskButton->setObjectName(QStringLiteral("addFissionHolodiskButton"));
+    connect(addHolodiskButton, &QPushButton::clicked, this, [this] { addHolodisk(); });
+    holodiskActions->addWidget(addHolodiskButton);
+    _editHolodiskButton = new QPushButton(tr("Edit"), holodiskPage);
+    _editHolodiskButton->setObjectName(QStringLiteral("editFissionHolodiskButton"));
+    _editHolodiskButton->setEnabled(false);
+    connect(_editHolodiskButton, &QPushButton::clicked, this, [this] { editHolodisk(); });
+    holodiskActions->addWidget(_editHolodiskButton);
+    _removeHolodiskButton = new QPushButton(tr("Remove"), holodiskPage);
+    _removeHolodiskButton->setObjectName(QStringLiteral("removeFissionHolodiskButton"));
+    _removeHolodiskButton->setEnabled(false);
+    connect(_removeHolodiskButton, &QPushButton::clicked, this, [this] { removeHolodisk(); });
+    holodiskActions->addWidget(_removeHolodiskButton);
+    holodiskActions->addStretch();
+    holodiskLayout->addLayout(holodiskActions);
+    _tabs->addTab(holodiskPage, tr("Holodisks"));
+
     layout->addWidget(_tabs, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Save)->setObjectName(QStringLiteral("saveFissionGameContentButton"));
@@ -486,10 +657,13 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
 
     if (initialPage == Page::Quests) {
         _tabs->setCurrentIndex(1);
+    } else if (initialPage == Page::Holodisks) {
+        _tabs->setCurrentIndex(2);
     }
     refreshGvarOptions();
     refreshGvarTable();
     refreshQuestTable();
+    refreshHolodiskTable();
 }
 
 void FissionGameContentProjectDialog::refreshGvarOptions()
@@ -596,6 +770,7 @@ void FissionGameContentProjectDialog::addGvar()
     refreshGvarOptions();
     refreshGvarTable();
     refreshQuestTable();
+    refreshHolodiskTable();
 }
 
 void FissionGameContentProjectDialog::editGvar()
@@ -647,10 +822,18 @@ void FissionGameContentProjectDialog::editGvar()
                 quest.gvar.symbol = updated.symbol;
             }
         }
+        for (project::FissionHolodiskDefinition& holodisk : _workingCopy.holodisks) {
+            if (!holodisk.gvar.vanilla
+                && lowerAscii(holodisk.gvar.modName) == lowerAscii(_project.descriptor().internalName)
+                && lowerAscii(holodisk.gvar.symbol) == lowerAscii(previous.symbol)) {
+                holodisk.gvar.symbol = updated.symbol;
+            }
+        }
     }
     refreshGvarOptions();
     refreshGvarTable();
     refreshQuestTable();
+    refreshHolodiskTable();
 }
 
 void FissionGameContentProjectDialog::removeGvar()
@@ -665,9 +848,15 @@ void FissionGameContentProjectDialog::removeGvar()
             && lowerAscii(quest.gvar.modName) == lowerAscii(_project.descriptor().internalName)
             && lowerAscii(quest.gvar.symbol) == lowerAscii(symbol);
     });
-    if (referenced) {
+    const bool holodiskReferenced = std::any_of(
+        _workingCopy.holodisks.begin(), _workingCopy.holodisks.end(), [&](const auto& holodisk) {
+            return !holodisk.gvar.vanilla
+                && lowerAscii(holodisk.gvar.modName) == lowerAscii(_project.descriptor().internalName)
+                && lowerAscii(holodisk.gvar.symbol) == lowerAscii(symbol);
+        });
+    if (referenced || holodiskReferenced) {
         QtDialogs::showError(this, tr("GVAR Is In Use"),
-            tr("One or more project quests reference this GVAR. Change those quest references before removing it."));
+            tr("One or more project quests or holodisks reference this GVAR. Change those references before removing it."));
         return;
     }
     const auto sourceReferences = fission::findFissionGvarReferences(_resources.files(), symbol);
@@ -699,6 +888,7 @@ void FissionGameContentProjectDialog::removeGvar()
     refreshGvarOptions();
     refreshGvarTable();
     refreshQuestTable();
+    refreshHolodiskTable();
 }
 
 void FissionGameContentProjectDialog::showGvarReferences()
@@ -804,6 +994,128 @@ void FissionGameContentProjectDialog::removeQuest()
     refreshQuestTable();
 }
 
+void FissionGameContentProjectDialog::refreshHolodiskTable()
+{
+    _holodiskTable->setRowCount(static_cast<int>(_workingCopy.holodisks.size()));
+    for (std::size_t index = 0; index < _workingCopy.holodisks.size(); ++index) {
+        const auto& holodisk = _workingCopy.holodisks[index];
+        const int row = static_cast<int>(index);
+        const auto runtimeIndex = resolveGvar(holodisk.gvar);
+        _holodiskTable->setItem(row, 0, makeReadOnlyItem(qString(holodisk.blockKey)));
+        _holodiskTable->setItem(row, 1, makeReadOnlyItem(gvarReferenceLabel(holodisk.gvar)));
+        _holodiskTable->setItem(row, 2, makeReadOnlyItem(
+            runtimeIndex ? QString::number(*runtimeIndex) : tr("Unresolved")));
+        _holodiskTable->setItem(row, 3, makeReadOnlyItem(qString(holodisk.title)));
+    }
+    _editHolodiskButton->setEnabled(selectedHolodiskIndex() >= 0);
+    _removeHolodiskButton->setEnabled(selectedHolodiskIndex() >= 0);
+}
+
+void FissionGameContentProjectDialog::addHolodisk()
+{
+    if (_workingCopy.holodisks.size() >= 4500) {
+        QtDialogs::showError(this, tr("No Holodisk Blocks Available"),
+            tr("This project already uses all 4500 FISSION Pip-Boy message blocks."));
+        return;
+    }
+    if (_gvarOptions.empty()) {
+        QtDialogs::showError(this, tr("No GVARs Available"),
+            tr("Create a project GVAR or mount a target/dependency containing vanilla or mod GVAR definitions before creating a holodisk."));
+        return;
+    }
+
+    std::vector<std::tuple<project::FissionGvarReference, int, QString>> options;
+    for (const GvarOption& option : _gvarOptions) {
+        options.emplace_back(option.reference, option.runtimeIndex, option.label);
+    }
+
+    project::FissionHolodiskDefinition initial;
+    const std::string ownMod = lowerAscii(_project.descriptor().internalName);
+    const auto projectGvar = std::find_if(_gvarOptions.begin(), _gvarOptions.end(), [&](const GvarOption& option) {
+        return !option.reference.vanilla && lowerAscii(option.reference.modName) == ownMod;
+    });
+    initial.gvar = projectGvar != _gvarOptions.end()
+        ? projectGvar->reference : _gvarOptions.front().reference;
+
+    EditHolodiskDialog dialog(&initial, options, true, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const project::FissionHolodiskDefinition added = dialog.definition();
+    const std::string key = lowerAscii(added.blockKey);
+    if (std::any_of(_workingCopy.holodisks.begin(), _workingCopy.holodisks.end(), [&](const auto& holodisk) {
+            return lowerAscii(holodisk.blockKey) == key;
+        })) {
+        QtDialogs::showError(this, tr("Holodisk Block Key Already Used"),
+            tr("Each holodisk in this project must have a unique block key."));
+        return;
+    }
+    if (std::any_of(_workingCopy.holodisks.begin(), _workingCopy.holodisks.end(), [&](const auto& holodisk) {
+            return project::fissionGvarReferenceKey(holodisk.gvar)
+                == project::fissionGvarReferenceKey(added.gvar);
+        })) {
+        QtDialogs::showError(this, tr("Visibility GVAR Already Used"),
+            tr("FISSION uses one holodisk per visibility GVAR within a mod. Choose a different GVAR."));
+        return;
+    }
+    _workingCopy.holodisks.push_back(added);
+    refreshHolodiskTable();
+}
+
+void FissionGameContentProjectDialog::editHolodisk()
+{
+    const int index = selectedHolodiskIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.holodisks.size()) {
+        return;
+    }
+    std::vector<std::tuple<project::FissionGvarReference, int, QString>> options;
+    for (const GvarOption& option : _gvarOptions) {
+        options.emplace_back(option.reference, option.runtimeIndex, option.label);
+    }
+
+    const auto previous = _workingCopy.holodisks[static_cast<std::size_t>(index)];
+    EditHolodiskDialog dialog(&previous, options, false, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const project::FissionHolodiskDefinition updated = dialog.definition();
+    if (std::any_of(_workingCopy.holodisks.begin(), _workingCopy.holodisks.end(), [&](const auto& holodisk) {
+            return &holodisk != &_workingCopy.holodisks[static_cast<std::size_t>(index)]
+                && lowerAscii(holodisk.blockKey) == lowerAscii(updated.blockKey);
+        })) {
+        QtDialogs::showError(this, tr("Holodisk Block Key Already Used"),
+            tr("Each holodisk in this project must have a unique block key."));
+        return;
+    }
+    if (std::any_of(_workingCopy.holodisks.begin(), _workingCopy.holodisks.end(), [&](const auto& holodisk) {
+            return &holodisk != &_workingCopy.holodisks[static_cast<std::size_t>(index)]
+                && project::fissionGvarReferenceKey(holodisk.gvar)
+                    == project::fissionGvarReferenceKey(updated.gvar);
+        })) {
+        QtDialogs::showError(this, tr("Visibility GVAR Already Used"),
+            tr("FISSION uses one holodisk per visibility GVAR within a mod. Choose a different GVAR."));
+        return;
+    }
+    _workingCopy.holodisks[static_cast<std::size_t>(index)] = updated;
+    refreshHolodiskTable();
+}
+
+void FissionGameContentProjectDialog::removeHolodisk()
+{
+    const int index = selectedHolodiskIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.holodisks.size()) {
+        return;
+    }
+    const auto& holodisk = _workingCopy.holodisks[static_cast<std::size_t>(index)];
+    if (QMessageBox::question(this, tr("Remove Holodisk"),
+            tr("Remove holodisk '%1'? Its generated message file will be removed when the project is saved.")
+                .arg(qString(holodisk.blockKey))) != QMessageBox::Yes) {
+        return;
+    }
+    _workingCopy.holodisks.erase(_workingCopy.holodisks.begin() + index);
+    refreshHolodiskTable();
+}
+
 project::FissionGameContentResolveContext FissionGameContentProjectDialog::makeResolver() const
 {
     project::FissionGameContentResolveContext resolver;
@@ -812,6 +1124,30 @@ project::FissionGameContentResolveContext FissionGameContentProjectDialog::makeR
     };
     resolver.resolveAreaId = [this](std::string_view areaName) {
         return resolveArea(areaName);
+    };
+    resolver.isPipboyBlockAvailable = [this](std::string_view blockKey) {
+        const std::string ownMod = lowerAscii(_project.descriptor().internalName);
+        const std::string wantedKey = lowerAscii(blockKey);
+        const uint32_t baseId = fission::makeMessageBlockBaseId(
+            fission::MessageBlockType::PIPBOY, _project.descriptor().internalName, blockKey);
+        if (baseId == 0) {
+            return false;
+        }
+        for (const auto& collision : _resources.fissionMessageCollisions()) {
+            if (collision.list == fission::FissionMessageList::PIPBOY
+                && collision.id >= static_cast<int>(baseId)
+                && collision.id < static_cast<int>(baseId + 200U)) {
+                return false;
+            }
+        }
+        for (uint32_t offset = 0; offset < 200U; ++offset) {
+            const auto entry = _resources.fissionMessage(
+                fission::FissionMessageList::PIPBOY, static_cast<int>(baseId + offset));
+            if (entry && (lowerAscii(entry->modName) != ownMod || lowerAscii(entry->blockKey) != wantedKey)) {
+                return false;
+            }
+        }
+        return true;
     };
     return resolver;
 }
@@ -995,6 +1331,11 @@ int FissionGameContentProjectDialog::selectedGvarIndex() const
 int FissionGameContentProjectDialog::selectedQuestIndex() const
 {
     return _questTable->currentRow();
+}
+
+int FissionGameContentProjectDialog::selectedHolodiskIndex() const
+{
+    return _holodiskTable->currentRow();
 }
 
 } // namespace geck
