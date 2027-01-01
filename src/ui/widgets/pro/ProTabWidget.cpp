@@ -1,6 +1,7 @@
 #include "ProTabWidget.h"
 #include "ui/GameEnums.h"
 #include "ui/theme/ThemeManager.h"
+#include <QVariant>
 
 namespace geck {
 
@@ -25,7 +26,8 @@ QSpinBox* ProTabWidget::createSpinBox(int min, int max, const QString& tooltip) 
 
 QComboBox* ProTabWidget::createComboBox(const QStringList& items, const QString& tooltip) {
     QComboBox* comboBox = new QComboBox();
-    comboBox->addItems(items);
+    for (int i = 0; i < items.size(); ++i)
+        comboBox->addItem(items[i], QVariant::fromValue<qlonglong>(i));
     if (!tooltip.isEmpty()) {
         comboBox->setToolTip(tooltip);
     }
@@ -108,7 +110,7 @@ void ProTabWidget::connectCheckBox(QCheckBox* checkBox) {
 void ProTabWidget::loadIntArrayToWidgets(QSpinBox** widgets, const uint32_t* values, int count) {
     for (int i = 0; i < count; ++i) {
         if (widgets[i] && values) {
-            widgets[i]->setValue(static_cast<int>(values[i]));
+            widgets[i]->setValue(static_cast<int32_t>(values[i]));
         }
     }
 }
@@ -122,17 +124,43 @@ void ProTabWidget::saveWidgetsToIntArray(QSpinBox** widgets, uint32_t* values, i
 }
 
 void ProTabWidget::setComboIndex(QComboBox* combo, int index) {
-    if (combo)
-        combo->setCurrentIndex(index);
+    if (!combo)
+        return;
+
+    for (int i = 0; i < combo->count(); ++i) {
+        if (combo->itemData(i).toLongLong() == index) {
+            combo->setCurrentIndex(i);
+            return;
+        }
+    }
+
+    combo->addItem(QString("Unknown (%1)").arg(index), QVariant::fromValue<qlonglong>(index));
+    combo->setCurrentIndex(combo->count() - 1);
 }
 
-int ProTabWidget::getComboIndex(QComboBox* combo, int defaultValue) {
-    return combo ? combo->currentIndex() : defaultValue;
+int64_t ProTabWidget::getComboIndex(QComboBox* combo, int64_t defaultValue) {
+    if (!combo || combo->currentIndex() < 0)
+        return defaultValue;
+
+    const QVariant value = combo->currentData();
+    return value.isValid() ? value.toLongLong() : combo->currentIndex();
 }
 
 void ProTabWidget::setComboIndexSafe(QComboBox* combo, uint32_t index) {
-    if (combo && index < static_cast<uint32_t>(combo->count()))
-        combo->setCurrentIndex(static_cast<int>(index));
+    if (!combo)
+        return;
+
+    const int32_t signedValue = static_cast<int32_t>(index);
+    for (int i = 0; i < combo->count(); ++i) {
+        if (combo->itemData(i).toLongLong() == signedValue) {
+            combo->setCurrentIndex(i);
+            return;
+        }
+    }
+
+    combo->addItem(QString("Unknown (%1)").arg(signedValue),
+        QVariant::fromValue<qlonglong>(signedValue));
+    combo->setCurrentIndex(combo->count() - 1);
 }
 
 void ProTabWidget::setComboValue(QComboBox* combo, int value) {
@@ -142,7 +170,11 @@ void ProTabWidget::setComboValue(QComboBox* combo, int value) {
     int index = combo->findData(value);
     if (index >= 0) {
         combo->setCurrentIndex(index);
+        return;
     }
+
+    combo->addItem(QString("Unknown (%1)").arg(value), value);
+    combo->setCurrentIndex(combo->count() - 1);
 }
 
 int ProTabWidget::getComboValue(QComboBox* combo, int defaultValue) {

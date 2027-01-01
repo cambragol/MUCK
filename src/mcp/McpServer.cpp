@@ -761,7 +761,7 @@ namespace {
             "material, size, weight, cost, inventoryFid, soundId, and one object named after the item "
             "type: weapon {animationCode,damage{min,max},damageType,range{primary,secondary},"
             "projectilePid,minStrength,apCost{primary,secondary},criticalFail,perk,burstRounds,caliber,"
-            "ammoPid,ammoCapacity,soundId,weaponFlags}; ammo {caliber,quantity,acModifier,drModifier,"
+            "ammoPid,ammoCapacity,soundId}; ammo {caliber,quantity,acModifier,drModifier,"
             "damageMultiplier,damageDivisor}; armor {ac,dr,dt (keyed normal/laser/fire/plasma/"
             "electrical/emp/explosion),perk,maleFid,femaleFid}; drug; container; misc; key. Critters "
             "add headFid, aiPacket, team, critterFlags, base and bonus stat blocks (special, derived "

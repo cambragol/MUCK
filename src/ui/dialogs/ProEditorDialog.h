@@ -46,8 +46,6 @@ public:
 
     std::shared_ptr<Pro> getModifiedPro() const { return _pro; }
 
-    static constexpr int MAX_LIGHT_RADIUS = 8;        // Wiki: Light radius "0..8 (hexes)"
-    static constexpr int MAX_LIGHT_INTENSITY = 65536; // Wiki: Light intensity "0..65536"
 
 private slots:
     void onAccept();
@@ -84,8 +82,6 @@ private:
 
     // Tabs
     QWidget* _commonTab;
-    QWidget* _miscTab;
-
     ProCommonFieldsWidget* _commonFieldsWidget;
     ProTabWidget* _typeSpecificWidget;
 

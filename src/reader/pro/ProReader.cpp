@@ -53,7 +53,7 @@ std::unique_ptr<Pro> ProReader::read() {
                 pro->setObjectSubtypeId(subtypeId);
 
                 pro->commonItemData.materialId = utils.readBE32();
-                pro->commonItemData.containerSize = utils.readBE32();
+                pro->commonItemData.itemSize = utils.readBE32();
                 pro->commonItemData.weight = utils.readBE32();
                 pro->commonItemData.basePrice = utils.readBE32();
                 pro->commonItemData.inventoryFID = utils.readBE32Signed();
@@ -75,7 +75,7 @@ std::unique_ptr<Pro> ProReader::read() {
                     }
                     case Pro::ITEM_TYPE::CONTAINER: {
                         pro->containerData.maxSize = utils.readBE32();
-                        pro->containerData.flags = utils.readBE32();
+                        pro->containerData.openFlags = utils.readBE32();
                         break;
                     }
                     case Pro::ITEM_TYPE::DRUG: {
@@ -105,6 +105,7 @@ std::unique_ptr<Pro> ProReader::read() {
                     }
                     case Pro::ITEM_TYPE::WEAPON: {
                         pro->weaponData.animationCode = utils.readBE32();
+                        // Follow FISSION's protoItemDataRead order: minimum, then maximum damage.
                         pro->weaponData.damageMin = utils.readBE32();
                         pro->weaponData.damageMax = utils.readBE32();
                         pro->weaponData.damageType = utils.readBE32();
@@ -114,7 +115,7 @@ std::unique_ptr<Pro> ProReader::read() {
                         pro->weaponData.minimumStrength = utils.readBE32();
                         pro->weaponData.actionCostPrimary = utils.readBE32();
                         pro->weaponData.actionCostSecondary = utils.readBE32();
-                        pro->weaponData.criticalFail = utils.readBE32();
+                        pro->weaponData.criticalFailureType = utils.readBE32Signed();
                         pro->weaponData.perk = utils.readBE32();
                         pro->weaponData.burstRounds = utils.readBE32();
                         pro->weaponData.ammoType = utils.readBE32();
@@ -122,23 +123,15 @@ std::unique_ptr<Pro> ProReader::read() {
                         pro->weaponData.ammoCapacity = utils.readBE32();
                         pro->weaponData.soundId = utils.readU8();
 
-                        // gecko's own trailing word, past the end of the engine's weapon record (see
-                        // Pro::WeaponData::weaponFlags); shipped weapon protos never carry it.
-                        if (utils.bytesRemaining() >= Pro::FIELD_SIZE_BYTES) {
-                            pro->weaponData.weaponFlags = utils.readBE32();
-                        } else {
-                            pro->weaponData.weaponFlags = 0; // Default value for compatibility
-                            spdlog::debug("Weapon PRO has no trailing weaponFlags word (engine layout)");
-                        }
                         break;
                     }
                     case Pro::ITEM_TYPE::AMMO: {
                         pro->ammoData.caliber = utils.readBE32();
                         pro->ammoData.quantity = utils.readBE32();
-                        pro->ammoData.damageModifier = utils.readBE32Signed();
+                        pro->ammoData.armorClassModifier = utils.readBE32Signed();
                         pro->ammoData.damageResistModifier = utils.readBE32Signed();
                         pro->ammoData.damageMultiplier = utils.readBE32Signed();
-                        pro->ammoData.damageTypeModifier = utils.readBE32Signed();
+                        pro->ammoData.damageDivisor = utils.readBE32Signed();
                         break;
                     }
                     case Pro::ITEM_TYPE::MISC: {
@@ -148,7 +141,7 @@ std::unique_ptr<Pro> ProReader::read() {
                         break;
                     }
                     case Pro::ITEM_TYPE::KEY: {
-                        pro->keyData.keyId = utils.readBE32();
+                        pro->keyData.keyCode = utils.readBE32Signed();
                         break;
                     }
                 }

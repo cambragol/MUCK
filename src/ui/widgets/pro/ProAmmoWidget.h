@@ -21,10 +21,10 @@ private:
 
     QComboBox* _caliberCombo;
     QSpinBox* _quantityEdit;
-    QSpinBox* _damageModifierEdit;
+    QSpinBox* _armorClassModifierEdit;
     QSpinBox* _damageResistModifierEdit;
     QSpinBox* _damageMultiplierEdit;
-    QSpinBox* _damageTypeModifierEdit;
+    QSpinBox* _damageDivisorEdit;
 
     ProAmmoData _ammoData;
 };

@@ -7,6 +7,7 @@
 #include "ui/widgets/pro/ProCritterWidget.h"
 #include "ui/widgets/pro/ProDrugWidget.h"
 #include "ui/widgets/pro/ProMiscItemWidget.h"
+#include "ui/widgets/pro/ProMiscObjectWidget.h"
 #include "ui/widgets/pro/ProSceneryWidget.h"
 #include "ui/widgets/pro/ProTabWidget.h"
 #include "ui/widgets/pro/ProTileWidget.h"
@@ -207,7 +208,6 @@ ProEditorDialog::ProEditorDialog(
     , _infoPanelWidget(nullptr)
     , _previewPanelWidget(nullptr)
     , _commonTab(nullptr)
-    , _miscTab(nullptr)
     , _commonFieldsWidget(nullptr)
     , _typeSpecificWidget(nullptr)
     , _pro(std::move(pro))
@@ -321,13 +321,9 @@ void ProEditorDialog::setupMiscTab() {
     if (!_pro || _pro->type() != Pro::OBJECT_TYPE::MISC)
         return;
 
-    _miscTab = new QWidget();
-    QVBoxLayout* layout = new QVBoxLayout(_miscTab);
-    layout->setContentsMargins(ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN);
-    layout->setSpacing(ui::constants::SPACING_FORM);
-    layout->addStretch();
-
-    _tabWidget->addTab(_miscTab, "Misc");
+    _typeSpecificWidget = new ProMiscObjectWidget(_resources, this);
+    registerTypeSpecificWidget(_typeSpecificWidget);
+    _tabWidget->addTab(_typeSpecificWidget, _typeSpecificWidget->getTabLabel());
 }
 
 ProTabWidget* ProEditorDialog::createTypeSpecificWidget() {
@@ -492,6 +488,14 @@ bool ProEditorDialog::saveProjectProFile() {
 }
 
 void ProEditorDialog::onAccept() {
+    if (auto* miscWidget = qobject_cast<ProMiscObjectWidget*>(_typeSpecificWidget);
+        miscWidget != nullptr && !miscWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(miscWidget);
+        QMessageBox::warning(this, tr("Invalid Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the MISC extended-flags field."));
+        return;
+    }
+
     saveProData();
 
     if (!_projectSavePath.empty()) {

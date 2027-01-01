@@ -92,7 +92,7 @@ void ProWriter::writeItemData(const Pro& pro) {
     utils.writeBE32(pro.objectSubtypeId());
 
     utils.writeBE32(pro.commonItemData.materialId);
-    utils.writeBE32(pro.commonItemData.containerSize);
+    utils.writeBE32(pro.commonItemData.itemSize);
     utils.writeBE32(pro.commonItemData.weight);
     utils.writeBE32(pro.commonItemData.basePrice);
     utils.writeBE32Signed(pro.commonItemData.inventoryFID);
@@ -154,7 +154,7 @@ void ProWriter::writeContainerData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
     utils.writeBE32(pro.containerData.maxSize);
-    utils.writeBE32(pro.containerData.flags);
+    utils.writeBE32(pro.containerData.openFlags);
 
     spdlog::trace("ProWriter: Wrote container data (max size: {})", pro.containerData.maxSize);
 }
@@ -196,6 +196,7 @@ void ProWriter::writeWeaponData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
     utils.writeBE32(pro.weaponData.animationCode);
+    // Match FISSION's protoItemDataRead order so the runtime loads authored files correctly.
     utils.writeBE32(pro.weaponData.damageMin);
     utils.writeBE32(pro.weaponData.damageMax);
     utils.writeBE32(pro.weaponData.damageType);
@@ -205,7 +206,7 @@ void ProWriter::writeWeaponData(const Pro& pro) {
     utils.writeBE32(pro.weaponData.minimumStrength);
     utils.writeBE32(pro.weaponData.actionCostPrimary);
     utils.writeBE32(pro.weaponData.actionCostSecondary);
-    utils.writeBE32(pro.weaponData.criticalFail);
+    utils.writeBE32Signed(pro.weaponData.criticalFailureType);
     utils.writeBE32(pro.weaponData.perk);
     utils.writeBE32(pro.weaponData.burstRounds);
     utils.writeBE32(pro.weaponData.ammoType);
@@ -213,11 +214,8 @@ void ProWriter::writeWeaponData(const Pro& pro) {
     utils.writeBE32(pro.weaponData.ammoCapacity);
     utils.writeU8(pro.weaponData.soundId);
 
-    // gecko's trailing weaponFlags word. The engine reads a fixed record and ignores it.
-    utils.writeBE32(pro.weaponData.weaponFlags);
-
-    spdlog::trace("ProWriter: Wrote weapon data (damage: {}-{}, flags: 0x{:X})",
-        pro.weaponData.damageMin, pro.weaponData.damageMax, pro.weaponData.weaponFlags);
+    spdlog::trace("ProWriter: Wrote weapon data (damage: {}-{})",
+        pro.weaponData.damageMin, pro.weaponData.damageMax);
 }
 
 void ProWriter::writeAmmoData(const Pro& pro) {
@@ -225,10 +223,10 @@ void ProWriter::writeAmmoData(const Pro& pro) {
 
     utils.writeBE32(pro.ammoData.caliber);
     utils.writeBE32(pro.ammoData.quantity);
-    utils.writeBE32Signed(pro.ammoData.damageModifier);
+    utils.writeBE32Signed(pro.ammoData.armorClassModifier);
     utils.writeBE32Signed(pro.ammoData.damageResistModifier);
     utils.writeBE32Signed(pro.ammoData.damageMultiplier);
-    utils.writeBE32Signed(pro.ammoData.damageTypeModifier);
+    utils.writeBE32Signed(pro.ammoData.damageDivisor);
 
     spdlog::trace("ProWriter: Wrote ammo data (caliber: {}, quantity: {})",
         pro.ammoData.caliber, pro.ammoData.quantity);
@@ -249,9 +247,9 @@ void ProWriter::writeMiscItemData(const Pro& pro) {
 void ProWriter::writeKeyData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
-    utils.writeBE32(pro.keyData.keyId);
+    utils.writeBE32Signed(pro.keyData.keyCode);
 
-    spdlog::trace("ProWriter: Wrote key data (key ID: {})", pro.keyData.keyId);
+    spdlog::trace("ProWriter: Wrote key data (key ID: {})", pro.keyData.keyCode);
 }
 
 void ProWriter::writeCritterData(const Pro& pro) {

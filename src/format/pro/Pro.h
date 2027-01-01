@@ -35,6 +35,8 @@ public:
         KEY
     };
 
+    void initializeFissionItemDefaults(ITEM_TYPE itemType);
+
     enum class SCENERY_TYPE : uint32_t {
         DOOR = 0,
         STAIRS,
@@ -52,14 +54,8 @@ public:
     static constexpr int BONUS_DAMAGE_ARRAYS = 8;  // Extended arrays for critter bonuses
     static constexpr int FIELD_SIZE_BYTES = 4;     // Standard 32-bit field size
 
-    // Bits of the trailing WeaponData::weaponFlags word gecko reads and writes. The engine has no such
-    // word (see WeaponData). sfall's "Energy Weapon" flag is extended-flags bit 0x0400 instead (sfall
-    // Skills.cpp, define_extra.h WEAPON_ENERGY).
-    enum class WEAPON_FLAGS : uint32_t {
-        ENERGY_WEAPON = 0x00000001
-    };
-
-    // Object Flags - from Fallout 2 CE obj_types.h
+    // Runtime/map-object flags retained for existing map and instance editing.
+    // The FISSION prototype header has its own exact ProtoFlags enum below.
     enum class ObjectFlags : uint32_t {
         OBJECT_HIDDEN = 0x01,               // Object is hidden from view
         OBJECT_NO_SAVE = 0x04,              // Specifies that the object should not be saved to the savegame file
@@ -90,6 +86,23 @@ public:
         OBJECT_OPEN_DOOR = OBJECT_SHOOT_THRU | OBJECT_LIGHT_THRU | OBJECT_NO_BLOCK,
     };
 
+    // Header flags defined by FISSION's proto_types.h ProtoFlags enum.
+    enum class ProtoFlags : uint32_t {
+        FLAT = 0x00000008,
+        NO_BLOCK = 0x00000010,
+        MULTIHEX = 0x00000800,
+        NO_HIGHLIGHT = 0x00001000,
+        TRANS_RED = 0x00004000,
+        TRANS_NONE = 0x00008000,
+        TRANS_WALL = 0x00010000,
+        TRANS_GLASS = 0x00020000,
+        TRANS_STEAM = 0x00040000,
+        TRANS_ENERGY = 0x00080000,
+        WALL_TRANS_END = 0x10000000,
+        LIGHT_THRU = 0x20000000,
+        SHOOT_THRU = 0x80000000,
+    };
+
     // Critter Flags - from Fallout 2 CE obj_types.h
     enum class CritterFlags : uint32_t {
         CRITTER_BARTER = 0x02,          // Can barter with
@@ -105,26 +118,24 @@ public:
         CRITTER_NO_KNOCKBACK = 0x4000,  // Cannot be knocked back
     };
 
-    // Extended Item Flags
+    // FISSION item extended flags. The low byte stores the two attack-mode nibbles.
     enum class ExtendedItemFlags : uint32_t {
         // A weapon's attack modes, packed in the low byte of the extended flags (not header.flags):
-        // fallout2-ce item.cc weaponGetAttackTypeForHitMode reads the primary mode as
+        // FISSION item.cc weaponGetAttackTypeForHitMode reads the primary mode as
         // extendedFlags & 0x0F and the secondary as (extendedFlags & 0xF0) >> 4, each an index into
         // the engine's _attack_subtype / _attack_anim / _attack_skill tables.
         ANIMATION_PRIMARY_MASK = 0x0000000F,
         ANIMATION_SECONDARY_MASK = 0x000000F0,
 
-        // Weapon behavior flags
-        BIG_GUN = 0x00000100,    // Forces weapon to use Big Guns skill instead of Small Guns
-        TWO_HANDED = 0x00000200, // Weapon requires both hands, prevents dual-wielding
-
-        // Action/interaction flags
-        CAN_USE = 0x00000800,          // Item can be "used" (containers get this automatically)
-        CAN_USE_ON = 0x00001000,       // Item can be "used on" target (drugs get this automatically)
-        GENERAL_FLAG = 0x00002000,     // General purpose flag (scenery/walls/tiles)
-        INTERACTION_FLAG = 0x00008000, // Related to item interactions
-
-        // Integral natural weapon (e.g. Claw, Robot's Rocket Launcher): counts toward total weight and cannot be dropped.
+        BIG_GUN = 0x00000100,
+        TWO_HANDED = 0x00000200,
+        // 0x00000400 is a sfall energy-weapon extension, not a FISSION-defined item flag.
+        CAN_USE = 0x00000800,
+        CAN_USE_ON = 0x00001000,
+        LOOK = 0x00002000, // FISSION defines this bit but notes it is not checked.
+        CAN_TALK_TO = 0x00004000,
+        CAN_PICK_UP = 0x00008000,
+        // Integral/natural items count toward weight and cannot be dropped.
         ITEM_HIDDEN = 0x08000000,
     };
 
@@ -177,12 +188,12 @@ public:
         uint32_t flags;
     } header;
 
-    // Extended data structures for different item types
+    // Native FISSION prototype data structures for different item types
     struct CommonItemData {
         uint32_t flagsExt;
         uint32_t SID;
         uint32_t materialId;
-        uint32_t containerSize;
+        uint32_t itemSize;
         uint32_t weight;
         uint32_t basePrice;
         int32_t inventoryFID;
@@ -200,7 +211,7 @@ public:
 
     struct ContainerData {
         uint32_t maxSize;
-        uint32_t flags; // Use, UseOn, Look, Talk, Pickup flags
+        uint32_t openFlags; // FISSION container openFlags; bit 0 selects ground-level magic-hands animation.
     } containerData;
 
     struct DrugData {
@@ -234,31 +245,26 @@ public:
         int32_t projectilePID;
         uint32_t minimumStrength;
         uint32_t actionCostPrimary, actionCostSecondary;
-        uint32_t criticalFail;
+        int32_t criticalFailureType;
         uint32_t perk;
         uint32_t burstRounds;
         uint32_t ammoType;
         int32_t ammoPID;
         uint32_t ammoCapacity;
-        uint8_t soundId;
-        // Not in the engine's record: fallout2-ce protoItemDataRead stops at the sound byte, so a weapon
-        // proto is 122 bytes, and every shipped one is exactly that. ProReader fills this only from
-        // bytes past that end (so 0 for shipped data); ProWriter always appends it.
-        uint32_t weaponFlags;
+        uint8_t soundId; // FISSION weapon record ends with this byte (122 bytes total).
     } weaponData;
 
-    // The engine reads these four modifiers as armour-class adjust, DR adjust, damage multiplier and
-    // damage divisor (fallout2-ce ProtoItemAmmoData ac_adjust / dr_adjust / dam_mult / dam_div).
+    // FISSION ProtoItemAmmoData: ac_adjust, dr_adjust, dam_mult, and dam_div.
     struct AmmoData {
         uint32_t caliber;
         uint32_t quantity;
-        int32_t damageModifier;       // AC modifier
+        int32_t armorClassModifier;       // AC modifier
         int32_t damageResistModifier; // DR modifier
         int32_t damageMultiplier;     // damage multiplier
-        int32_t damageTypeModifier;   // damage divisor
+        int32_t damageDivisor;        // FISSION dam_div
     } ammoData;
 
-    // fallout2-ce ProtoItemMiscData: three int32s, so a misc item proto is 69 bytes.
+    // FISSION ProtoItemMiscData: power type PID, caliber/type, and charges.
     struct MiscData {
         int32_t powerTypePid; // the ammo proto that recharges it, or -1
         uint32_t powerType;   // the charge's caliber
@@ -266,7 +272,7 @@ public:
     } miscData;
 
     struct KeyData {
-        uint32_t keyId;
+        int32_t keyCode;
     } keyData;
 
     struct CritterData {

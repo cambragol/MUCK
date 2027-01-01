@@ -172,28 +172,22 @@ namespace {
         out["projectilePid"] = w.projectilePID;
         out["minStrength"] = s32(w.minimumStrength);
         out["apCost"] = { { "primary", s32(w.actionCostPrimary) }, { "secondary", s32(w.actionCostSecondary) } };
-        out["criticalFail"] = s32(w.criticalFail);
+        out["criticalFail"] = s32(w.criticalFailureType);
         out["perk"] = labels.perk(s32(w.perk));
         out["burstRounds"] = s32(w.burstRounds);
         out["caliber"] = labels.caliber(s32(w.ammoType));
         out["ammoPid"] = w.ammoPID;
         out["ammoCapacity"] = s32(w.ammoCapacity);
         out["soundId"] = w.soundId;
-        // Not part of the engine's weapon record. fallout2-ce protoItemDataRead stops at the soundCode
-        // byte (a 122-byte file), and every shipped weapon proto is exactly that long, so ProReader only
-        // ever fills this with its 0 default. sfall's "Energy Weapon" flag is extendedFlags 0x0400
-        // (sfall Skills.cpp), not a trailing field. Exported because gecko reads it, and it is 0 for any
-        // proto the engine can load.
-        out["weaponFlags"] = w.weaponFlags;
         return out;
     }
 
-    // Named for the engine's reading (fallout2-ce ProtoItemAmmoData: ac_adjust, dr_adjust, dam_mult,
-    // dam_div), not for the Pro::AmmoData field names.
+    // Named for FISSION's ProtoItemAmmoData fields (ac_adjust, dr_adjust, dam_mult, dam_div),
+    // not for the Pro::AmmoData field names.
     ordered_json ammoData(const Pro::AmmoData& a, const Labels& labels) {
         return { { "caliber", labels.caliber(s32(a.caliber)) }, { "quantity", s32(a.quantity) },
-            { "acModifier", a.damageModifier }, { "drModifier", a.damageResistModifier },
-            { "damageMultiplier", a.damageMultiplier }, { "damageDivisor", a.damageTypeModifier } };
+            { "acModifier", a.armorClassModifier }, { "drModifier", a.damageResistModifier },
+            { "damageMultiplier", a.damageMultiplier }, { "damageDivisor", a.damageDivisor } };
     }
 
     ordered_json armorData(const Pro::ArmorData& a, const Labels& labels) {
@@ -226,7 +220,7 @@ namespace {
                 break;
             case CONTAINER:
                 row[key] = { { "maxSize", s32(pro.containerData.maxSize) },
-                    { "openFlags", pro.containerData.flags } };
+                    { "openFlags", pro.containerData.openFlags } };
                 break;
             case DRUG:
                 row[key] = drugData(pro.drugData, labels);
@@ -242,7 +236,7 @@ namespace {
                     { "powerType", s32(pro.miscData.powerType) }, { "charges", s32(pro.miscData.charges) } };
                 break;
             case KEY:
-                row[key] = { { "keyCode", s32(pro.keyData.keyId) } };
+                row[key] = { { "keyCode", s32(pro.keyData.keyCode) } };
                 break;
         }
     }
@@ -254,7 +248,7 @@ namespace {
         row["attackModes"] = { { "primary", attackMode(Pro::getAnimationPrimary(common.flagsExt)) },
             { "secondary", attackMode(Pro::getAnimationSecondary(common.flagsExt)) } };
         row["material"] = labels.material(s32(common.materialId));
-        row["size"] = s32(common.containerSize);
+        row["size"] = s32(common.itemSize);
         row["weight"] = s32(common.weight);
         row["cost"] = s32(common.basePrice);
         row["inventoryFid"] = common.inventoryFID;

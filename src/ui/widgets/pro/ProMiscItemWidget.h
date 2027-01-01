@@ -20,6 +20,7 @@ private:
     void setupUI();
 
     QSpinBox* _powerTypeEdit;
+    QSpinBox* _powerTypePidEdit;
     QSpinBox* _chargesEdit;
 
     ProMiscData _miscData;

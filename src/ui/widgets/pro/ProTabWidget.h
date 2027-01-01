@@ -167,7 +167,7 @@ protected:
     /**
      * @brief Get combo box index with null check
      */
-    int getComboIndex(QComboBox* combo, int defaultValue = 0);
+    int64_t getComboIndex(QComboBox* combo, int64_t defaultValue = 0);
 
     /**
      * @brief Set combo box index with bounds checking

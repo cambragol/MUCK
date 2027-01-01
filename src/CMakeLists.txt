@@ -258,6 +258,8 @@ set(GECK_APP_SOURCES
     ui/widgets/pro/ProAmmoWidget.cpp
     ui/widgets/pro/ProMiscItemWidget.h
     ui/widgets/pro/ProMiscItemWidget.cpp
+    ui/widgets/pro/ProMiscObjectWidget.h
+    ui/widgets/pro/ProMiscObjectWidget.cpp
 
     # Qt6 UI Constants
     ui/GameEnums.h

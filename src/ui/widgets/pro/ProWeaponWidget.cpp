@@ -2,6 +2,9 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <algorithm>
+#include <climits>
+#include <limits>
 #include "ui/theme/ThemeManager.h"
 #include "ui/GameEnums.h"
 
@@ -26,7 +29,6 @@ ProWeaponWidget::ProWeaponWidget(resource::GameResources& resources, QWidget* pa
     , _weaponAmmoPIDEdit(nullptr)
     , _weaponAmmoCapacityEdit(nullptr)
     , _weaponSoundIdEdit(nullptr)
-    , _weaponEnergyWeaponCheck(nullptr)
     , _weaponAIPriorityLabel(nullptr) {
 
     setupUI();
@@ -55,12 +57,12 @@ void ProWeaponWidget::setupUI() {
         this, &ProWeaponWidget::updateAIPriority);
     basicLayout->addRow("Animation:", _weaponAnimationCombo);
 
-    _weaponDamageMinEdit = createSpinBox(0, 999, "Minimum damage");
+    _weaponDamageMinEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION minimum damage field");
     connect(_weaponDamageMinEdit, QOverload<int>::of(&QSpinBox::valueChanged),
         this, &ProWeaponWidget::updateAIPriority);
     basicLayout->addRow("Min Damage:", _weaponDamageMinEdit);
 
-    _weaponDamageMaxEdit = createSpinBox(0, 999, "Maximum damage");
+    _weaponDamageMaxEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION maximum damage field");
     connect(_weaponDamageMaxEdit, QOverload<int>::of(&QSpinBox::valueChanged),
         this, &ProWeaponWidget::updateAIPriority);
     basicLayout->addRow("Max Damage:", _weaponDamageMaxEdit);
@@ -72,20 +74,20 @@ void ProWeaponWidget::setupUI() {
 
     QFormLayout* apLayout = createStandardFormLayout();
 
-    _weaponAPPrimaryEdit = createSpinBox(0, 99, "Action points for primary attack");
+    _weaponAPPrimaryEdit = createSpinBox(INT_MIN, INT_MAX, "Primary attack action-point cost");
     apLayout->addRow("AP Primary:", _weaponAPPrimaryEdit);
 
-    _weaponAPSecondaryEdit = createSpinBox(0, 99, "Action points for secondary attack");
+    _weaponAPSecondaryEdit = createSpinBox(INT_MIN, INT_MAX, "Secondary attack action-point cost");
     apLayout->addRow("AP Secondary:", _weaponAPSecondaryEdit);
 
     leftLayout->addWidget(createBoldGroupBox("AP Cost Attack", apLayout));
 
     QFormLayout* rangeLayout = createStandardFormLayout();
 
-    _weaponRangePrimaryEdit = createSpinBox(0, 999, "Primary attack range");
+    _weaponRangePrimaryEdit = createSpinBox(INT_MIN, INT_MAX, "Primary attack range");
     rangeLayout->addRow("Range Primary:", _weaponRangePrimaryEdit);
 
-    _weaponRangeSecondaryEdit = createSpinBox(0, 999, "Secondary attack range");
+    _weaponRangeSecondaryEdit = createSpinBox(INT_MIN, INT_MAX, "Secondary attack range");
     rangeLayout->addRow("Range Secondary:", _weaponRangeSecondaryEdit);
 
     leftLayout->addWidget(createBoldGroupBox("Range Attack", rangeLayout));
@@ -95,14 +97,14 @@ void ProWeaponWidget::setupUI() {
 
     QFormLayout* reqLayout = createStandardFormLayout();
 
-    _weaponMinStrengthEdit = createSpinBox(0, 10, "Minimum strength required");
+    _weaponMinStrengthEdit = createSpinBox(INT_MIN, INT_MAX, "Minimum strength required");
     reqLayout->addRow("Min Strength:", _weaponMinStrengthEdit);
 
-    _weaponProjectilePIDEdit = createSpinBox(0, 999999, "Projectile PRO ID");
+    _weaponProjectilePIDEdit = createSpinBox(INT_MIN, INT_MAX, "FISSION signed projectile prototype PID; -1 means no projectile");
     reqLayout->addRow("Projectile PID:", _weaponProjectilePIDEdit);
 
-    _weaponCriticalFailEdit = createSpinBox(0, 100, "Critical failure chance");
-    reqLayout->addRow("Critical Fail:", _weaponCriticalFailEdit);
+    _weaponCriticalFailEdit = createSpinBox(INT_MIN, INT_MAX, "FISSION critical-failure table index; valid indices are 0-6 and -1 uses table 0 at runtime");
+    reqLayout->addRow("Critical Failure Table:", _weaponCriticalFailEdit);
 
     _weaponPerkCombo = createComboBox(game::enums::weaponPerkOptions(_resources),
         "Special perk associated with weapon");
@@ -112,17 +114,17 @@ void ProWeaponWidget::setupUI() {
 
     QFormLayout* ammoLayout = createStandardFormLayout();
 
-    _weaponBurstRoundsEdit = createSpinBox(0, 99, "Number of rounds per burst");
+    _weaponBurstRoundsEdit = createSpinBox(INT_MIN, INT_MAX, "Number of rounds per burst");
     ammoLayout->addRow("Burst Rounds:", _weaponBurstRoundsEdit);
 
     _weaponAmmoTypeCombo = createComboBox(game::enums::ammoCaliberTypes(_resources),
-        "Ammunition type");
-    ammoLayout->addRow("Ammo Type:", _weaponAmmoTypeCombo);
+        "FISSION weapon caliber / ammunition caliber");
+    ammoLayout->addRow("Caliber:", _weaponAmmoTypeCombo);
 
-    _weaponAmmoPIDEdit = createSpinBox(0, 999999, "Ammunition PRO ID");
+    _weaponAmmoPIDEdit = createSpinBox(INT_MIN, INT_MAX, "FISSION signed ammunition prototype PID; -1 means no ammunition prototype");
     ammoLayout->addRow("Ammo PID:", _weaponAmmoPIDEdit);
 
-    _weaponAmmoCapacityEdit = createSpinBox(0, 999, "Maximum ammunition capacity");
+    _weaponAmmoCapacityEdit = createSpinBox(INT_MIN, INT_MAX, "Maximum ammunition capacity");
     ammoLayout->addRow("Ammo Capacity:", _weaponAmmoCapacityEdit);
 
     rightLayout->addWidget(createBoldGroupBox("Ammo & Burst", ammoLayout));
@@ -133,11 +135,6 @@ void ProWeaponWidget::setupUI() {
 
     _weaponSoundIdEdit = createSpinBox(0, 255, "Sound ID for weapon");
     miscLayout->addRow("Sound ID:", _weaponSoundIdEdit);
-
-    _weaponEnergyWeaponCheck = new QCheckBox("Energy weapon flag (sfall feature)");
-    _weaponEnergyWeaponCheck->setToolTip("Forces weapon to use Energy Weapons skill");
-    connectCheckBox(_weaponEnergyWeaponCheck);
-    miscLayout->addRow("", _weaponEnergyWeaponCheck);
 
     _weaponAIPriorityLabel = new QLabel("0");
     _weaponAIPriorityLabel->setStyleSheet(ui::theme::styles::emphasisLabel());
@@ -158,45 +155,36 @@ void ProWeaponWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
 
     _weaponData = pro->weaponData;
 
-    setComboIndex(_weaponAnimationCombo, static_cast<int>(_weaponData.animationCode));
+    setComboIndexSafe(_weaponAnimationCombo, _weaponData.animationCode);
     if (_weaponDamageMinEdit)
-        _weaponDamageMinEdit->setValue(static_cast<int>(_weaponData.damageMin));
+        _weaponDamageMinEdit->setValue(static_cast<int32_t>(_weaponData.damageMin));
     if (_weaponDamageMaxEdit)
-        _weaponDamageMaxEdit->setValue(static_cast<int>(_weaponData.damageMax));
-    setComboIndex(_weaponDamageTypeCombo, static_cast<int>(_weaponData.damageType));
+        _weaponDamageMaxEdit->setValue(static_cast<int32_t>(_weaponData.damageMax));
+    setComboIndexSafe(_weaponDamageTypeCombo, _weaponData.damageType);
     if (_weaponRangePrimaryEdit)
-        _weaponRangePrimaryEdit->setValue(static_cast<int>(_weaponData.rangePrimary));
+        _weaponRangePrimaryEdit->setValue(static_cast<int32_t>(_weaponData.rangePrimary));
     if (_weaponRangeSecondaryEdit)
-        _weaponRangeSecondaryEdit->setValue(static_cast<int>(_weaponData.rangeSecondary));
+        _weaponRangeSecondaryEdit->setValue(static_cast<int32_t>(_weaponData.rangeSecondary));
     if (_weaponProjectilePIDEdit)
-        _weaponProjectilePIDEdit->setValue(static_cast<int>(_weaponData.projectilePID));
+        _weaponProjectilePIDEdit->setValue(static_cast<int32_t>(_weaponData.projectilePID));
     if (_weaponMinStrengthEdit)
-        _weaponMinStrengthEdit->setValue(static_cast<int>(_weaponData.minimumStrength));
+        _weaponMinStrengthEdit->setValue(static_cast<int32_t>(_weaponData.minimumStrength));
     if (_weaponAPPrimaryEdit)
-        _weaponAPPrimaryEdit->setValue(static_cast<int>(_weaponData.actionCostPrimary));
+        _weaponAPPrimaryEdit->setValue(static_cast<int32_t>(_weaponData.actionCostPrimary));
     if (_weaponAPSecondaryEdit)
-        _weaponAPSecondaryEdit->setValue(static_cast<int>(_weaponData.actionCostSecondary));
+        _weaponAPSecondaryEdit->setValue(static_cast<int32_t>(_weaponData.actionCostSecondary));
     if (_weaponCriticalFailEdit)
-        _weaponCriticalFailEdit->setValue(static_cast<int>(_weaponData.criticalFail));
-    if (_weaponData.perk == UINT32_MAX) {
-        setComboValue(_weaponPerkCombo, fallout::NO_ITEM_PERK);
-    } else {
-        setComboValue(_weaponPerkCombo, static_cast<int>(_weaponData.perk));
-    }
+        _weaponCriticalFailEdit->setValue(static_cast<int32_t>(_weaponData.criticalFailureType));
+    setComboValue(_weaponPerkCombo, static_cast<int32_t>(_weaponData.perk));
     if (_weaponBurstRoundsEdit)
-        _weaponBurstRoundsEdit->setValue(static_cast<int>(_weaponData.burstRounds));
-    setComboIndex(_weaponAmmoTypeCombo, static_cast<int>(_weaponData.ammoType));
+        _weaponBurstRoundsEdit->setValue(static_cast<int32_t>(_weaponData.burstRounds));
+    setComboIndexSafe(_weaponAmmoTypeCombo, _weaponData.ammoType);
     if (_weaponAmmoPIDEdit)
-        _weaponAmmoPIDEdit->setValue(static_cast<int>(_weaponData.ammoPID));
+        _weaponAmmoPIDEdit->setValue(static_cast<int32_t>(_weaponData.ammoPID));
     if (_weaponAmmoCapacityEdit)
-        _weaponAmmoCapacityEdit->setValue(static_cast<int>(_weaponData.ammoCapacity));
+        _weaponAmmoCapacityEdit->setValue(static_cast<int32_t>(_weaponData.ammoCapacity));
     if (_weaponSoundIdEdit)
         _weaponSoundIdEdit->setValue(static_cast<int>(_weaponData.soundId));
-
-    // weaponFlags bit 0x1 = energy weapon flag (sfall feature)
-    if (_weaponEnergyWeaponCheck && pro->weaponData.weaponFlags) {
-        _weaponEnergyWeaponCheck->setChecked((pro->weaponData.weaponFlags & 0x1) != 0);
-    }
 
     updateAIPriority();
 }
@@ -224,9 +212,9 @@ void ProWeaponWidget::saveToPro(std::shared_ptr<Pro>& pro) {
     if (_weaponAPSecondaryEdit)
         _weaponData.actionCostSecondary = static_cast<uint32_t>(_weaponAPSecondaryEdit->value());
     if (_weaponCriticalFailEdit)
-        _weaponData.criticalFail = static_cast<uint32_t>(_weaponCriticalFailEdit->value());
+        _weaponData.criticalFailureType = _weaponCriticalFailEdit->value();
     int weaponPerk = getComboValue(_weaponPerkCombo, fallout::NO_ITEM_PERK);
-    _weaponData.perk = weaponPerk < 0 ? UINT32_MAX : static_cast<uint32_t>(weaponPerk);
+    _weaponData.perk = static_cast<uint32_t>(weaponPerk);
     if (_weaponBurstRoundsEdit)
         _weaponData.burstRounds = static_cast<uint32_t>(_weaponBurstRoundsEdit->value());
     _weaponData.ammoType = static_cast<uint32_t>(getComboIndex(_weaponAmmoTypeCombo));
@@ -237,17 +225,7 @@ void ProWeaponWidget::saveToPro(std::shared_ptr<Pro>& pro) {
     if (_weaponSoundIdEdit)
         _weaponData.soundId = static_cast<uint8_t>(_weaponSoundIdEdit->value());
 
-    // Whole-struct copy carries weaponFlags through unchanged; the energy-weapon
-    // bit below is then applied on top of the value loaded from the PRO.
     pro->weaponData = _weaponData;
-
-    if (_weaponEnergyWeaponCheck) {
-        if (_weaponEnergyWeaponCheck->isChecked()) {
-            pro->weaponData.weaponFlags |= 0x1;
-        } else {
-            pro->weaponData.weaponFlags &= ~0x1;
-        }
-    }
 }
 
 bool ProWeaponWidget::canHandle(const std::shared_ptr<Pro>& pro) const {
@@ -265,18 +243,21 @@ void ProWeaponWidget::updateAIPriority() {
 }
 
 int ProWeaponWidget::calculateAIPriority() const {
-    int avgDamage = 0;
-    int range = 0;
+    int64_t averageDamage = 0;
+    int64_t range = 0;
 
     if (_weaponDamageMinEdit && _weaponDamageMaxEdit) {
-        avgDamage = (_weaponDamageMinEdit->value() + _weaponDamageMaxEdit->value()) / 2;
+        averageDamage = (static_cast<int64_t>(_weaponDamageMinEdit->value())
+            + static_cast<int64_t>(_weaponDamageMaxEdit->value())) / 2;
     }
 
-    if (_weaponRangePrimaryEdit) {
+    if (_weaponRangePrimaryEdit)
         range = _weaponRangePrimaryEdit->value();
-    }
 
-    return avgDamage + range;
+    const int64_t priority = averageDamage + range;
+    return static_cast<int>(std::clamp(priority,
+        static_cast<int64_t>(std::numeric_limits<int>::min()),
+        static_cast<int64_t>(std::numeric_limits<int>::max())));
 }
 
 } // namespace geck

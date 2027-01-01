@@ -4,15 +4,16 @@ A reusable Qt widget for editing PRO file common fields following DRY and KISS p
 
 ## Overview
 
-The `ProCommonFieldsWidget` handles the 56-byte common header that appears in all PRO file types according to the Fallout 2 PRO file format specification:
+The `ProCommonFieldsWidget` edits the shared FISSION PRO header fields and the ITEM-only fields that follow them. The precise record layout varies by prototype type:
 
 - **ObjectType & ObjectID (PID)** - 4 bytes
 - **TextID (Message ID)** - 4 bytes  
 - **FrmType & FrmID (FID)** - 4 bytes
 - **Light Radius** - 4 bytes
 - **Light Intensity** - 4 bytes
-- **Flags** - 4 bytes (+ extended flags)
-- **Additional common item fields** (when applicable)
+- **Prototype flags** - FISSION's 32-bit `ProtoFlags` word
+- **Extended flags and script SID** - present for the applicable prototype types
+- **Additional ITEM fields** - material, size, weight, cost, inventory FID, and sound ID
 
 ## Key Features
 
@@ -27,9 +28,10 @@ The `ProCommonFieldsWidget` handles the 56-byte common header that appears in al
 - Straightforward load/save methods
 
 ### Based on Reference Implementation
-- Field layout and validation based on F2 Mapper Dims analysis
-- Material names and ranges match original tools
-- Flag definitions follow Fallout 2 CE specifications
+- Field layout and semantics verified against the supplied FISSION source
+- Material names are resolved from the active game resources
+- FISSION prototype flags are distinct from runtime/map-object flags
+- Unknown flag and enum values are preserved when they are not exposed as controls
 
 ## Usage Example
 
@@ -65,24 +67,24 @@ commonFields->saveToPro(proObject);
 - FID (Frame Type & ID) with selector button
 
 ### Lighting
-- Light radius (0-8 hexes)
-- Light intensity (0-65536)
+- Light distance and intensity (raw signed FISSION fields; normal game values are 0-8 and 0-65536)
 
 ### Object Flags
 Core engine flags for rendering and behavior:
-- Flat, No Block, Has Lighting
+- Flat, No Block, Wall Transparency End
 - Multi-hex, No Highlight  
 - Transparency modes (Red, None, Wall, Glass, Steam, Energy)
 - Light/Shoot Through
 
 ### Extended Properties
-- Animation control (Primary/Secondary attack animations)
-- Additional modding flags
+- Primary and secondary attack-animation indices packed into the low byte
+- FISSION item flags: Big Guns, Two-Handed, Can Use, Can Use On, Can Talk To, Can Pick Up, and Hidden/Integral
+- Unexposed bits (including `LOOK` and the Sfall-only energy bit) are preserved unchanged
 
 ### Item Properties (Items Only)
-- Script ID
+- Script SID (`-1` means no script)
 - Material type
-- Container size, Weight, Base price
+- Item size, weight, and base price
 - Inventory FID
 - Sound ID
 
@@ -97,18 +99,12 @@ The widget can be integrated into existing dialogs by:
 
 ## Validation
 
-- All numeric fields have appropriate min/max ranges based on game limits
-- Hex display for PID and FID values
-- Tooltips provide context for each field
-- Material dropdown uses proper names from reference implementation
+- Signed 32-bit FISSION fields retain their complete stored range
+- The sound field is constrained to its native 8-bit width
+- Unknown enum values remain selectable as explicit unknown values
+- Unexposed bits in flag words are preserved during edits
+- Tooltips distinguish normal gameplay ranges from the raw serialized field range
 
-## Constants
+## Field ranges
 
-All game limits are defined as constants:
-- `MAX_LIGHT_RADIUS = 8` (hexes)
-- `MAX_LIGHT_INTENSITY = 65536` (0-100% intensity)
-- `MAX_PID_VALUE = 0x5FFFFFF` (24-bit object ID)
-- `MAX_MATERIAL_ID = 99`
-- And many more following game specifications
-
-This ensures consistency and prevents invalid values.
+The editor uses the serialized FISSION field width as its input range. Where the game has a usual gameplay range, the control tooltip describes it without clamping the stored value. The sound ID remains limited to its native unsigned 8-bit field.

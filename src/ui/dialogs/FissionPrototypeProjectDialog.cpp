@@ -811,7 +811,7 @@ void FissionPrototypeProjectDialog::createObject()
         _project.descriptor().internalName, definition.protoName, toObjectType(definition.type));
     pro->header.message_id = blockBase + static_cast<uint32_t>(localIndex * 2);
     if (definition.type == FissionProtoType::Item) {
-        pro->setObjectSubtypeId(newDialog.itemSubtype());
+        pro->initializeFissionItemDefaults(newDialog.itemSubtype());
     }
     setPrototypeScriptIndex(*pro, std::nullopt);
 

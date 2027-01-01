@@ -93,10 +93,10 @@ void ProDrugWidget::setupUI() {
     timingGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
     QFormLayout* timingLayout = createStandardFormLayout();
 
-    _drugFirstDelayEdit = createSpinBox(0, INT_MAX, "Delay in game minutes before mid-time effect");
+    _drugFirstDelayEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION signed delay before mid-time effect");
     timingLayout->addRow("Mid-time Delay:", _drugFirstDelayEdit);
 
-    _drugSecondDelayEdit = createSpinBox(0, INT_MAX, "Delay in game minutes before long-time effect");
+    _drugSecondDelayEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION signed delay before long-time effect");
     timingLayout->addRow("Long-time Delay:", _drugSecondDelayEdit);
 
     timingGroup->setLayout(timingLayout);
@@ -108,14 +108,14 @@ void ProDrugWidget::setupUI() {
     addictionGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
     QFormLayout* addictionLayout = createStandardFormLayout();
 
-    _drugAddictionChanceEdit = createSpinBox(0, INT_MAX, "Percentage chance of addiction");
+    _drugAddictionChanceEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION signed addiction chance percentage");
     _drugAddictionChanceEdit->setSuffix("%");
     addictionLayout->addRow("Rate:", _drugAddictionChanceEdit);
 
     _drugAddictionPerkCombo = createComboBox(QVector<game::enums::EnumOption>{}, "Perk applied when addicted");
     addictionLayout->addRow("Effect:", _drugAddictionPerkCombo);
 
-    _drugAddictionDelayEdit = createSpinBox(0, INT_MAX, "Delay in game minutes before addiction effect is applied");
+    _drugAddictionDelayEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION signed delay before addiction effect");
     addictionLayout->addRow("Onset:", _drugAddictionDelayEdit);
 
     addictionGroup->setLayout(addictionLayout);
@@ -137,7 +137,7 @@ void ProDrugWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
     for (int i = 0; i < NUM_DRUG_STATS; ++i) {
         if (_drugStatCombos[i]) {
             // 0xFFFFFFFF on disk means "no stat"; otherwise it is the engine stat id.
-            const int statValue = (stats[i] == 0xFFFFFFFFu) ? STAT_NONE_VALUE : static_cast<int>(stats[i]);
+            const int statValue = (stats[i] == 0xFFFFFFFFu) ? STAT_NONE_VALUE : static_cast<int32_t>(stats[i]);
             setComboValue(_drugStatCombos[i], statValue);
         }
         if (_drugStatAmountEdits[i])
@@ -149,14 +149,14 @@ void ProDrugWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
     }
 
     if (_drugFirstDelayEdit)
-        _drugFirstDelayEdit->setValue(static_cast<int>(_drugData.duration1));
+        _drugFirstDelayEdit->setValue(static_cast<int32_t>(_drugData.duration1));
     if (_drugSecondDelayEdit)
-        _drugSecondDelayEdit->setValue(static_cast<int>(_drugData.duration2));
+        _drugSecondDelayEdit->setValue(static_cast<int32_t>(_drugData.duration2));
     if (_drugAddictionChanceEdit)
-        _drugAddictionChanceEdit->setValue(static_cast<int>(_drugData.addictionRate));
-    setComboValue(_drugAddictionPerkCombo, static_cast<int>(_drugData.addictionEffect));
+        _drugAddictionChanceEdit->setValue(static_cast<int32_t>(_drugData.addictionRate));
+    setComboValue(_drugAddictionPerkCombo, static_cast<int32_t>(_drugData.addictionEffect));
     if (_drugAddictionDelayEdit)
-        _drugAddictionDelayEdit->setValue(static_cast<int>(_drugData.addictionOnset));
+        _drugAddictionDelayEdit->setValue(static_cast<int32_t>(_drugData.addictionOnset));
 }
 
 void ProDrugWidget::saveToPro(std::shared_ptr<Pro>& pro) {

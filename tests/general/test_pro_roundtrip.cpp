@@ -17,6 +17,65 @@ using namespace geck::test;
 // Proves that a real .pro parsed by ProReader, serialized by ProWriter, and
 // re-parsed produces identical state AND identical on-disk bytes.
 // ---------------------------------------------------------------------------
+TEST_CASE("New FISSION ITEM defaults match proto_item_init and subtype initializers", "[pro][fission][item][defaults]") {
+    constexpr uint32_t BASE_PROTO_FLAGS = 0xA0000008u;
+    constexpr uint32_t BASE_EXTENDED_FLAGS = 0x0000A000u;
+
+    geck::Pro armor{ "armor.pro" };
+    armor.initializeFissionItemDefaults(geck::Pro::ITEM_TYPE::ARMOR);
+    REQUIRE(armor.itemType() == geck::Pro::ITEM_TYPE::ARMOR);
+    CHECK(armor.header.FID == 0x01000000);
+    CHECK(armor.header.flags == BASE_PROTO_FLAGS);
+    CHECK(armor.commonItemData.SID == 0xFFFFFFFFu);
+    CHECK(armor.commonItemData.flagsExt == BASE_EXTENDED_FLAGS);
+    CHECK(armor.commonItemData.materialId == 1u);
+    CHECK(armor.commonItemData.itemSize == 1u);
+    CHECK(armor.commonItemData.weight == 10u);
+    CHECK(armor.commonItemData.basePrice == 0u);
+    CHECK(armor.commonItemData.inventoryFID == -1);
+    CHECK(armor.commonItemData.soundId == static_cast<uint8_t>('0'));
+    CHECK(armor.armorData.perk == 0xFFFFFFFFu);
+    CHECK(armor.armorData.armorMaleFID == -1);
+    CHECK(armor.armorData.armorFemaleFID == -1);
+
+    geck::Pro container{ "container.pro" };
+    container.initializeFissionItemDefaults(geck::Pro::ITEM_TYPE::CONTAINER);
+    CHECK(container.containerData.maxSize == 250u);
+    CHECK(container.containerData.openFlags == 0u);
+    CHECK(container.commonItemData.flagsExt == (BASE_EXTENDED_FLAGS | 0x00000800u));
+
+    geck::Pro drug{ "drug.pro" };
+    drug.initializeFissionItemDefaults(geck::Pro::ITEM_TYPE::DRUG);
+    CHECK(drug.drugData.stat0 == 0u);
+    CHECK(drug.drugData.stat1 == 0xFFFFFFFFu);
+    CHECK(drug.drugData.stat2 == 0xFFFFFFFFu);
+    CHECK(drug.commonItemData.flagsExt == (BASE_EXTENDED_FLAGS | 0x00001000u));
+
+    geck::Pro weapon{ "weapon.pro" };
+    weapon.initializeFissionItemDefaults(geck::Pro::ITEM_TYPE::WEAPON);
+    CHECK(weapon.weaponData.projectilePID == -1);
+    CHECK(weapon.weaponData.criticalFailureType == 0);
+    CHECK(weapon.weaponData.perk == 0xFFFFFFFFu);
+    CHECK(weapon.weaponData.ammoPID == -1);
+
+    geck::Pro ammo{ "ammo.pro" };
+    ammo.initializeFissionItemDefaults(geck::Pro::ITEM_TYPE::AMMO);
+    CHECK(ammo.ammoData.quantity == 20u);
+    CHECK(ammo.ammoData.damageMultiplier == 1);
+    CHECK(ammo.ammoData.damageDivisor == 1);
+
+    geck::Pro miscItem{ "misc-item.pro" };
+    miscItem.initializeFissionItemDefaults(geck::Pro::ITEM_TYPE::MISC);
+    CHECK(miscItem.miscData.powerTypePid == -1);
+    CHECK(miscItem.miscData.powerType == 20u);
+    CHECK(miscItem.miscData.charges == 0u);
+
+    geck::Pro key{ "key.pro" };
+    key.initializeFissionItemDefaults(geck::Pro::ITEM_TYPE::KEY);
+    CHECK(key.keyData.keyCode == -1);
+    CHECK(key.commonItemData.flagsExt == (BASE_EXTENDED_FLAGS | 0x00001000u));
+}
+
 TEST_CASE("PRO generic round-trip preserves bytes and state", "[pro][roundtrip]") {
     const std::filesystem::path fixture = dataPath("test_item_drug_radx.pro");
 
@@ -60,7 +119,7 @@ TEST_CASE("PRO generic round-trip preserves bytes and state", "[pro][roundtrip]"
     REQUIRE(reparsed->commonItemData.flagsExt == original->commonItemData.flagsExt);
     REQUIRE(reparsed->commonItemData.SID == original->commonItemData.SID);
     REQUIRE(reparsed->commonItemData.materialId == original->commonItemData.materialId);
-    REQUIRE(reparsed->commonItemData.containerSize == original->commonItemData.containerSize);
+    REQUIRE(reparsed->commonItemData.itemSize == original->commonItemData.itemSize);
     REQUIRE(reparsed->commonItemData.weight == original->commonItemData.weight);
     REQUIRE(reparsed->commonItemData.basePrice == original->commonItemData.basePrice);
     REQUIRE(reparsed->commonItemData.inventoryFID == original->commonItemData.inventoryFID);
@@ -234,7 +293,7 @@ TEST_CASE("PRO scenery round-trip preserves the common header and subtype data",
     REQUIRE(got.sceneryData.stairsData.destElevation == 2);
 }
 
-TEST_CASE("PRO weapon round-trip preserves the optional weaponFlags field", "[pro][roundtrip][weapon]") {
+TEST_CASE("PRO weapon round-trip writes the exact FISSION record and preserves signed sentinels", "[pro][roundtrip][weapon]") {
     TempFile tmpFile{ "test_pro_roundtrip_weapon", ".pro" };
     const auto& tempPath = tmpFile.path();
 
@@ -250,10 +309,11 @@ TEST_CASE("PRO weapon round-trip preserves the optional weaponFlags field", "[pr
     weapon.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::ITEM_TYPE::WEAPON));
     weapon.weaponData.damageMin = 8;
     weapon.weaponData.damageMax = 16;
-    weapon.weaponData.ammoPID = 0x00000029;
+    weapon.weaponData.projectilePID = -1;
+    weapon.weaponData.criticalFailureType = -1;
+    weapon.weaponData.ammoPID = -1;
     weapon.weaponData.ammoCapacity = 30;
     weapon.weaponData.soundId = 4;
-    weapon.weaponData.weaponFlags = 0x00000001; // energy-weapon bit; optional trailing field
 
     const geck::Pro got = proRoundTrip(weapon, tempPath);
 
@@ -263,9 +323,11 @@ TEST_CASE("PRO weapon round-trip preserves the optional weaponFlags field", "[pr
     REQUIRE(got.commonItemData.weight == 5);
     REQUIRE(got.weaponData.damageMin == 8);
     REQUIRE(got.weaponData.damageMax == 16);
-    REQUIRE(got.weaponData.ammoPID == 0x00000029);
+    REQUIRE(got.weaponData.projectilePID == -1);
+    REQUIRE(got.weaponData.criticalFailureType == -1);
+    REQUIRE(got.weaponData.ammoPID == -1);
     REQUIRE(got.weaponData.ammoCapacity == 30);
-    REQUIRE(got.weaponData.weaponFlags == 0x00000001u);
+    REQUIRE(std::filesystem::file_size(tempPath) == 122);
 }
 
 TEST_CASE("PRO container round-trip preserves item subtype data", "[pro][roundtrip][item]") {
@@ -280,7 +342,7 @@ TEST_CASE("PRO container round-trip preserves item subtype data", "[pro][roundtr
     container.commonItemData.materialId = 2;
     container.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::ITEM_TYPE::CONTAINER));
     container.containerData.maxSize = 100;
-    container.containerData.flags = 0x0Au;
+    container.containerData.openFlags = 0x0Au;
 
     const geck::Pro got = proRoundTrip(container, tempPath);
 
@@ -289,7 +351,7 @@ TEST_CASE("PRO container round-trip preserves item subtype data", "[pro][roundtr
     REQUIRE(got.commonItemData.SID == 0x66u);
     REQUIRE(got.commonItemData.materialId == 2);
     REQUIRE(got.containerData.maxSize == 100);
-    REQUIRE(got.containerData.flags == 0x0Au);
+    REQUIRE(got.containerData.openFlags == 0x0Au);
 }
 
 TEST_CASE("PRO tile round-trip omits the common header prefix", "[pro][roundtrip][tile]") {
@@ -318,7 +380,7 @@ TEST_CASE("PRO misc round-trip carries no trailing field", "[pro][roundtrip][mis
     const auto& tempPath = tmpFile.path();
 
     // MISC carries no type-specific data: the record ends at flagsExt, matching
-    // Fallout 2 CE (proto.cc OBJ_TYPE_MISC reads/writes only through extendedFlags).
+    // FISSION (proto.cc OBJ_TYPE_MISC reads/writes only through extendedFlags).
     geck::Pro misc{ tempPath };
     misc.header.PID = static_cast<int32_t>(
         (static_cast<uint32_t>(geck::Pro::OBJECT_TYPE::MISC) << 24) | 0x11u);
@@ -326,7 +388,7 @@ TEST_CASE("PRO misc round-trip carries no trailing field", "[pro][roundtrip][mis
     misc.header.light_distance = 7;
     misc.header.light_intensity = 0x10000;
     misc.header.flags = 0x00000004;
-    misc.commonItemData.flagsExt = 0x0000ABCD;
+    misc.commonItemData.flagsExt = 0xFEDCBA98u;
 
     const geck::Pro got = proRoundTrip(misc, tempPath);
 
@@ -336,7 +398,7 @@ TEST_CASE("PRO misc round-trip carries no trailing field", "[pro][roundtrip][mis
     REQUIRE(got.header.light_distance == 7);
     REQUIRE(got.header.light_intensity == 0x10000);
     REQUIRE(got.header.flags == 0x00000004);
-    REQUIRE(got.commonItemData.flagsExt == 0x0000ABCD);
+    REQUIRE(got.commonItemData.flagsExt == 0xFEDCBA98u);
 
     // Exactly 7 BE32 fields (PID, message_id, FID, light_distance, light_intensity,
     // flags, flagsExt) = 28 bytes — not 32 with a phantom trailing field.
@@ -408,10 +470,10 @@ TEST_CASE("PRO ammo round-trip preserves the signed damage modifiers", "[pro][ro
     ammo.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::ITEM_TYPE::AMMO));
     ammo.ammoData.caliber = 4;
     ammo.ammoData.quantity = 50;
-    ammo.ammoData.damageModifier = -3; // signed fields must survive
+    ammo.ammoData.armorClassModifier = -3; // signed fields must survive
     ammo.ammoData.damageResistModifier = -10;
     ammo.ammoData.damageMultiplier = 2;
-    ammo.ammoData.damageTypeModifier = -1;
+    ammo.ammoData.damageDivisor = -1;
 
     const geck::Pro got = proRoundTrip(ammo, tempPath);
 
@@ -420,13 +482,13 @@ TEST_CASE("PRO ammo round-trip preserves the signed damage modifiers", "[pro][ro
     REQUIRE(got.commonItemData.SID == 0xD5u);
     REQUIRE(got.ammoData.caliber == 4);
     REQUIRE(got.ammoData.quantity == 50);
-    REQUIRE(got.ammoData.damageModifier == -3);
+    REQUIRE(got.ammoData.armorClassModifier == -3);
     REQUIRE(got.ammoData.damageResistModifier == -10);
     REQUIRE(got.ammoData.damageMultiplier == 2);
-    REQUIRE(got.ammoData.damageTypeModifier == -1);
+    REQUIRE(got.ammoData.damageDivisor == -1);
 }
 
-TEST_CASE("PRO misc-item round-trip preserves powerType and charges", "[pro][roundtrip][item][miscitem]") {
+TEST_CASE("PRO misc-item round-trip preserves power PID, powerType and charges", "[pro][roundtrip][item][miscitem]") {
     TempFile tmpFile{ "test_pro_roundtrip_miscitem", ".pro" };
     const auto& tempPath = tmpFile.path();
 
@@ -439,24 +501,23 @@ TEST_CASE("PRO misc-item round-trip preserves powerType and charges", "[pro][rou
     miscItem.commonItemData.SID = 0xF5u;
     miscItem.commonItemData.soundId = 0x0C;
     miscItem.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::ITEM_TYPE::MISC));
-    miscItem.miscData.powerTypePid = 38; // the ammo proto that recharges it
+    miscItem.miscData.powerTypePid = -1; // no recharge prototype
     miscItem.miscData.powerType = 3;     // its caliber
     miscItem.miscData.charges = 42;
 
     const geck::Pro got = proRoundTrip(miscItem, tempPath);
 
-    // fallout2-ce protoItemDataRead reads three words for a misc item and rejects a shorter proto, so
-    // the file is the 57-byte item header plus 12.
+    // FISSION reads all three words for a misc item; the file is the 57-byte item header plus 12.
     REQUIRE(std::filesystem::file_size(tempPath) == 69);
     REQUIRE(got.itemType() == geck::Pro::ITEM_TYPE::MISC);
     REQUIRE(got.commonItemData.flagsExt == 0xE1E2E3E4u);
     REQUIRE(got.commonItemData.SID == 0xF5u);
-    REQUIRE(got.miscData.powerTypePid == 38);
+    REQUIRE(got.miscData.powerTypePid == -1);
     REQUIRE(got.miscData.powerType == 3);
     REQUIRE(got.miscData.charges == 42);
 }
 
-TEST_CASE("PRO key round-trip preserves keyId", "[pro][roundtrip][item][key]") {
+TEST_CASE("PRO key round-trip preserves the signed no-key sentinel", "[pro][roundtrip][item][key]") {
     TempFile tmpFile{ "test_pro_roundtrip_key", ".pro" };
     const auto& tempPath = tmpFile.path();
 
@@ -467,14 +528,14 @@ TEST_CASE("PRO key round-trip preserves keyId", "[pro][roundtrip][item][key]") {
     key.commonItemData.SID = 0x50u;
     key.commonItemData.soundId = 0x03;
     key.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::ITEM_TYPE::KEY));
-    key.keyData.keyId = 0x0000BEEF;
+    key.keyData.keyCode = -1;
 
     const geck::Pro got = proRoundTrip(key, tempPath);
 
     REQUIRE(got.itemType() == geck::Pro::ITEM_TYPE::KEY);
     REQUIRE(got.commonItemData.flagsExt == 0x10203040u);
     REQUIRE(got.commonItemData.SID == 0x50u);
-    REQUIRE(got.keyData.keyId == 0x0000BEEF);
+    REQUIRE(got.keyData.keyCode == -1);
 }
 
 TEST_CASE("PRO scenery door round-trip preserves door fields", "[pro][roundtrip][scenery][door]") {
