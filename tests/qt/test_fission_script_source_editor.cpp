@@ -427,6 +427,36 @@ TEST_CASE("FISSION script source editor loads and saves a project SSL file", "[q
     CHECK(readTextFile(*sourcePath) == updatedSource.toUtf8().toStdString());
 }
 
+TEST_CASE("FISSION script source editor seeds a project copy from mounted SSL source", "[qt][project][fission][scripts]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "SeededScriptSourceProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const auto relativePath = project::fissionScriptSourceRelativePath("seeded_source");
+    REQUIRE(relativePath.has_value());
+    const auto sourcePath = project.workspace().resolveContentPath(*relativePath);
+    REQUIRE(sourcePath.has_value());
+    CHECK_FALSE(std::filesystem::exists(*sourcePath));
+
+    const std::string mountedSource = "// mounted source\nprocedure start begin\nend\n";
+    FissionScriptSourceEditorDialog dialog(project, "seeded_source", nullptr, mountedSource);
+    auto* editor = dialog.findChild<QPlainTextEdit*>(QStringLiteral("fissionScriptSourceTextEdit"));
+    REQUIRE(editor != nullptr);
+    CHECK(editor->toPlainText().toUtf8().toStdString() == mountedSource);
+    CHECK_FALSE(std::filesystem::exists(*sourcePath));
+
+    editor->appendPlainText(QStringLiteral("// project edit"));
+    saveSourceEditor(dialog);
+    REQUIRE(std::filesystem::is_regular_file(*sourcePath));
+    CHECK(readTextFile(*sourcePath).find("// project edit") != std::string::npos);
+}
+
 TEST_CASE("FISSION script source editor creates a missing SSL file only when saved", "[qt][project][fission][scripts]")
 {
     QTemporaryDir temporary;

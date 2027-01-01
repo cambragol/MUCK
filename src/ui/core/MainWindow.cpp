@@ -2355,6 +2355,13 @@ void MainWindow::rebuildGameResourcesFromSettings() {
     const std::string loaderErrorMessage = loaderPtr ? loaderPtr->errorMessage() : std::string();
 
     _resourcesShared = std::move(newResources);
+    // ScriptSourceService outlives individual resource reloads. Keep its catalogue lookup pointed
+    // at the active target/dependency/project resource stack rather than the startup instance.
+    if (_scriptSourceService) {
+        _scriptSourceService->setResources(*_resourcesShared);
+        _scriptSourceService->setProject(
+            _activeProject && _activeProject->isFissionMod() ? &*_activeProject : nullptr);
+    }
     // The world map holds art and city.txt from the old resources; drop it so the next Show rebuilds
     // it against the new mounts (and so nothing keeps the retired GameResources alive).
     if (_worldMapWidget != nullptr) {

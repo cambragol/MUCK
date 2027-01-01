@@ -835,6 +835,12 @@ std::optional<fission::FissionScriptEntry> GameResources::fissionScriptByName(st
     return entry ? std::optional<fission::FissionScriptEntry>(*entry) : std::nullopt;
 }
 
+std::vector<fission::FissionScriptEntry> GameResources::fissionScripts() {
+    const std::scoped_lock lock(_fissionScriptRegistryMutex);
+    ensureFissionScriptRegistryLocked();
+    return _fissionScriptRegistry.entries();
+}
+
 FrmResolver& GameResources::frmResolver() {
     const std::scoped_lock lock(_fissionArtRegistryMutex);
     if (!_fissionArtRegistryBuilt) {

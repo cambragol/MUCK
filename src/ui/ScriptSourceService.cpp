@@ -1,6 +1,8 @@
 #include "ScriptSourceService.h"
 
 #include "ExternalEditorLauncher.h"
+#include "dialogs/FissionScriptSourceEditorDialog.h"
+#include "project/Project.h"
 #include "QtDialogs.h"
 #include "Settings.h"
 #include "format/lst/Lst.h"
@@ -13,6 +15,8 @@
 #include <spdlog/spdlog.h>
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 
 namespace geck {
 
@@ -20,15 +24,28 @@ namespace fs = std::filesystem;
 
 ScriptSourceService::ScriptSourceService(resource::GameResources& resources,
     std::shared_ptr<Settings> settings, ExternalEditorLauncher& editorLauncher, QWidget* dialogParent)
-    : _resources(resources)
+    : _resources(&resources)
     , _settings(std::move(settings))
     , _editorLauncher(editorLauncher)
     , _dialogParent(dialogParent) {
 }
 
 std::string ScriptSourceService::resolveBaseName(int programIndex) {
+    // FISSION program indices can be hashed mod indices, so resolve against the active
+    // target/dependency/project registry before attempting the classic scripts.lst fallback.
+    if (_resources != nullptr) {
+        if (const auto script = _resources->fissionScript(programIndex)) {
+            if (!script->name.empty()) {
+                return script->name;
+            }
+        }
+    }
+
+    // Retain the classic lookup for non-FISSION data sets whose script registry is unavailable.
     try {
-        const Lst* lst = _resources.repository().load<Lst>(std::string(ResourcePaths::Lst::SCRIPTS));
+        const Lst* lst = _resources != nullptr
+            ? _resources->repository().load<Lst>(std::string(ResourcePaths::Lst::SCRIPTS))
+            : nullptr;
         if (lst != nullptr && programIndex >= 0
             && static_cast<size_t>(programIndex) < lst->list().size()) {
             const std::string baseName
@@ -40,31 +57,37 @@ std::string ScriptSourceService::resolveBaseName(int programIndex) {
     } catch (const FileReaderException& e) {
         spdlog::warn("scripts.lst not available: {}", e.what());
     }
+
     QtDialogs::showError(_dialogParent, "Edit Script",
-        QString("Script #%1 could not be resolved through scripts.lst — is the game data mounted?")
+        QString("Script program index %1 was not found in the active script catalogue (target, dependencies, and project). "
+                "Check that the relevant resources are mounted and the script is registered.")
             .arg(programIndex));
     return {};
 }
 
-bool ScriptSourceService::openFromScriptSourceRoots(const std::string& baseName) {
-    // A marked script-source tree (e.g. FRP scripts_src): open <name>.ssl there with its root as
-    // the editor's workspace, so VS Code + BGforge MLS can resolve the tree's headers and compile.
-    const auto sourcePaths = _settings->getScriptSourcePaths();
-    if (sourcePaths.empty()) {
-        return false;
+std::optional<std::string> ScriptSourceService::readInitialSourceContents(const std::string& baseName) const {
+    if (_settings) {
+        const auto sourcePaths = _settings->getScriptSourcePaths();
+        if (const auto match = resource::findScriptSourceInRoots(sourcePaths, baseName)) {
+            std::ifstream input(match->file, std::ios::binary);
+            if (input) {
+                return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+            }
+        }
     }
-    bool ambiguous = false;
-    const auto match = resource::findScriptSourceInRoots(sourcePaths, baseName, &ambiguous);
-    if (!match) {
-        return false; // not under the source roots — let the caller try the in-VFS paths
+
+    if (_resources != nullptr) {
+        const auto source = resource::locateScriptSource(_resources->files(), baseName);
+        if (source) {
+            if (const auto bytes = _resources->files().readRawBytes(source->vfsPath)) {
+                if (bytes->empty()) {
+                    return std::string{};
+                }
+                return std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+            }
+        }
     }
-    if (ambiguous) {
-        spdlog::warn("Edit Script: multiple sources named '{}.ssl' under the script-source roots; opening {}",
-            baseName, match->file.string());
-    }
-    _editorLauncher.openFileInWorkspace(QString::fromStdString(match->file.string()),
-        QString::fromStdString(match->sourceRoot.string()));
-    return true;
+    return std::nullopt;
 }
 
 void ScriptSourceService::editScriptSource(int programIndex) {
@@ -73,12 +96,45 @@ void ScriptSourceService::editScriptSource(int programIndex) {
         return;
     }
 
-    // 0) The primary path when the user has pointed Gecko at a source tree.
-    if (openFromScriptSourceRoots(baseName)) {
+    // FISSION projects own their editable script overrides. Open those in MUCK's editor,
+    // seeding a new project copy from an existing target/dependency/source-root SSL when found.
+    if (_project != nullptr && _project->isFissionMod()) {
+        FissionScriptSourceEditorDialog dialog(
+            *_project, baseName, _dialogParent, readInitialSourceContents(baseName));
+        QObject::connect(&dialog, &FissionScriptSourceEditorDialog::compiledOutputChanged,
+            _dialogParent, [this]() {
+                if (_resources != nullptr) {
+                    _resources->files().refresh();
+                    (void)_resources->rebuildFissionScriptRegistry();
+                }
+            });
+        if (dialog.exec() == QDialog::Accepted && _resources != nullptr) {
+            _resources->files().refresh();
+        }
         return;
     }
 
-    auto& files = _resources.files();
+    // Non-project workflows continue to use the configured external editor.
+    if (_settings) {
+        const auto sourcePaths = _settings->getScriptSourcePaths();
+        bool ambiguous = false;
+        const auto match = resource::findScriptSourceInRoots(sourcePaths, baseName, &ambiguous);
+        if (match) {
+            if (ambiguous) {
+                spdlog::warn("Edit Script: multiple sources named '{}.ssl' under the script-source roots; opening {}",
+                    baseName, match->file.string());
+            }
+            _editorLauncher.openFileInWorkspace(QString::fromStdString(match->file.string()),
+                QString::fromStdString(match->sourceRoot.string()));
+            return;
+        }
+    }
+
+    if (_resources == nullptr) {
+        QtDialogs::showError(_dialogParent, "Edit Script", "No active game resources are available.");
+        return;
+    }
+    auto& files = _resources->files();
 
     // 1) A loose .ssl in the mounted data: open it directly.
     if (const auto source = resource::locateScriptSource(files, baseName)) {

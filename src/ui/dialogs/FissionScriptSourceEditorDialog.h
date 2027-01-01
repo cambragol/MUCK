@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include <QDialog>
@@ -23,7 +24,8 @@ public:
     FissionScriptSourceEditorDialog(
         const project::Project& project,
         std::string scriptName,
-        QWidget* parent = nullptr);
+        QWidget* parent = nullptr,
+        std::optional<std::string> initialSourceContents = std::nullopt);
 
     [[nodiscard]] const std::filesystem::path& sourcePath() const noexcept { return _sourcePath; }
 
@@ -45,6 +47,7 @@ private:
 
     const project::Project& _project;
     std::string _scriptName;
+    std::optional<std::string> _initialSourceContents;
     std::filesystem::path _sourcePath;
     QPlainTextEdit* _editor = nullptr;
     QLabel* _statusLabel = nullptr;

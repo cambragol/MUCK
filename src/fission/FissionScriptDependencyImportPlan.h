@@ -44,6 +44,9 @@ struct FissionScriptImportPlanItem {
     std::string detail;
 };
 
+/// DEFERRED FEATURE: general cross-mod SSL/resource import is intentionally paused until the
+/// Fallout 2/FISSION authoring suite is complete. Retain the read-only planner and regression
+/// coverage; resume dependency-closure expansion in the dedicated migration phase.
 /// An in-memory, read-only proposal for importing one SSL and its supported
 /// dependency closure into a FISSION project. Building a plan never writes files.
 struct FissionScriptDependencyImportPlan {

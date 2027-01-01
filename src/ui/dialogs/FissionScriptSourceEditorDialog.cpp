@@ -388,10 +388,12 @@ void LineNumberArea::paintEvent(QPaintEvent* event)
 FissionScriptSourceEditorDialog::FissionScriptSourceEditorDialog(
     const project::Project& project,
     std::string scriptName,
-    QWidget* parent)
+    QWidget* parent,
+    std::optional<std::string> initialSourceContents)
     : QDialog(parent)
     , _project(project)
     , _scriptName(std::move(scriptName))
+    , _initialSourceContents(std::move(initialSourceContents))
 {
     setWindowTitle(tr("Edit %1.ssl").arg(fromUtf8(_scriptName)));
     setModal(true);
@@ -494,10 +496,18 @@ bool FissionScriptSourceEditorDialog::loadSource()
     const auto status = std::filesystem::symlink_status(_sourcePath, ec);
     if (ec == std::errc::no_such_file_or_directory
         || (!ec && status.type() == std::filesystem::file_type::not_found)) {
-        _editor->setPlainText(QStringLiteral("// %1.ssl\n// Add FISSION script procedures here.\n\n")
-            .arg(fromUtf8(_scriptName)));
-        _editor->document()->setModified(false);
-        _statusLabel->setText(tr("New source file - it will be created when you save.  %1").arg(pathText(_sourcePath)));
+        if (_initialSourceContents) {
+            _editor->setPlainText(QString::fromUtf8(
+                _initialSourceContents->data(), static_cast<qsizetype>(_initialSourceContents->size())));
+            _editor->document()->setModified(false);
+            _statusLabel->setText(tr("Loaded from mounted resources. Saving creates a project-owned copy.  %1")
+                .arg(pathText(_sourcePath)));
+        } else {
+            _editor->setPlainText(QStringLiteral("// %1.ssl\n// Add FISSION script procedures here.\n\n")
+                .arg(fromUtf8(_scriptName)));
+            _editor->document()->setModified(false);
+            _statusLabel->setText(tr("New source file - it will be created when you save.  %1").arg(pathText(_sourcePath)));
+        }
         return true;
     }
     if (ec) {

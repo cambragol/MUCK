@@ -31,14 +31,15 @@ public:
         std::string filename;
         std::string name;
         std::string comment;
+        std::string status;
     };
 
     /// @param scripts      the rows to show (one per scripts.lst entry)
     /// @param currentIndex program index to preselect, or -1
     ScriptSelectorDialog(const std::vector<Entry>& scripts, int currentIndex, QWidget* parent = nullptr);
 
-    /// Build a row for every scripts.lst entry, resolving each name via scrname.msg. Shared by the
-    /// object-script and spatial-script pickers so they show the same data.
+    /// Build a row for every selectable script. When supplementary FISSION script lists are mounted,
+    /// use the FISSION registry so project/mod scripts retain their hashed runtime indices.
     static std::vector<Entry> buildEntries(resource::GameResources& resources);
 
     /// Selected program index, or -1 if none.

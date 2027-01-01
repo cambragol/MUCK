@@ -160,6 +160,7 @@ public:
     /// .int resource path. The MapScript SID type is separate from this index.
     [[nodiscard]] std::optional<fission::FissionScriptEntry> fissionScript(int programIndex);
     [[nodiscard]] std::optional<fission::FissionScriptEntry> fissionScriptByName(std::string_view name);
+    [[nodiscard]] std::vector<fission::FissionScriptEntry> fissionScripts();
 
     /// FISSION tile art entries as (hashed index, list name), sorted by index.
     [[nodiscard]] std::vector<std::pair<int, std::string>> fissionTileEntries();

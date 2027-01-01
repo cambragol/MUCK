@@ -351,7 +351,7 @@ void SelectionPanel::setupUI() {
     scriptValueRow->addWidget(_scriptValueEdit, 1);
     _editScriptSourceButton = new QPushButton("Edit Source...");
     _editScriptSourceButton->setEnabled(false);
-    _editScriptSourceButton->setToolTip("Open the attached script's SSL source in the configured editor");
+    _editScriptSourceButton->setToolTip("Open the attached script's SSL source for editing");
     connect(_editScriptSourceButton, &QPushButton::clicked, this, &SelectionPanel::onEditScriptSourceClicked);
     scriptValueRow->addWidget(_editScriptSourceButton);
     scriptLayout->addLayout(scriptValueRow);
@@ -1231,15 +1231,19 @@ void SelectionPanel::updateScriptSection() {
             for (const auto& s : _map->getMapFile().map_scripts[section]) {
                 if (s.pid == sid) {
                     _attachedScriptProgramIndex = static_cast<int>(s.script_id);
-                    auto* lst = _resources.repository().load<Lst>(ResourcePaths::Lst::SCRIPTS);
-                    if (lst && s.script_id < lst->list().size()) {
-                        text = QString::fromStdString(lst->list().at(s.script_id));
-                        const std::string desc = resource::scriptDescription(_resources, static_cast<int>(s.script_id));
-                        if (!desc.empty()) {
-                            text += " — " + QString::fromStdString(desc);
-                        }
+                    if (const auto script = _resources.fissionScript(_attachedScriptProgramIndex)) {
+                        text = QString::fromStdString(script->name);
                     } else {
-                        text = QString("Script #%1").arg(s.script_id);
+                        auto* lst = _resources.repository().load<Lst>(ResourcePaths::Lst::SCRIPTS);
+                        if (lst && s.script_id < lst->list().size()) {
+                            text = QString::fromStdString(lst->list().at(s.script_id));
+                            const std::string desc = resource::scriptDescription(_resources, static_cast<int>(s.script_id));
+                            if (!desc.empty()) {
+                                text += " — " + QString::fromStdString(desc);
+                            }
+                        } else {
+                            text = QString("Script #%1").arg(s.script_id);
+                        }
                     }
                     break;
                 }

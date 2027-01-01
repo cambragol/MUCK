@@ -192,7 +192,7 @@ void MapInfoPanel::setupUI() {
     auto* mapScriptRow = new QHBoxLayout();
     mapScriptRow->addWidget(_mapScriptEdit, 1);
     _editMapScriptButton = new QPushButton("Edit Source...");
-    _editMapScriptButton->setToolTip("Open the map script's SSL source in the configured editor");
+    _editMapScriptButton->setToolTip("Open the map script's SSL source for editing");
     _editMapScriptButton->setEnabled(false); // enabled while the header names a script (id > 0)
     connect(_editMapScriptButton, &QPushButton::clicked, this, [this]() {
         // The header id is 1-based; the scripts.lst program index it names is id - 1.

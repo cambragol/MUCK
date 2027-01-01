@@ -27,6 +27,9 @@ struct FissionScriptImportResult {
     FissionScriptCompileResult compilation;
 };
 
+/// DEFERRED FEATURE: cross-mod SSL dependency import is paused while core authoring workflows
+/// are completed. Keep this implementation and its safety checks intact for the later general
+/// resource-migration phase; do not expand its supported dependency types as part of authoring work.
 /// Executes the currently supported portion of a FISSION SSL dependency plan.
 /// All source files are copied and rewritten in a temporary project, compiled
 /// there, and only then committed to the real project as one rollback-capable

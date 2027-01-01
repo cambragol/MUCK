@@ -18,6 +18,7 @@
 #include <QTextStream>
 #include <QTreeWidget>
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -26,6 +27,7 @@
 #include <string_view>
 #include <utility>
 
+#include "fission/FissionIds.h"
 #include "format/ai/AiPacket.h"
 #include "format/map/MapObject.h"
 #include "format/pro/Pro.h"
@@ -614,18 +616,18 @@ TEST_CASE("Info panel derives display state from PRO data", "[qt][pro]") {
 
 TEST_CASE("ScriptSelectorDialog shows index/filename/name/comment columns and returns the program index", "[qt][script]") {
     const std::vector<geck::ScriptSelectorDialog::Entry> entries = {
-        { 0, "obj_dude.int", "The Chosen One", "Player script." },
-        { 1, "obj_door.int", "", "A door" },
-        { 2, "raiders.int", "Raiders", "" },
+        { 0, "obj_dude.int", "The Chosen One", "Player script.", "Compiled .int available" },
+        { 1, "obj_door.int", "", "A door", "" },
+        { 2, "raiders.int", "Raiders", "", "" },
     };
     geck::ScriptSelectorDialog dialog(entries, /*currentIndex=*/2);
     auto* table = dialog.findChild<QTableWidget*>();
     REQUIRE(table != nullptr);
     REQUIRE(table->rowCount() == 3);
-    REQUIRE(table->columnCount() == 4);
+    REQUIRE(table->columnCount() == 5);
 
     // Find a row by its filename so the assertions don't depend on the (sortable) row order. Columns are
-    // index / filename / name / comment.
+    // index / filename / name / comment / compiled program status.
     int dudeRow = -1;
     for (int row = 0; row < table->rowCount(); ++row) {
         if (table->item(row, 1)->text() == "obj_dude.int") {
@@ -637,11 +639,44 @@ TEST_CASE("ScriptSelectorDialog shows index/filename/name/comment columns and re
     CHECK(table->item(dudeRow, 0)->data(Qt::DisplayRole).toInt() == 0);
     CHECK(table->item(dudeRow, 2)->text() == "The Chosen One");
     CHECK(table->item(dudeRow, 3)->text() == "Player script."); // scripts.lst comment column
+    CHECK(table->item(dudeRow, 4)->text() == "Compiled .int available");
 
     // currentIndex == 2 is preselected; selectedIndex returns the program index, not the row.
     CHECK(dialog.selectedIndex() == 2);
     table->selectRow(dudeRow);
     CHECK(dialog.selectedIndex() == 0);
+}
+
+
+TEST_CASE("ScriptSelectorDialog uses FISSION hashed indices for supplementary mod scripts", "[qt][script][fission]") {
+    ResourceDataScope resources;
+    resources.writeGameMessageFile("scripts/scripts.lst",
+        "obj_dude.int # Player script # local_vars=0\n"
+        "obj_door.int # Door script # local_vars=0\n");
+    resources.writeGameMessageFile("scripts/obj_dude.int", "compiled");
+    resources.writeGameMessageFile("scripts/obj_door.int", "compiled");
+    resources.writeGameMessageFile("scripts/scripts_TestMod.lst", "testscript.int # Project script # local_vars=2\n");
+    resources.writeGameMessageFile("scripts/testscript.int", "compiled");
+    resources.mount();
+
+    const auto entries = geck::ScriptSelectorDialog::buildEntries(resources.resources());
+    REQUIRE(entries.size() == 3);
+    CHECK(entries[0].index == 0);
+    CHECK(entries[0].filename == "obj_dude.int");
+    CHECK(entries[1].index == 1);
+    CHECK(entries[1].filename == "obj_door.int");
+
+    const int expectedModIndex = geck::fission::makeScriptIndex("testscript", 2);
+    const auto mod = std::find_if(entries.begin(), entries.end(), [expectedModIndex](const auto& entry) {
+        return entry.index == expectedModIndex;
+    });
+    REQUIRE(mod != entries.end());
+    CHECK(mod->filename == "testscript.int");
+    CHECK(mod->comment == "FISSION mod: TestMod");
+    CHECK(mod->status == "Compiled .int available");
+
+    geck::ScriptSelectorDialog dialog(entries, expectedModIndex);
+    CHECK(dialog.selectedIndex() == expectedModIndex);
 }
 
 TEST_CASE("EditorWidget::canSaveInPlace accepts only real on-disk files, not VFS paths", "[qt][save]") {
