@@ -76,6 +76,39 @@ TEST_CASE("New FISSION ITEM defaults match proto_item_init and subtype initializ
     CHECK(key.commonItemData.flagsExt == (BASE_EXTENDED_FLAGS | 0x00001000u));
 }
 
+TEST_CASE("New FISSION CRITTER defaults match proto_critter_init", "[pro][fission][critter][defaults]") {
+    geck::Pro critter{ "critter.pro" };
+    critter.header.PID = static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::CRITTER, 0x1234));
+    critter.header.message_id = 0x12345678u;
+
+    critter.initializeFissionCritterDefaults();
+
+    CHECK(critter.header.PID == static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::CRITTER, 0x1234)));
+    CHECK(critter.header.message_id == 0x12345678u);
+    CHECK(critter.header.FID == 0x01000000);
+    CHECK(critter.header.light_distance == 0u);
+    CHECK(critter.header.light_intensity == 0u);
+    CHECK(critter.header.flags == 0x20000000u);
+    CHECK(critter.commonItemData.flagsExt == 0x00006000u);
+    CHECK(critter.commonItemData.SID == 0xFFFFFFFFu);
+    CHECK(critter.critterData.headFID == 0xFFFFFFFFu);
+    CHECK(critter.critterData.aiPacket == 1u);
+    CHECK(critter.critterData.teamNumber == 0u);
+    CHECK(critter.critterData.flags == 0u);
+    for (const auto value : critter.critterData.specialStats) CHECK(value == 5);
+    CHECK(critter.critterData.damageResist[5] == 100);
+    CHECK(critter.critterData.age == 25);
+    CHECK(critter.critterData.gender == 0);
+    CHECK(critter.critterData.bodyType == 0);
+    CHECK(critter.critterData.experienceForKill == 60);
+    CHECK(critter.critterData.killType == 0);
+    CHECK(critter.critterData.damageType == 0);
+    for (const auto value : critter.critterData.skills) CHECK(value == 0);
+    for (const auto value : critter.critterData.bonusSpecialStats) CHECK(value == 0);
+    for (const auto value : critter.critterData.bonusDamageThreshold) CHECK(value == 0);
+    for (const auto value : critter.critterData.bonusDamageResistance) CHECK(value == 0);
+}
+
 TEST_CASE("PRO generic round-trip preserves bytes and state", "[pro][roundtrip]") {
     const std::filesystem::path fixture = dataPath("test_item_drug_radx.pro");
 
@@ -215,7 +248,7 @@ TEST_CASE("PRO wall round-trip preserves flagsExt and SID", "[pro][roundtrip][wa
 // previously omitted them, corrupting saved critter/scenery prototypes).
 // ---------------------------------------------------------------------------
 
-TEST_CASE("PRO critter round-trip preserves the common header and stats", "[pro][roundtrip][critter]") {
+TEST_CASE("PRO critter round-trip preserves all signed FISSION stat fields in native order", "[pro][roundtrip][critter]") {
     TempFile tmpFile{ "test_pro_roundtrip_critter", ".pro" };
     const auto& tempPath = tmpFile.path();
 
@@ -227,38 +260,144 @@ TEST_CASE("PRO critter round-trip preserves the common header and stats", "[pro]
     critter.header.light_distance = 6;
     critter.header.light_intensity = 65536;
     critter.header.flags = 0x00000040;
-    critter.commonItemData.flagsExt = 0xDEADBEEFu; // <- bug fields: writer must emit these
+    critter.commonItemData.flagsExt = 0xDEADBEEFu;
     critter.commonItemData.SID = 0x1234u;
 
     auto& c = critter.critterData;
-    c.headFID = 700;
+    c.headFID = 0xFFFFFFFFu;
     c.aiPacket = 701;
     c.teamNumber = 702;
-    c.flags = 703;
-    for (int i = 0; i < geck::Pro::SPECIAL_STATS_COUNT; ++i)
-        c.specialStats[i] = 10 + i;
-    c.maxHitPoints = 50;
+    c.flags = 0x80004002u;
+    for (int i = 0; i < geck::Pro::SPECIAL_STATS_COUNT; ++i) {
+        c.specialStats[i] = -10 - i;
+        c.bonusSpecialStats[i] = -110 - i;
+    }
+    c.maxHitPoints = -20;
+    c.actionPoints = 21;
+    c.armorClass = -22;
+    c.unarmedDamage = -23;
+    c.meleeDamage = 24;
+    c.carryWeightMax = -25;
+    c.sequence = 26;
+    c.healingRate = -27;
+    c.criticalChance = 28;
+    c.betterCriticals = -29;
+    for (int i = 0; i < geck::Pro::DAMAGE_TYPES_ARMOR; ++i) {
+        c.damageThreshold[i] = -30 - i;
+        c.bonusDamageThreshold[i] = -70 - i;
+    }
+    for (int i = 0; i < geck::Pro::DAMAGE_TYPES_CRITTER; ++i) {
+        c.damageResist[i] = 40 + i;
+        c.bonusDamageResistance[i] = -80 - i;
+    }
+    c.age = 101;
+    c.gender = 1;
+    c.bonusHealthPoints = -120;
+    c.bonusActionPoints = -121;
+    c.bonusArmorClass = -122;
+    c.bonusUnarmedDamage = -123;
+    c.bonusMeleeDamage = -124;
+    c.bonusCarryWeight = -125;
+    c.bonusSequence = -126;
+    c.bonusHealingRate = -127;
+    c.bonusCriticalChance = -128;
+    c.bonusBetterCriticals = -129;
+    c.bonusAge = -130;
+    c.bonusGender = -131;
+    for (int i = 0; i < geck::Pro::SKILLS_COUNT; ++i) c.skills[i] = -200 - i;
+    c.bodyType = 2;
     c.experienceForKill = 999;
-    c.killType = 3;
-    c.damageType = 2;
-    c.bodyType = 1;
+    c.killType = -1;
+    c.damageType = 6;
 
     REQUIRE(critter.type() == geck::Pro::OBJECT_TYPE::CRITTER);
-
     const geck::Pro got = proRoundTrip(critter, tempPath);
 
     REQUIRE(got.type() == geck::Pro::OBJECT_TYPE::CRITTER);
-    REQUIRE(got.header.PID == critter.header.PID);
-    REQUIRE(got.header.flags == critter.header.flags);
-    // The regression: these survive only if the writer emits the common prefix.
-    REQUIRE(got.commonItemData.flagsExt == 0xDEADBEEFu);
-    REQUIRE(got.commonItemData.SID == 0x1234u);
-    REQUIRE(got.critterData.headFID == 700);
-    REQUIRE(got.critterData.aiPacket == 701);
-    REQUIRE(got.critterData.maxHitPoints == 50);
-    REQUIRE(got.critterData.experienceForKill == 999);
-    REQUIRE(got.critterData.killType == 3);
-    REQUIRE(got.critterData.damageType == 2);
+    CHECK(got.header.PID == critter.header.PID);
+    CHECK(got.header.flags == critter.header.flags);
+    CHECK(got.commonItemData.flagsExt == 0xDEADBEEFu);
+    CHECK(got.commonItemData.SID == 0x1234u);
+    CHECK(got.critterData.headFID == 0xFFFFFFFFu);
+    CHECK(got.critterData.flags == 0x80004002u);
+    for (int i = 0; i < geck::Pro::SPECIAL_STATS_COUNT; ++i) {
+        CHECK(got.critterData.specialStats[i] == -10 - i);
+        CHECK(got.critterData.bonusSpecialStats[i] == -110 - i);
+    }
+    CHECK(got.critterData.maxHitPoints == -20);
+    CHECK(got.critterData.actionPoints == 21);
+    CHECK(got.critterData.armorClass == -22);
+    CHECK(got.critterData.unarmedDamage == -23);
+    CHECK(got.critterData.meleeDamage == 24);
+    CHECK(got.critterData.carryWeightMax == -25);
+    CHECK(got.critterData.sequence == 26);
+    CHECK(got.critterData.healingRate == -27);
+    CHECK(got.critterData.criticalChance == 28);
+    CHECK(got.critterData.betterCriticals == -29);
+    for (int i = 0; i < geck::Pro::DAMAGE_TYPES_ARMOR; ++i) {
+        CHECK(got.critterData.damageThreshold[i] == -30 - i);
+        CHECK(got.critterData.bonusDamageThreshold[i] == -70 - i);
+    }
+    for (int i = 0; i < geck::Pro::DAMAGE_TYPES_CRITTER; ++i) {
+        CHECK(got.critterData.damageResist[i] == 40 + i);
+        CHECK(got.critterData.bonusDamageResistance[i] == -80 - i);
+    }
+    CHECK(got.critterData.age == 101);
+    CHECK(got.critterData.gender == 1);
+    CHECK(got.critterData.bonusHealthPoints == -120);
+    CHECK(got.critterData.bonusActionPoints == -121);
+    CHECK(got.critterData.bonusArmorClass == -122);
+    CHECK(got.critterData.bonusUnarmedDamage == -123);
+    CHECK(got.critterData.bonusMeleeDamage == -124);
+    CHECK(got.critterData.bonusCarryWeight == -125);
+    CHECK(got.critterData.bonusSequence == -126);
+    CHECK(got.critterData.bonusHealingRate == -127);
+    CHECK(got.critterData.bonusCriticalChance == -128);
+    CHECK(got.critterData.bonusBetterCriticals == -129);
+    CHECK(got.critterData.bonusAge == -130);
+    CHECK(got.critterData.bonusGender == -131);
+    for (int i = 0; i < geck::Pro::SKILLS_COUNT; ++i) CHECK(got.critterData.skills[i] == -200 - i);
+    CHECK(got.critterData.bodyType == 2);
+    CHECK(got.critterData.experienceForKill == 999);
+    CHECK(got.critterData.killType == -1);
+    CHECK(got.critterData.damageType == 6);
+}
+
+TEST_CASE("PRO reader accepts legacy 412-byte CRITTER records", "[pro][roundtrip][critter][legacy]") {
+    TempFile tmpFile{ "test_pro_roundtrip_critter_legacy", ".pro" };
+    const auto& tempPath = tmpFile.path();
+
+    geck::Pro critter{ tempPath };
+    critter.header.PID = static_cast<int32_t>(
+        (static_cast<uint32_t>(geck::Pro::OBJECT_TYPE::CRITTER) << 24) | 0x43u);
+    critter.header.message_id = 112;
+    critter.header.FID = 0x01000005;
+    critter.commonItemData.flagsExt = 0x6000u;
+    critter.commonItemData.SID = 0xFFFFFFFFu;
+    critter.critterData.headFID = 0xFFFFFFFFu;
+    critter.critterData.aiPacket = 1;
+    critter.critterData.teamNumber = 0;
+    critter.critterData.flags = 0;
+    critter.critterData.maxHitPoints = 123;
+    critter.critterData.killType = 4;
+    critter.critterData.damageType = 6;
+
+    {
+        geck::ProWriter writer{};
+        writer.openFile(tempPath);
+        REQUIRE(writer.write(critter));
+    }
+
+    REQUIRE(std::filesystem::file_size(tempPath) == 416u);
+    std::filesystem::resize_file(tempPath, 412u);
+
+    geck::ProReader reader{};
+    auto reparsed = reader.openFile(tempPath);
+    REQUIRE(reparsed != nullptr);
+    CHECK(reparsed->type() == geck::Pro::OBJECT_TYPE::CRITTER);
+    CHECK(reparsed->critterData.maxHitPoints == 123);
+    CHECK(reparsed->critterData.killType == 4);
+    CHECK(reparsed->critterData.damageType == 0);
 }
 
 TEST_CASE("PRO scenery round-trip preserves the common header and subtype data", "[pro][roundtrip][scenery]") {
@@ -276,8 +415,8 @@ TEST_CASE("PRO scenery round-trip preserves the common header and subtype data",
     scenery.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::STAIRS));
     scenery.sceneryData.materialId = 4;
     scenery.sceneryData.soundId = 9;
-    scenery.sceneryData.stairsData.destTile = 12345;
-    scenery.sceneryData.stairsData.destElevation = 2;
+    scenery.sceneryData.stairsData.destinationBuiltTile = static_cast<uint32_t>(-1);
+    scenery.sceneryData.stairsData.destinationMap = 2;
 
     REQUIRE(scenery.type() == geck::Pro::OBJECT_TYPE::SCENERY);
 
@@ -289,8 +428,8 @@ TEST_CASE("PRO scenery round-trip preserves the common header and subtype data",
     REQUIRE(got.commonItemData.SID == 0x5678u);
     REQUIRE(got.sceneryData.materialId == 4);
     REQUIRE(got.sceneryData.soundId == 9);
-    REQUIRE(got.sceneryData.stairsData.destTile == 12345);
-    REQUIRE(got.sceneryData.stairsData.destElevation == 2);
+    REQUIRE(got.sceneryData.stairsData.destinationBuiltTile == 0xFFFFFFFFu);
+    REQUIRE(got.sceneryData.stairsData.destinationMap == 2);
 }
 
 TEST_CASE("PRO weapon round-trip writes the exact FISSION record and preserves signed sentinels", "[pro][roundtrip][weapon]") {
@@ -545,24 +684,26 @@ TEST_CASE("PRO scenery door round-trip preserves door fields", "[pro][roundtrip]
     geck::Pro door{ tempPath };
     door.header.PID = static_cast<int32_t>(
         (static_cast<uint32_t>(geck::Pro::OBJECT_TYPE::SCENERY) << 24) | 0x21u);
+    door.header.flags = 0xA1B2C3D4u;
     door.commonItemData.flagsExt = 0x0A0B0C0Du;
-    door.commonItemData.SID = 0x0Eu;
+    door.commonItemData.SID = static_cast<uint32_t>(-1);
     door.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::DOOR));
-    door.sceneryData.materialId = 5;
+    door.sceneryData.materialId = static_cast<uint32_t>(-1);
     door.sceneryData.soundId = 11;
-    door.sceneryData.doorData.walkThroughFlag = 1;
-    door.sceneryData.doorData.unknownField = 0x1234;
+    door.sceneryData.doorData.openFlags = 0x87654321u;
+    door.sceneryData.doorData.keyCode = static_cast<uint32_t>(-1);
 
     const geck::Pro got = proRoundTrip(door, tempPath);
 
     REQUIRE(got.type() == geck::Pro::OBJECT_TYPE::SCENERY);
     REQUIRE(got.objectSubtypeId() == static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::DOOR));
+    REQUIRE(got.header.flags == 0xA1B2C3D4u);
     REQUIRE(got.commonItemData.flagsExt == 0x0A0B0C0Du);
-    REQUIRE(got.commonItemData.SID == 0x0Eu);
-    REQUIRE(got.sceneryData.materialId == 5);
+    REQUIRE(got.commonItemData.SID == 0xFFFFFFFFu);
+    REQUIRE(got.sceneryData.materialId == 0xFFFFFFFFu);
     REQUIRE(got.sceneryData.soundId == 11);
-    REQUIRE(got.sceneryData.doorData.walkThroughFlag == 1);
-    REQUIRE(got.sceneryData.doorData.unknownField == 0x1234);
+    REQUIRE(got.sceneryData.doorData.openFlags == 0x87654321u);
+    REQUIRE(got.sceneryData.doorData.keyCode == 0xFFFFFFFFu);
 }
 
 TEST_CASE("PRO scenery elevator round-trip preserves elevator fields", "[pro][roundtrip][scenery][elevator]") {
@@ -577,8 +718,8 @@ TEST_CASE("PRO scenery elevator round-trip preserves elevator fields", "[pro][ro
     elevator.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::ELEVATOR));
     elevator.sceneryData.materialId = 6;
     elevator.sceneryData.soundId = 13;
-    elevator.sceneryData.elevatorData.elevatorType = 3;
-    elevator.sceneryData.elevatorData.elevatorLevel = 2;
+    elevator.sceneryData.elevatorData.type = static_cast<uint32_t>(-1);
+    elevator.sceneryData.elevatorData.level = 2;
 
     const geck::Pro got = proRoundTrip(elevator, tempPath);
 
@@ -586,8 +727,8 @@ TEST_CASE("PRO scenery elevator round-trip preserves elevator fields", "[pro][ro
     REQUIRE(got.commonItemData.flagsExt == 0x11223344u);
     REQUIRE(got.sceneryData.materialId == 6);
     REQUIRE(got.sceneryData.soundId == 13);
-    REQUIRE(got.sceneryData.elevatorData.elevatorType == 3);
-    REQUIRE(got.sceneryData.elevatorData.elevatorLevel == 2);
+    REQUIRE(got.sceneryData.elevatorData.type == 0xFFFFFFFFu);
+    REQUIRE(got.sceneryData.elevatorData.level == 2);
 }
 
 TEST_CASE("PRO scenery ladder round-trip preserves the packed dest field", "[pro][roundtrip][scenery][ladder]") {
@@ -599,21 +740,21 @@ TEST_CASE("PRO scenery ladder round-trip preserves the packed dest field", "[pro
         (static_cast<uint32_t>(geck::Pro::OBJECT_TYPE::SCENERY) << 24) | 0x23u);
     ladder.commonItemData.flagsExt = 0x66778899u;
     ladder.commonItemData.SID = 0xAAu;
-    ladder.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::LADDER_BOTTOM));
+    ladder.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::LADDER_UP));
     ladder.sceneryData.materialId = 7;
     ladder.sceneryData.soundId = 15;
-    ladder.sceneryData.ladderData.destTileAndElevation = 0x0002ABCD;
+    ladder.sceneryData.ladderData.destinationBuiltTile = static_cast<uint32_t>(-1);
 
     const geck::Pro got = proRoundTrip(ladder, tempPath);
 
-    REQUIRE(got.objectSubtypeId() == static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::LADDER_BOTTOM));
+    REQUIRE(got.objectSubtypeId() == static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::LADDER_UP));
     REQUIRE(got.commonItemData.flagsExt == 0x66778899u);
     REQUIRE(got.sceneryData.materialId == 7);
     REQUIRE(got.sceneryData.soundId == 15);
-    REQUIRE(got.sceneryData.ladderData.destTileAndElevation == 0x0002ABCD);
+    REQUIRE(got.sceneryData.ladderData.destinationBuiltTile == 0xFFFFFFFFu);
 }
 
-TEST_CASE("PRO scenery generic round-trip preserves the trailing field", "[pro][roundtrip][scenery][generic]") {
+TEST_CASE("PRO scenery generic round-trip preserves generic flags", "[pro][roundtrip][scenery][generic]") {
     TempFile tmpFile{ "test_pro_roundtrip_generic", ".pro" };
     const auto& tempPath = tmpFile.path();
 
@@ -625,7 +766,7 @@ TEST_CASE("PRO scenery generic round-trip preserves the trailing field", "[pro][
     generic.setObjectSubtypeId(static_cast<unsigned int>(geck::Pro::SCENERY_TYPE::GENERIC));
     generic.sceneryData.materialId = 2;
     generic.sceneryData.soundId = 8;
-    generic.sceneryData.genericData.unknownField = 0xCAFE1357u; // arbitrary distinctive value
+    generic.sceneryData.genericData.genericFlags = 0xCAFE1357u; // arbitrary distinctive value
 
     const geck::Pro got = proRoundTrip(generic, tempPath);
 
@@ -633,5 +774,55 @@ TEST_CASE("PRO scenery generic round-trip preserves the trailing field", "[pro][
     REQUIRE(got.commonItemData.flagsExt == 0xBBCCDDEEu);
     REQUIRE(got.sceneryData.materialId == 2);
     REQUIRE(got.sceneryData.soundId == 8);
-    REQUIRE(got.sceneryData.genericData.unknownField == 0xCAFE1357u);
+    REQUIRE(got.sceneryData.genericData.genericFlags == 0xCAFE1357u);
+}
+
+TEST_CASE("New FISSION scenery defaults match native initialization", "[pro][fission][scenery][defaults]") {
+    const auto makeScenery = [](geck::Pro::SCENERY_TYPE type) {
+        auto pro = geck::Pro{ std::filesystem::path("test_scenery_defaults.pro") };
+        pro.header.PID = static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::SCENERY, 0x123));
+        pro.header.message_id = 0x456u;
+        pro.initializeFissionSceneryDefaults(type);
+        return pro;
+    };
+
+    const auto commonFlags = static_cast<uint32_t>(geck::Pro::ExtendedSceneryFlags::LOOK);
+    const auto canUse = static_cast<uint32_t>(geck::Pro::ExtendedSceneryFlags::CAN_USE);
+
+    const auto generic = makeScenery(geck::Pro::SCENERY_TYPE::GENERIC);
+    REQUIRE(generic.header.PID == static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::SCENERY, 0x123)));
+    REQUIRE(generic.header.message_id == 0x456u);
+    REQUIRE(generic.header.FID == 0x02000000);
+    REQUIRE(generic.header.light_distance == 0u);
+    REQUIRE(generic.header.light_intensity == 0u);
+    REQUIRE(generic.header.flags == 0u);
+    REQUIRE(generic.commonItemData.flagsExt == commonFlags);
+    REQUIRE(generic.commonItemData.SID == 0xFFFFFFFFu);
+    REQUIRE(generic.sceneryData.materialId == 0xFFFFFFFFu);
+    REQUIRE(generic.sceneryData.soundId == static_cast<uint8_t>('0'));
+    REQUIRE(generic.objectSubtypeId() == static_cast<unsigned>(geck::Pro::SCENERY_TYPE::GENERIC));
+    REQUIRE(generic.sceneryData.genericData.genericFlags == 0u);
+
+    const auto door = makeScenery(geck::Pro::SCENERY_TYPE::DOOR);
+    REQUIRE(door.sceneryData.doorData.openFlags == 0u);
+    REQUIRE(door.sceneryData.doorData.keyCode == 0u);
+    REQUIRE(door.commonItemData.flagsExt == (commonFlags | canUse));
+
+    const auto stairs = makeScenery(geck::Pro::SCENERY_TYPE::STAIRS);
+    REQUIRE(stairs.sceneryData.stairsData.destinationBuiltTile == 0xFFFFFFFFu);
+    REQUIRE(stairs.sceneryData.stairsData.destinationMap == 0xFFFFFFFFu);
+    REQUIRE(stairs.commonItemData.flagsExt == (commonFlags | canUse));
+
+    const auto elevator = makeScenery(geck::Pro::SCENERY_TYPE::ELEVATOR);
+    REQUIRE(elevator.sceneryData.elevatorData.type == 0xFFFFFFFFu);
+    REQUIRE(elevator.sceneryData.elevatorData.level == 0xFFFFFFFFu);
+    REQUIRE(elevator.commonItemData.flagsExt == (commonFlags | canUse));
+
+    const auto ladderUp = makeScenery(geck::Pro::SCENERY_TYPE::LADDER_UP);
+    REQUIRE(ladderUp.sceneryData.ladderData.destinationBuiltTile == 0xFFFFFFFFu);
+    REQUIRE(ladderUp.commonItemData.flagsExt == (commonFlags | canUse));
+
+    const auto ladderDown = makeScenery(geck::Pro::SCENERY_TYPE::LADDER_DOWN);
+    REQUIRE(ladderDown.sceneryData.ladderData.destinationBuiltTile == 0xFFFFFFFFu);
+    REQUIRE(ladderDown.commonItemData.flagsExt == (commonFlags | canUse));
 }

@@ -4967,7 +4967,7 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         return std::nullopt;
     } else if (objectType == Pro::OBJECT_TYPE::SCENERY
         && sourcePro.objectSubtypeId() == static_cast<unsigned>(Pro::SCENERY_TYPE::ELEVATOR)
-        && !elevatorMatchesTarget(sourcePro.sceneryData.elevatorData.elevatorType)) {
+        && !elevatorMatchesTarget(sourcePro.sceneryData.elevatorData.type)) {
         QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
             tr("This elevator depends on an elevator definition that is missing or different in the active target. Import or recreate that elevator definition before adopting this object."));
         return std::nullopt;

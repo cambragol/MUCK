@@ -107,6 +107,9 @@ inline QStringList critterGenders() {
  */
 QStringList critterBodyTypes(geck::resource::GameResources& resources);
 
+/** FISSION kill types from proto.msg IDs 1450-1468, with -1 for None. */
+QVector<EnumOption> critterKillTypes(geck::resource::GameResources& resources);
+
 /**
  * @brief Scenery subtypes
  */

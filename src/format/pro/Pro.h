@@ -36,22 +36,29 @@ public:
     };
 
     void initializeFissionItemDefaults(ITEM_TYPE itemType);
-
+    void initializeFissionCritterDefaults();
     enum class SCENERY_TYPE : uint32_t {
         DOOR = 0,
-        STAIRS,
-        ELEVATOR,
-        LADDER_BOTTOM,
-        LADDER_TOP,
-        GENERIC
+        STAIRS = 1,
+        ELEVATOR = 2,
+        LADDER_UP = 3,
+        LADDER_DOWN = 4,
+        GENERIC = 5,
+        // Compatibility aliases for older MUCK callers. FISSION names these
+        // serialized subtype values LADDER_UP and LADDER_DOWN.
+        LADDER_BOTTOM = LADDER_UP,
+        LADDER_TOP = LADDER_DOWN,
     };
+
+    void initializeFissionSceneryDefaults(SCENERY_TYPE sceneryType = SCENERY_TYPE::GENERIC);
 
     // PRO file format constants
     static constexpr int SPECIAL_STATS_COUNT = 7;  // STR, PER, END, CHR, INT, AGL, LCK
     static constexpr int DAMAGE_TYPES_ARMOR = 7;   // Normal, Laser, Fire, Plasma, Electrical, EMP, Explosion
     static constexpr int DAMAGE_TYPES_CRITTER = 9; // Includes Radiation and Poison
     static constexpr int SKILLS_COUNT = 18;        // All Fallout 2 skills
-    static constexpr int BONUS_DAMAGE_ARRAYS = 8;  // Extended arrays for critter bonuses
+    static constexpr int BONUS_DAMAGE_THRESHOLD_COUNT = 7;
+    static constexpr int BONUS_DAMAGE_RESISTANCE_COUNT = 9;
     static constexpr int FIELD_SIZE_BYTES = 4;     // Standard 32-bit field size
 
     // Runtime/map-object flags retained for existing map and instance editing.
@@ -103,7 +110,7 @@ public:
         SHOOT_THRU = 0x80000000,
     };
 
-    // Critter Flags - from Fallout 2 CE obj_types.h
+    // Critter flags from FISSION obj_types.h.
     enum class CritterFlags : uint32_t {
         CRITTER_BARTER = 0x02,          // Can barter with
         CRITTER_NO_STEAL = 0x20,        // Cannot steal from
@@ -112,7 +119,8 @@ public:
         CRITTER_NO_AGE = 0x100,         // Does not age
         CRITTER_NO_HEAL = 0x200,        // Cannot heal
         CRITTER_INVULNERABLE = 0x400,   // Cannot be damaged
-        CRITTER_NO_FLATTEN = 0x800,     // Doesn't flatten on death (leaves no dead body)
+        CRITTER_FLAT = 0x800,           // Cannot be flattened on death.
+        CRITTER_NO_FLATTEN = CRITTER_FLAT, // Compatibility alias for existing MUCK callers.
         CRITTER_SPECIAL_DEATH = 0x1000, // Special death animation
         CRITTER_LONG_LIMBS = 0x2000,    // Has long limbs
         CRITTER_NO_KNOCKBACK = 0x4000,  // Cannot be knocked back
@@ -137,6 +145,23 @@ public:
         CAN_PICK_UP = 0x00008000,
         // Integral/natural items count toward weight and cannot be dropped.
         ITEM_HIDDEN = 0x08000000,
+    };
+
+    // Scenery-specific meanings in FISSION's shared extended-flags word.
+    // Unknown bits remain editable through the raw hexadecimal field.
+    enum class ExtendedSceneryFlags : uint32_t {
+        MAGIC_HANDS_GROUND = 0x00000001,
+        CAN_USE = 0x00000800,
+        LOOK = 0x00002000,
+        HIDDEN = 0x08000000,
+        NORTH_CORNER = 0x10000000,
+        SOUTH_CORNER = 0x20000000,
+        EAST_CORNER = 0x40000000,
+        WEST_CORNER = 0x80000000,
+    };
+
+    enum class GenericSceneryFlags : uint32_t {
+        OPENABLE = 0x00000004,
     };
 
     // Door/container interaction state. These bits overload OBJECT_IN_RIGHT_HAND /
@@ -276,80 +301,75 @@ public:
     } keyData;
 
     struct CritterData {
-        uint32_t headFID;
+        uint32_t headFID; // FISSION stores this as int; uint32_t preserves the raw -1 sentinel.
         uint32_t aiPacket;
         uint32_t teamNumber;
         uint32_t flags;
-        // SPECIAL stats (7 stats: STR, PER, END, CHR, INT, AGL, LCK)
-        uint32_t specialStats[SPECIAL_STATS_COUNT];
-        uint32_t maxHitPoints;
-        uint32_t actionPoints;
-        uint32_t armorClass;
-        uint32_t unused; // STAT_UNARMED_DAMAGE in fallout2-ce
-        uint32_t meleeDamage;
-        uint32_t carryWeightMax;
-        uint32_t sequence;
-        uint32_t healingRate;
-        uint32_t criticalChance;
-        uint32_t betterCriticals;
-        // Damage threshold (7 damage types)
-        uint32_t damageThreshold[DAMAGE_TYPES_ARMOR];
-        // Damage resist (9 damage types)
-        uint32_t damageResist[DAMAGE_TYPES_CRITTER];
-        uint32_t age;
-        uint32_t gender;
-        // Bonus SPECIAL stats (7 stats)
-        uint32_t bonusSpecialStats[SPECIAL_STATS_COUNT];
-        uint32_t bonusHealthPoints;
-        uint32_t bonusActionPoints;
-        uint32_t bonusArmorClass;
-        uint32_t bonusUnused;
-        uint32_t bonusMeleeDamage;
-        uint32_t bonusCarryWeight;
-        uint32_t bonusSequence;
-        uint32_t bonusHealingRate;
-        uint32_t bonusCriticalChance;
-        uint32_t bonusBetterCriticals;
-        // The bonus block's 16 resistance words, split 8 + 8 here. The engine indexes them by stat id
-        // like the base block: 7 DT, 7 DR, then radiation and poison resistance (fallout2-ce
-        // stat_defs.h), so bonusDamageThreshold[7] is really the normal-damage DR bonus.
-        uint32_t bonusDamageThreshold[BONUS_DAMAGE_ARRAYS];
-        uint32_t bonusDamageResistance[BONUS_DAMAGE_ARRAYS];
-        uint32_t bonusAge;
-        uint32_t bonusGender;
-        // Skills (18 different skills)
-        uint32_t skills[SKILLS_COUNT];
-        uint32_t bodyType;
-        uint32_t experienceForKill;
-        uint32_t killType;
-        uint32_t damageType; // Optional field
+        // FISSION STAT_STRENGTH through STAT_GENDER, in stat_defs.h order.
+        int32_t specialStats[SPECIAL_STATS_COUNT];
+        int32_t maxHitPoints;
+        int32_t actionPoints;
+        int32_t armorClass;
+        int32_t unarmedDamage;
+        int32_t meleeDamage;
+        int32_t carryWeightMax;
+        int32_t sequence;
+        int32_t healingRate;
+        int32_t criticalChance;
+        int32_t betterCriticals;
+        int32_t damageThreshold[DAMAGE_TYPES_ARMOR];
+        int32_t damageResist[DAMAGE_TYPES_CRITTER];
+        int32_t age;
+        int32_t gender;
+        // FISSION's bonusStats[35], exactly matching the base stat order.
+        int32_t bonusSpecialStats[SPECIAL_STATS_COUNT];
+        int32_t bonusHealthPoints;
+        int32_t bonusActionPoints;
+        int32_t bonusArmorClass;
+        int32_t bonusUnarmedDamage;
+        int32_t bonusMeleeDamage;
+        int32_t bonusCarryWeight;
+        int32_t bonusSequence;
+        int32_t bonusHealingRate;
+        int32_t bonusCriticalChance;
+        int32_t bonusBetterCriticals;
+        int32_t bonusDamageThreshold[BONUS_DAMAGE_THRESHOLD_COUNT];
+        int32_t bonusDamageResistance[BONUS_DAMAGE_RESISTANCE_COUNT];
+        int32_t bonusAge;
+        int32_t bonusGender;
+        int32_t skills[SKILLS_COUNT];
+        int32_t bodyType;
+        int32_t experienceForKill;
+        int32_t killType;
+        int32_t damageType; // Optional in 412-byte legacy CRITTER records.
     } critterData;
 
     struct SceneryData {
         uint32_t materialId;
         uint8_t soundId;
-        // Door-specific data
+        // FISSION SceneryProtoDoorData.
         struct {
-            uint32_t walkThroughFlag;
-            uint32_t unknownField;
+            uint32_t openFlags;
+            uint32_t keyCode;
         } doorData;
-        // Stairs-specific data
+        // FISSION SceneryProtoStairsData.
         struct {
-            uint32_t destTile;
-            uint32_t destElevation;
+            uint32_t destinationBuiltTile;
+            uint32_t destinationMap;
         } stairsData;
-        // Elevator-specific data
+        // FISSION SceneryProtoElevatorData.
         struct {
-            uint32_t elevatorType;
-            uint32_t elevatorLevel;
+            uint32_t type;
+            uint32_t level;
         } elevatorData;
-        // Ladder-specific data
+        // FISSION SceneryProtoLadderData. The map destination is per-instance
+        // map-object data, not part of the Scenery PRO record.
         struct {
-            uint32_t destTileAndElevation;
+            uint32_t destinationBuiltTile;
         } ladderData;
-        // Generic-specific data
+        // FISSION SceneryProtoGenericData.
         struct {
-            uint32_t unknownField;
+            uint32_t genericFlags;
         } genericData;
     } sceneryData;
 

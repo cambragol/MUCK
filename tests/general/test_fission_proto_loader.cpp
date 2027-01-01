@@ -165,7 +165,7 @@ TEST_CASE("FISSION loader applies critter AI and script overrides and uses art a
         CHECK(((checkedFids[0] & 0x70000000u) >> 28) == 2u);
         CHECK(((checkedFids[1] & 0x70000000u) >> 28) == 1u);
         CHECK(loaded->critterData.teamNumber == 7u);
-        CHECK(loaded->critterData.maxHitPoints == 45u);
+        CHECK(loaded->critterData.maxHitPoints == 45);
 
         // FISSION needs artExists for this conditional rotation fallback. The
         // loader refuses to guess when the caller cannot supply that resource check.

@@ -569,8 +569,8 @@ void SelectionPanel::updateObjectInfo() {
             }
             const bool hasDestination = isScenery
                 && (sceneryType == Pro::SCENERY_TYPE::STAIRS
-                    || sceneryType == Pro::SCENERY_TYPE::LADDER_TOP
-                    || sceneryType == Pro::SCENERY_TYPE::LADDER_BOTTOM
+                    || sceneryType == Pro::SCENERY_TYPE::LADDER_DOWN
+                    || sceneryType == Pro::SCENERY_TYPE::LADDER_UP
                     || sceneryType == Pro::SCENERY_TYPE::ELEVATOR);
             const bool isDoor = isScenery && sceneryType == Pro::SCENERY_TYPE::DOOR;
             const bool isContainer = objectType == Pro::OBJECT_TYPE::ITEM

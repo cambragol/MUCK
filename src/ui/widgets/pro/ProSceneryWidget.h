@@ -3,6 +3,7 @@
 #include "ProTabWidget.h"
 
 class QGroupBox;
+class QLineEdit;
 
 namespace geck {
 
@@ -18,14 +19,20 @@ public:
     bool canHandle(const std::shared_ptr<Pro>& pro) const override;
     QString getTabLabel() const override;
 
+    bool hasValidFlags() const;
+
 private:
     void setupUI();
     void updateTypeSpecificGroups();
+    void onSceneryTypeChanged();
+    int currentSceneryTypeValue() const;
     Pro::SCENERY_TYPE currentSceneryType() const;
 
     QComboBox* _materialIdCombo;
     QSpinBox* _soundIdEdit;
     QComboBox* _typeCombo;
+    QSpinBox* _scriptSidEdit;
+    QLineEdit* _extendedFlagsEdit;
 
     QGroupBox* _doorGroup;
     QGroupBox* _stairsGroup;
@@ -33,14 +40,18 @@ private:
     QGroupBox* _ladderGroup;
     QGroupBox* _genericGroup;
 
-    QCheckBox* _doorWalkThroughCheck;
-    QSpinBox* _doorUnknownEdit;
-    QSpinBox* _stairsDestTileEdit;
-    QSpinBox* _stairsDestElevationEdit;
+    QSpinBox* _doorOpenFlagsEdit;
+    QSpinBox* _doorKeyCodeEdit;
+    QSpinBox* _stairsDestBuiltTileEdit;
+    QSpinBox* _stairsDestinationMapEdit;
     QSpinBox* _elevatorTypeEdit;
     QSpinBox* _elevatorLevelEdit;
-    QSpinBox* _ladderDestTileElevationEdit;
-    QSpinBox* _genericUnknownEdit;
+    QSpinBox* _ladderDestBuiltTileEdit;
+    QLineEdit* _genericFlagsEdit;
+
+    bool _loading;
+    uint32_t _loadedSubtypeId;
+    uint32_t _loadedMaterialId;
 };
 
 } // namespace geck

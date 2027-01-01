@@ -155,8 +155,8 @@ QString buildProtoMsg() {
         "Door",
         "Stairs",
         "Elevator",
-        "Ladder Bottom",
-        "Ladder Top",
+        "Ladder Up",
+        "Ladder Down",
         "Generic",
     };
 
@@ -216,6 +216,15 @@ QString buildProtoMsg() {
     for (size_t index = 0; index < calibers.size(); ++index) {
         const auto caliber = static_cast<geck::fallout::CaliberType>(index);
         contents += messageLine(geck::fallout::protoMessageId(caliber), QString::fromLatin1(calibers[index]));
+    }
+
+    const std::array<const char*, 19> killTypes = {
+        "Man", "Woman", "Child", "Super Mutant", "Ghoul", "Brahmin", "Radscorpion",
+        "Rat", "Floater", "Centaur", "Robot", "Dog", "Mantis", "Deathclaw", "Plant",
+        "Gecko", "Alien", "Giant Ant", "Big Bad Boss"
+    };
+    for (size_t index = 0; index < killTypes.size(); ++index) {
+        contents += messageLine(1450 + static_cast<int>(index), QString::fromLatin1(killTypes[index]));
     }
 
     return contents;
@@ -563,7 +572,7 @@ TEST_CASE("Weapon editor preserves signed PIDs, critical-failure table index, an
     ResourceDataScope resources;
     resources.writeGameMessageFile("text/english/game/proto.msg", buildProtoMsg());
     resources.writeGameMessageFile("text/english/game/perk.msg",
-        buildPerkMsg({ { geck::fallout::PerkId::WeaponLongRange, "Long Range" } }));
+        buildPerkMsg({ { geck::fallout::PerkId::WeaponLongRange, "Long Range" } }, true));
     resources.mount();
 
     geck::ProWeaponWidget widget(resources.resources());
@@ -604,7 +613,7 @@ TEST_CASE("Weapon editor preserves signed PIDs, critical-failure table index, an
 TEST_CASE("ITEM AI priority previews saturate for full-range signed fields", "[qt][pro][item][priority]") {
     ResourceDataScope resources;
     resources.writeGameMessageFile("text/english/game/proto.msg", buildProtoMsg());
-    resources.writeGameMessageFile("text/english/game/perk.msg", buildPerkMsg({}));
+    resources.writeGameMessageFile("text/english/game/perk.msg", buildPerkMsg({}, true));
     resources.mount();
 
     const int maxValue = std::numeric_limits<int>::max();
@@ -649,7 +658,7 @@ TEST_CASE("ITEM AI priority previews saturate for full-range signed fields", "[q
 TEST_CASE("Armor and ammo editors preserve signed raw values and unknown enum IDs", "[qt][pro][item][armor][ammo]") {
     ResourceDataScope resources;
     resources.writeGameMessageFile("text/english/game/proto.msg", buildProtoMsg());
-    resources.writeGameMessageFile("text/english/game/perk.msg", buildPerkMsg({}));
+    resources.writeGameMessageFile("text/english/game/perk.msg", buildPerkMsg({}, true));
     resources.mount();
 
     geck::ProArmorWidget armorWidget(resources.resources());
@@ -674,7 +683,7 @@ TEST_CASE("Armor and ammo editors preserve signed raw values and unknown enum ID
 TEST_CASE("Drug editor preserves signed timing fields and unknown stat/perk IDs", "[qt][pro][item][drug]") {
     ResourceDataScope resources;
     resources.writeGameMessageFile("text/english/game/stat.msg", buildStatMsg());
-    resources.writeGameMessageFile("text/english/game/perk.msg", buildPerkMsg({}));
+    resources.writeGameMessageFile("text/english/game/perk.msg", buildPerkMsg({}, true));
     resources.mount();
 
     geck::ProDrugWidget widget(resources.resources());
@@ -803,44 +812,90 @@ TEST_CASE("Drug widget round-trips stat ids through value mapping, including Non
     REQUIRE(out->drugData.stat2 == static_cast<uint32_t>(geck::fallout::enumValue(geck::fallout::StatId::Strength)));
 }
 
-TEST_CASE("Scenery widget switches subtype editors and preserves subtype values", "[qt][pro]") {
+TEST_CASE("Scenery widget preserves native FISSION fields and subtype defaults", "[qt][pro][scenery]") {
     ResourceDataScope resources;
     resources.writeGameMessageFile("text/english/game/proto.msg", buildProtoMsg());
     resources.mount();
 
     geck::ProSceneryWidget widget(resources.resources());
     auto pro = makeSceneryPro(geck::Pro::SCENERY_TYPE::ELEVATOR);
-    pro->sceneryData.materialId = geck::fallout::enumValue(geck::fallout::MaterialType::Metal);
+    constexpr uint32_t unknownMaterial = 0xDEADBEEFu;
+    constexpr uint32_t originalExtendedFlags = 0xA0002001u;
+    pro->sceneryData.materialId = unknownMaterial;
     pro->sceneryData.soundId = 42;
-    pro->sceneryData.elevatorData.elevatorType = 7;
-    pro->sceneryData.elevatorData.elevatorLevel = 3;
+    pro->commonItemData.SID = static_cast<uint32_t>(-1);
+    pro->commonItemData.flagsExt = originalExtendedFlags;
+    pro->sceneryData.elevatorData.type = 7;
+    pro->sceneryData.elevatorData.level = 3;
 
     widget.loadFromPro(pro);
 
-    auto* typeCombo = findComboBoxByToolTip(widget, "Scenery subtype");
-    auto* doorGroup = findGroupBoxByTitle(widget, "Door Properties");
+    auto* typeCombo = widget.findChild<QComboBox*>("sceneryTypeCombo");
+    auto* materialCombo = widget.findChild<QComboBox*>("sceneryMaterialCombo");
     auto* elevatorGroup = findGroupBoxByTitle(widget, "Elevator Properties");
+    auto* doorGroup = findGroupBoxByTitle(widget, "Door Properties");
+    auto* scriptSid = widget.findChild<QSpinBox*>("sceneryScriptSidEdit");
+    auto* extendedFlags = widget.findChild<QLineEdit*>("sceneryExtendedFlagsEdit");
+    auto* elevatorType = widget.findChild<QSpinBox*>("sceneryElevatorTypeEdit");
+    auto* elevatorLevel = widget.findChild<QSpinBox*>("sceneryElevatorLevelEdit");
 
     REQUIRE(typeCombo != nullptr);
-    REQUIRE(doorGroup != nullptr);
+    REQUIRE(materialCombo != nullptr);
     REQUIRE(elevatorGroup != nullptr);
-    REQUIRE_FALSE(elevatorGroup->isHidden());
-    REQUIRE(doorGroup->isHidden());
+    REQUIRE(doorGroup != nullptr);
+    REQUIRE(scriptSid != nullptr);
+    REQUIRE(extendedFlags != nullptr);
+    REQUIRE(elevatorType != nullptr);
+    REQUIRE(elevatorLevel != nullptr);
+    CHECK_FALSE(elevatorGroup->isHidden());
+    CHECK(doorGroup->isHidden());
+    CHECK(scriptSid->value() == -1);
+    CHECK(extendedFlags->text() == "A0002001");
+    CHECK(elevatorType->value() == 7);
+    CHECK(elevatorLevel->value() == 3);
+    CHECK(materialCombo->currentData().toInt() == static_cast<int32_t>(unknownMaterial));
 
-    typeCombo->setCurrentIndex(static_cast<int>(geck::Pro::SCENERY_TYPE::DOOR));
+    auto* doorOpenFlags = widget.findChild<QSpinBox*>("sceneryDoorOpenFlagsEdit");
+    auto* doorKeyCode = widget.findChild<QSpinBox*>("sceneryDoorKeyCodeEdit");
+    REQUIRE(doorOpenFlags != nullptr);
+    REQUIRE(doorKeyCode != nullptr);
+    typeCombo->setCurrentIndex(typeCombo->findData(static_cast<int>(geck::Pro::SCENERY_TYPE::DOOR)));
     QApplication::processEvents();
 
-    REQUIRE_FALSE(doorGroup->isHidden());
-    REQUIRE(elevatorGroup->isHidden());
+    CHECK_FALSE(doorGroup->isHidden());
+    CHECK(elevatorGroup->isHidden());
+    CHECK(doorOpenFlags->value() == 0);
+    CHECK(doorKeyCode->value() == 0);
+    CHECK(extendedFlags->text() == "A0002801");
 
-    auto checks = widget.findChildren<QCheckBox*>();
-    REQUIRE(checks.size() == 1);
-    checks.front()->setChecked(true);
-
+    doorOpenFlags->setValue(static_cast<int32_t>(0x87654321u));
+    doorKeyCode->setValue(-1);
     widget.saveToPro(pro);
 
-    REQUIRE(pro->objectSubtypeId() == static_cast<unsigned>(geck::Pro::SCENERY_TYPE::DOOR));
-    REQUIRE(pro->sceneryData.doorData.walkThroughFlag == 1U);
+    CHECK(pro->objectSubtypeId() == static_cast<unsigned>(geck::Pro::SCENERY_TYPE::DOOR));
+    CHECK(pro->sceneryData.materialId == unknownMaterial);
+    CHECK(pro->sceneryData.soundId == 42);
+    CHECK(pro->commonItemData.SID == 0xFFFFFFFFu);
+    CHECK(pro->commonItemData.flagsExt == 0xA0002801u);
+    CHECK(pro->sceneryData.doorData.openFlags == 0x87654321u);
+    CHECK(pro->sceneryData.doorData.keyCode == 0xFFFFFFFFu);
+
+    auto* genericFlags = widget.findChild<QLineEdit*>("sceneryGenericFlagsEdit");
+    REQUIRE(genericFlags != nullptr);
+    typeCombo->setCurrentIndex(typeCombo->findData(static_cast<int>(geck::Pro::SCENERY_TYPE::GENERIC)));
+    QApplication::processEvents();
+    CHECK(genericFlags->text() == "00000000");
+    genericFlags->setText("FFFF0004");
+    widget.saveToPro(pro);
+    CHECK(pro->objectSubtypeId() == static_cast<unsigned>(geck::Pro::SCENERY_TYPE::GENERIC));
+    CHECK(pro->sceneryData.genericData.genericFlags == 0xFFFF0004u);
+
+    // Unknown FISSION subtype IDs stay round-trippable even though no known
+    // subtype-specific editor group is shown for them.
+    pro->setObjectSubtypeId(42);
+    widget.loadFromPro(pro);
+    widget.saveToPro(pro);
+    CHECK(pro->objectSubtypeId() == 42u);
 }
 
 TEST_CASE("Critter widget preserves live critter fields after extraction", "[qt][pro]") {
@@ -889,10 +944,113 @@ TEST_CASE("Critter widget preserves live critter fields after extraction", "[qt]
     widget.saveToPro(pro);
 
     REQUIRE(pro->critterData.aiPacket == 21U);
-    REQUIRE(pro->critterData.gender == 0U);
-    REQUIRE(pro->critterData.bodyType == static_cast<uint32_t>(geck::fallout::enumValue(geck::fallout::BodyType::Quadruped)));
+    REQUIRE(pro->critterData.gender == 0);
+    REQUIRE(pro->critterData.bodyType == geck::fallout::enumValue(geck::fallout::BodyType::Quadruped));
     REQUIRE(geck::Pro::hasFlag(pro->critterData.flags, geck::Pro::CritterFlags::CRITTER_BARTER));
     REQUIRE(geck::Pro::hasFlag(pro->critterData.flags, geck::Pro::CritterFlags::CRITTER_NO_DROP));
+}
+
+TEST_CASE("Critter editor exposes and preserves all FISSION stat fields", "[qt][pro][critter][fission]") {
+    ResourceDataScope resources;
+    resources.writeGameMessageFile("text/english/game/proto.msg", buildProtoMsg());
+    resources.writeGameMessageFile("text/english/game/stat.msg", buildStatMsg());
+    resources.mount();
+
+    geck::ProCritterWidget widget(resources.resources());
+    auto pro = makeCritterPro();
+    pro->commonItemData.flagsExt = 0x89ABCDEFu;
+    pro->critterData.flags = 0x80000000u | static_cast<uint32_t>(geck::Pro::CritterFlags::CRITTER_BARTER);
+    pro->critterData.specialStats[0] = -22;
+    pro->critterData.maxHitPoints = -33;
+    pro->critterData.actionPoints = 0;
+    pro->critterData.unarmedDamage = 77;
+    pro->critterData.betterCriticals = -12;
+    pro->critterData.damageThreshold[0] = -13;
+    pro->critterData.damageResist[8] = -14;
+    pro->critterData.skills[0] = -15;
+    pro->critterData.age = 150;
+    pro->critterData.gender = 9;
+    pro->critterData.bodyType = 7;
+    pro->critterData.killType = 77;
+    pro->critterData.damageType = 88;
+    pro->critterData.bonusSpecialStats[0] = -31;
+    pro->critterData.bonusUnarmedDamage = -32;
+    pro->critterData.bonusDamageThreshold[6] = -33;
+    pro->critterData.bonusDamageResistance[8] = -34;
+    pro->critterData.bonusAge = -35;
+    pro->critterData.bonusGender = -36;
+
+    widget.loadFromPro(pro);
+
+    auto* unarmedDamage = widget.findChild<QSpinBox*>("critterBaseUnarmedDamage");
+    auto* baseSpecial = findSpinBoxByToolTip(widget, "Base STR stat");
+    auto* betterCriticals = findSpinBoxByToolTip(widget, "Better criticals bonus");
+    auto* baseThreshold = findSpinBoxByToolTip(widget, "Normal damage threshold");
+    auto* basePoisonResistance = findSpinBoxByToolTip(widget, "Poison Resistance damage resistance");
+    auto* baseSkill = findSpinBoxByToolTip(widget, "Small Guns skill percentage");
+    auto* age = findSpinBoxByToolTip(widget, "Critter age (FISSION range 16-101)");
+    auto* gender = findComboBoxByToolTip(widget, "Critter gender");
+    auto* bodyType = findComboBoxByToolTip(widget, "Body type for animations");
+    auto* killType = findComboBoxByToolTip(widget, "FISSION kill type; None is -1");
+    auto* damageType = findComboBoxByToolTip(widget, "FISSION natural/unarmed damage type");
+    auto* extendedFlags = widget.findChild<QLineEdit*>("critterExtendedFlagsEdit");
+    auto* bonusUnarmedDamage = widget.findChild<QSpinBox*>("critterBonusStatUnarmedDamage");
+    auto* bonusThreshold = widget.findChild<QSpinBox*>("critterBonusStatDamageThresholdExplosion");
+    auto* bonusPoisonResistance = widget.findChild<QSpinBox*>("critterBonusStatPoisonResistance");
+
+    REQUIRE(unarmedDamage != nullptr);
+    REQUIRE(baseSpecial != nullptr);
+    REQUIRE(betterCriticals != nullptr);
+    REQUIRE(baseThreshold != nullptr);
+    REQUIRE(basePoisonResistance != nullptr);
+    REQUIRE(baseSkill != nullptr);
+    REQUIRE(age != nullptr);
+    REQUIRE(gender != nullptr);
+    REQUIRE(bodyType != nullptr);
+    REQUIRE(killType != nullptr);
+    REQUIRE(damageType != nullptr);
+    REQUIRE(extendedFlags != nullptr);
+    REQUIRE(bonusUnarmedDamage != nullptr);
+    REQUIRE(bonusThreshold != nullptr);
+    REQUIRE(bonusPoisonResistance != nullptr);
+
+    CHECK(unarmedDamage->value() == 77);
+    CHECK(baseSpecial->value() == -22);
+    CHECK(betterCriticals->value() == -12);
+    CHECK(baseThreshold->value() == -13);
+    CHECK(basePoisonResistance->value() == -14);
+    CHECK(baseSkill->value() == -15);
+    CHECK(age->value() == 150);
+    CHECK(gender->currentData().toInt() == 9);
+    CHECK(bodyType->currentData().toInt() == 7);
+    CHECK(killType->currentData().toInt() == 77);
+    CHECK(damageType->currentData().toInt() == 88);
+    CHECK(extendedFlags->text() == QStringLiteral("89ABCDEF"));
+    CHECK(bonusUnarmedDamage->value() == -32);
+    CHECK(bonusThreshold->value() == -33);
+    CHECK(bonusPoisonResistance->value() == -34);
+    CHECK(widget.findChildren<QSpinBox*>().size() >= 35);
+    int bonusControlCount = 0;
+    for (auto* spin : widget.findChildren<QSpinBox*>()) {
+        if (spin->objectName().startsWith(QStringLiteral("critterBonusStat"))) ++bonusControlCount;
+    }
+    CHECK(bonusControlCount == 35);
+
+    unarmedDamage->setValue(123);
+    bonusUnarmedDamage->setValue(-4321);
+    extendedFlags->setText(QStringLiteral("FEDCBA98"));
+    widget.saveToPro(pro);
+
+    CHECK(pro->critterData.unarmedDamage == 123);
+    CHECK(pro->critterData.bonusUnarmedDamage == -4321);
+    CHECK(pro->critterData.bonusDamageThreshold[6] == -33);
+    CHECK(pro->critterData.bonusDamageResistance[8] == -34);
+    CHECK(pro->critterData.flags == (0x80000000u | static_cast<uint32_t>(geck::Pro::CritterFlags::CRITTER_BARTER)));
+    CHECK(pro->commonItemData.flagsExt == 0xFEDCBA98u);
+    CHECK(pro->critterData.killType == 77);
+    CHECK(pro->critterData.damageType == 88);
+    CHECK(pro->critterData.gender == 9);
+    CHECK(pro->critterData.bodyType == 7);
 }
 
 TEST_CASE("Info panel derives display state from PRO data", "[qt][pro]") {

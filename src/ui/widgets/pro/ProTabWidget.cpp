@@ -2,6 +2,7 @@
 #include "ui/GameEnums.h"
 #include "ui/theme/ThemeManager.h"
 #include <QVariant>
+#include <algorithm>
 
 namespace geck {
 
@@ -115,10 +116,28 @@ void ProTabWidget::loadIntArrayToWidgets(QSpinBox** widgets, const uint32_t* val
     }
 }
 
+void ProTabWidget::loadIntArrayToWidgets(QSpinBox** widgets, const int32_t* values, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (widgets[i] && values) {
+            widgets[i]->setRange(std::min(widgets[i]->minimum(), values[i]),
+                std::max(widgets[i]->maximum(), values[i]));
+            widgets[i]->setValue(values[i]);
+        }
+    }
+}
+
 void ProTabWidget::saveWidgetsToIntArray(QSpinBox** widgets, uint32_t* values, int count) {
     for (int i = 0; i < count; ++i) {
         if (widgets[i] && values) {
             values[i] = static_cast<uint32_t>(widgets[i]->value());
+        }
+    }
+}
+
+void ProTabWidget::saveWidgetsToIntArray(QSpinBox** widgets, int32_t* values, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (widgets[i] && values) {
+            values[i] = widgets[i]->value();
         }
     }
 }
@@ -177,7 +196,7 @@ void ProTabWidget::setComboValue(QComboBox* combo, int value) {
     combo->setCurrentIndex(combo->count() - 1);
 }
 
-int ProTabWidget::getComboValue(QComboBox* combo, int defaultValue) {
+int ProTabWidget::getComboValue(const QComboBox* combo, int defaultValue) const {
     if (!combo) {
         return defaultValue;
     }

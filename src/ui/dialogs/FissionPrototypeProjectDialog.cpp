@@ -363,9 +363,9 @@ public:
         return result;
     }
 
-    unsigned itemSubtype() const
+    Pro::ITEM_TYPE itemSubtype() const
     {
-        return static_cast<unsigned>(_itemType->currentData().toInt());
+        return static_cast<Pro::ITEM_TYPE>(_itemType->currentData().toInt());
     }
 
 private:
@@ -812,6 +812,10 @@ void FissionPrototypeProjectDialog::createObject()
     pro->header.message_id = blockBase + static_cast<uint32_t>(localIndex * 2);
     if (definition.type == FissionProtoType::Item) {
         pro->initializeFissionItemDefaults(newDialog.itemSubtype());
+    } else if (definition.type == FissionProtoType::Critter) {
+        pro->initializeFissionCritterDefaults();
+    } else if (definition.type == FissionProtoType::Scenery) {
+        pro->initializeFissionSceneryDefaults();
     }
     setPrototypeScriptIndex(*pro, std::nullopt);
 

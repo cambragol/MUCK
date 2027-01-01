@@ -157,75 +157,75 @@ std::unique_ptr<Pro> ProReader::read() {
 
                 // S P E C I A L stats (7 base stats)
                 for (int i = 0; i < Pro::SPECIAL_STATS_COUNT; ++i) {
-                    critterData.specialStats[i] = utils.readBE32();
+                    critterData.specialStats[i] = utils.readBE32Signed();
                 }
 
-                critterData.maxHitPoints = utils.readBE32();
-                critterData.actionPoints = utils.readBE32();
-                critterData.armorClass = utils.readBE32();
-                critterData.unused = utils.readBE32();
-                critterData.meleeDamage = utils.readBE32();
-                critterData.carryWeightMax = utils.readBE32();
-                critterData.sequence = utils.readBE32();
-                critterData.healingRate = utils.readBE32();
-                critterData.criticalChance = utils.readBE32();
-                critterData.betterCriticals = utils.readBE32();
+                critterData.maxHitPoints = utils.readBE32Signed();
+                critterData.actionPoints = utils.readBE32Signed();
+                critterData.armorClass = utils.readBE32Signed();
+                critterData.unarmedDamage = utils.readBE32Signed();
+                critterData.meleeDamage = utils.readBE32Signed();
+                critterData.carryWeightMax = utils.readBE32Signed();
+                critterData.sequence = utils.readBE32Signed();
+                critterData.healingRate = utils.readBE32Signed();
+                critterData.criticalChance = utils.readBE32Signed();
+                critterData.betterCriticals = utils.readBE32Signed();
 
                 // Damage threshold (7 damage types)
                 for (int i = 0; i < Pro::DAMAGE_TYPES_ARMOR; ++i) {
-                    critterData.damageThreshold[i] = utils.readBE32();
+                    critterData.damageThreshold[i] = utils.readBE32Signed();
                 }
 
                 // Damage resist (9 damage types)
                 for (int i = 0; i < Pro::DAMAGE_TYPES_CRITTER; ++i) {
-                    critterData.damageResist[i] = utils.readBE32();
+                    critterData.damageResist[i] = utils.readBE32Signed();
                 }
 
-                critterData.age = utils.readBE32();
-                critterData.gender = utils.readBE32();
+                critterData.age = utils.readBE32Signed();
+                critterData.gender = utils.readBE32Signed();
 
                 // Bonus SPECIAL stats (7 stats)
                 for (int i = 0; i < Pro::SPECIAL_STATS_COUNT; ++i) {
-                    critterData.bonusSpecialStats[i] = utils.readBE32();
+                    critterData.bonusSpecialStats[i] = utils.readBE32Signed();
                 }
 
-                critterData.bonusHealthPoints = utils.readBE32();
-                critterData.bonusActionPoints = utils.readBE32();
-                critterData.bonusArmorClass = utils.readBE32();
-                critterData.bonusUnused = utils.readBE32();
-                critterData.bonusMeleeDamage = utils.readBE32();
-                critterData.bonusCarryWeight = utils.readBE32();
-                critterData.bonusSequence = utils.readBE32();
-                critterData.bonusHealingRate = utils.readBE32();
-                critterData.bonusCriticalChance = utils.readBE32();
-                critterData.bonusBetterCriticals = utils.readBE32();
+                critterData.bonusHealthPoints = utils.readBE32Signed();
+                critterData.bonusActionPoints = utils.readBE32Signed();
+                critterData.bonusArmorClass = utils.readBE32Signed();
+                critterData.bonusUnarmedDamage = utils.readBE32Signed();
+                critterData.bonusMeleeDamage = utils.readBE32Signed();
+                critterData.bonusCarryWeight = utils.readBE32Signed();
+                critterData.bonusSequence = utils.readBE32Signed();
+                critterData.bonusHealingRate = utils.readBE32Signed();
+                critterData.bonusCriticalChance = utils.readBE32Signed();
+                critterData.bonusBetterCriticals = utils.readBE32Signed();
 
-                // Bonus Damage threshold (8 values)
-                for (int i = 0; i < Pro::BONUS_DAMAGE_ARRAYS; ++i) {
-                    critterData.bonusDamageThreshold[i] = utils.readBE32();
+                // Bonus damage threshold stats (7 values).
+                for (int i = 0; i < Pro::BONUS_DAMAGE_THRESHOLD_COUNT; ++i) {
+                    critterData.bonusDamageThreshold[i] = utils.readBE32Signed();
                 }
 
-                // Bonus Damage resistance (8 values)
-                for (int i = 0; i < Pro::BONUS_DAMAGE_ARRAYS; ++i) {
-                    critterData.bonusDamageResistance[i] = utils.readBE32();
+                // Bonus damage resistance stats, including radiation and poison (9 values).
+                for (int i = 0; i < Pro::BONUS_DAMAGE_RESISTANCE_COUNT; ++i) {
+                    critterData.bonusDamageResistance[i] = utils.readBE32Signed();
                 }
 
-                critterData.bonusAge = utils.readBE32();
-                critterData.bonusGender = utils.readBE32();
+                critterData.bonusAge = utils.readBE32Signed();
+                critterData.bonusGender = utils.readBE32Signed();
 
                 // Skills (18 different skills)
                 for (int i = 0; i < Pro::SKILLS_COUNT; ++i) {
-                    critterData.skills[i] = utils.readBE32();
+                    critterData.skills[i] = utils.readBE32Signed();
                 }
 
-                critterData.bodyType = utils.readBE32();
-                critterData.experienceForKill = utils.readBE32();
-                critterData.killType = utils.readBE32();
+                critterData.bodyType = utils.readBE32Signed();
+                critterData.experienceForKill = utils.readBE32Signed();
+                critterData.killType = utils.readBE32Signed();
 
                 // Damage type field is optional - certain maps (depolva, depolvb, kladwtwn) contains PRO files without it
                 // Could be a remnant from Fallout 1 where the PRO format was 412 bytes vs 416 bytes in Fallout 2
                 if (utils.bytesRemaining() >= Pro::FIELD_SIZE_BYTES) {
-                    critterData.damageType = utils.readBE32();
+                    critterData.damageType = utils.readBE32Signed();
                 } else {
                     critterData.damageType = 0; // Default value for 412-byte format
                     spdlog::debug("Critter PRO missing damage type field (412-byte format, likely Fallout 1 compatibility)");
@@ -244,27 +244,27 @@ std::unique_ptr<Pro> ProReader::read() {
 
                 switch ((Pro::SCENERY_TYPE)subtypeId) {
                     case Pro::SCENERY_TYPE::DOOR: {
-                        sceneryData.doorData.walkThroughFlag = utils.readBE32();
-                        sceneryData.doorData.unknownField = utils.readBE32();
+                        sceneryData.doorData.openFlags = utils.readBE32();
+                        sceneryData.doorData.keyCode = utils.readBE32();
                         break;
                     }
                     case Pro::SCENERY_TYPE::STAIRS: {
-                        sceneryData.stairsData.destTile = utils.readBE32();
-                        sceneryData.stairsData.destElevation = utils.readBE32();
+                        sceneryData.stairsData.destinationBuiltTile = utils.readBE32();
+                        sceneryData.stairsData.destinationMap = utils.readBE32();
                         break;
                     }
                     case Pro::SCENERY_TYPE::ELEVATOR: {
-                        sceneryData.elevatorData.elevatorType = utils.readBE32();
-                        sceneryData.elevatorData.elevatorLevel = utils.readBE32();
+                        sceneryData.elevatorData.type = utils.readBE32();
+                        sceneryData.elevatorData.level = utils.readBE32();
                         break;
                     }
-                    case Pro::SCENERY_TYPE::LADDER_BOTTOM:
-                    case Pro::SCENERY_TYPE::LADDER_TOP: {
-                        sceneryData.ladderData.destTileAndElevation = utils.readBE32();
+                    case Pro::SCENERY_TYPE::LADDER_UP:
+                    case Pro::SCENERY_TYPE::LADDER_DOWN: {
+                        sceneryData.ladderData.destinationBuiltTile = utils.readBE32();
                         break;
                     }
                     case Pro::SCENERY_TYPE::GENERIC: {
-                        sceneryData.genericData.unknownField = utils.readBE32();
+                        sceneryData.genericData.genericFlags = utils.readBE32();
                         break;
                     }
                 }

@@ -5,6 +5,9 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QLineEdit>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QVBoxLayout>
 #include <climits>
 
@@ -12,30 +15,83 @@ namespace geck {
 
 namespace {
 
-    constexpr int MAX_SOUND_ID = 255;
-    constexpr int MAX_MAP_TILE = 39999;
-    constexpr int MAX_ELEVATION = 3;
+constexpr int MAX_SOUND_ID = 255;
 
+QString hexWord(uint32_t value) {
+    return QStringLiteral("%1").arg(value, 8, 16, QLatin1Char('0')).toUpper();
 }
+
+bool parseHexWord(const QLineEdit* edit, uint32_t& value) {
+    if (!edit) {
+        return false;
+    }
+    static const QRegularExpression pattern(QStringLiteral("^[0-9A-Fa-f]{1,8}$"));
+    const QString text = edit->text().trimmed();
+    if (!pattern.match(text).hasMatch()) {
+        return false;
+    }
+    bool ok = false;
+    const uint parsed = text.toUInt(&ok, 16);
+    if (!ok) {
+        return false;
+    }
+    value = parsed;
+    return true;
+}
+
+uint32_t signedSpinValue(const QSpinBox* spin) {
+    return static_cast<uint32_t>(static_cast<int32_t>(spin ? spin->value() : 0));
+}
+
+void setSignedSpinValue(QSpinBox* spin, uint32_t value) {
+    if (spin) {
+        spin->setValue(static_cast<int32_t>(value));
+    }
+}
+
+void configureSignedSpin(QSpinBox* spin, const QString& objectName) {
+    if (!spin) {
+        return;
+    }
+    spin->setRange(INT_MIN, INT_MAX);
+    spin->setObjectName(objectName);
+}
+
+QLineEdit* createHexEdit(QWidget* parent, const QString& objectName, const QString& tooltip) {
+    auto* edit = new QLineEdit(parent);
+    edit->setObjectName(objectName);
+    edit->setMaxLength(8);
+    edit->setValidator(new QRegularExpressionValidator(
+        QRegularExpression(QStringLiteral("[0-9A-Fa-f]{0,8}")), edit));
+    edit->setToolTip(tooltip);
+    return edit;
+}
+
+} // namespace
 
 ProSceneryWidget::ProSceneryWidget(resource::GameResources& resources, QWidget* parent)
     : ProTabWidget(resources, parent)
     , _materialIdCombo(nullptr)
     , _soundIdEdit(nullptr)
     , _typeCombo(nullptr)
+    , _scriptSidEdit(nullptr)
+    , _extendedFlagsEdit(nullptr)
     , _doorGroup(nullptr)
     , _stairsGroup(nullptr)
     , _elevatorGroup(nullptr)
     , _ladderGroup(nullptr)
     , _genericGroup(nullptr)
-    , _doorWalkThroughCheck(nullptr)
-    , _doorUnknownEdit(nullptr)
-    , _stairsDestTileEdit(nullptr)
-    , _stairsDestElevationEdit(nullptr)
+    , _doorOpenFlagsEdit(nullptr)
+    , _doorKeyCodeEdit(nullptr)
+    , _stairsDestBuiltTileEdit(nullptr)
+    , _stairsDestinationMapEdit(nullptr)
     , _elevatorTypeEdit(nullptr)
     , _elevatorLevelEdit(nullptr)
-    , _ladderDestTileElevationEdit(nullptr)
-    , _genericUnknownEdit(nullptr) {
+    , _ladderDestBuiltTileEdit(nullptr)
+    , _genericFlagsEdit(nullptr)
+    , _loading(false)
+    , _loadedSubtypeId(static_cast<uint32_t>(Pro::SCENERY_TYPE::GENERIC))
+    , _loadedMaterialId(static_cast<uint32_t>(-1)) {
     setupUI();
 }
 
@@ -58,17 +114,33 @@ void ProSceneryWidget::setupUI() {
     auto* basicLayout = createStandardFormLayout();
     addLayoutToGroupBox(basicGroup, basicLayout);
 
-    _materialIdCombo = createMaterialComboBox("Material type for scenery");
+    _materialIdCombo = createMaterialComboBox("FISSION scenery material enum from proto.msg");
+    _materialIdCombo->setObjectName(QStringLiteral("sceneryMaterialCombo"));
     basicLayout->addRow("Material:", _materialIdCombo);
 
-    _soundIdEdit = createSpinBox(0, MAX_SOUND_ID, "Sound ID for interactions");
+    _soundIdEdit = createSpinBox(0, MAX_SOUND_ID,
+        "Raw FISSION scenery soundId byte. New scenery defaults to ASCII '0' (48).");
+    _soundIdEdit->setObjectName(QStringLiteral("scenerySoundIdEdit"));
     basicLayout->addRow("Sound ID:", _soundIdEdit);
 
-    _typeCombo = createComboBox(game::enums::sceneryTypes(_resources), "Scenery subtype");
+    _typeCombo = createComboBox(game::enums::sceneryTypes(_resources), "FISSION scenery subtype");
+    _typeCombo->setObjectName(QStringLiteral("sceneryTypeCombo"));
     basicLayout->addRow("Type:", _typeCombo);
-    connect(_typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
-        updateTypeSpecificGroups();
-    });
+    connect(_typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+        [this](int) { onSceneryTypeChanged(); });
+
+    _scriptSidEdit = createSpinBox(INT_MIN, INT_MAX,
+        "FISSION signed script program index. -1 means no script.");
+    _scriptSidEdit->setObjectName(QStringLiteral("sceneryScriptSidEdit"));
+    basicLayout->addRow("Script SID:", _scriptSidEdit);
+
+    _extendedFlagsEdit = createHexEdit(basicGroup, QStringLiteral("sceneryExtendedFlagsEdit"),
+        "Raw FISSION SceneryProto.extendedFlags word. Known bits include 0x00000001 "
+        "(ground magic-hands animation), 0x00000800 (can use), 0x00002000 (look), "
+        "0x08000000 (hidden), and 0x10000000-0x80000000 (corner orientation). "
+        "Unknown bits are preserved.");
+    basicLayout->addRow("Extended Flags (hex):", _extendedFlagsEdit);
+    connect(_extendedFlagsEdit, &QLineEdit::textChanged, this, &ProSceneryWidget::onFieldChanged);
 
     leftColumnLayout->addWidget(basicGroup);
     leftColumnLayout->addStretch();
@@ -77,47 +149,60 @@ void ProSceneryWidget::setupUI() {
     addLayoutToGroupBox(_doorGroup, doorLayout);
     _doorGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
 
-    _doorWalkThroughCheck = new QCheckBox("Walk Through");
-    _doorWalkThroughCheck->setToolTip("Allow walking through the door");
-    connectCheckBox(_doorWalkThroughCheck);
-    doorLayout->addRow("", _doorWalkThroughCheck);
+    _doorOpenFlagsEdit = createSpinBox(INT_MIN, INT_MAX,
+        "Raw signed FISSION SceneryProtoDoorData.openFlags value.");
+    configureSignedSpin(_doorOpenFlagsEdit, QStringLiteral("sceneryDoorOpenFlagsEdit"));
+    doorLayout->addRow("Open Flags:", _doorOpenFlagsEdit);
 
-    _doorUnknownEdit = createSpinBox(0, INT_MAX, "Door unknown field");
-    doorLayout->addRow("Unknown Field:", _doorUnknownEdit);
+    _doorKeyCodeEdit = createSpinBox(INT_MIN, INT_MAX,
+        "Raw signed FISSION SceneryProtoDoorData.keyCode value.");
+    configureSignedSpin(_doorKeyCodeEdit, QStringLiteral("sceneryDoorKeyCodeEdit"));
+    doorLayout->addRow("Key Code:", _doorKeyCodeEdit);
 
     auto* stairsLayout = createStandardFormLayout();
     addLayoutToGroupBox(_stairsGroup, stairsLayout);
     _stairsGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
 
-    _stairsDestTileEdit = createSpinBox(0, MAX_MAP_TILE, "Destination tile number");
-    stairsLayout->addRow("Dest Tile:", _stairsDestTileEdit);
+    _stairsDestBuiltTileEdit = createSpinBox(INT_MIN, INT_MAX,
+        "FISSION packed built-tile destination (tile, elevation, and rotation). -1 means unset.");
+    configureSignedSpin(_stairsDestBuiltTileEdit, QStringLiteral("sceneryStairsDestinationBuiltTileEdit"));
+    stairsLayout->addRow("Destination Built Tile:", _stairsDestBuiltTileEdit);
 
-    _stairsDestElevationEdit = createSpinBox(0, MAX_ELEVATION, "Destination elevation");
-    stairsLayout->addRow("Dest Elevation:", _stairsDestElevationEdit);
+    _stairsDestinationMapEdit = createSpinBox(INT_MIN, INT_MAX,
+        "FISSION destination map ID. -1 means unset.");
+    configureSignedSpin(_stairsDestinationMapEdit, QStringLiteral("sceneryStairsDestinationMapEdit"));
+    stairsLayout->addRow("Destination Map:", _stairsDestinationMapEdit);
 
     auto* elevatorLayout = createStandardFormLayout();
     addLayoutToGroupBox(_elevatorGroup, elevatorLayout);
     _elevatorGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
 
-    _elevatorTypeEdit = createSpinBox(0, INT_MAX, "Elevator type");
-    elevatorLayout->addRow("Type:", _elevatorTypeEdit);
+    _elevatorTypeEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION elevator type. -1 is the default unset value.");
+    configureSignedSpin(_elevatorTypeEdit, QStringLiteral("sceneryElevatorTypeEdit"));
+    elevatorLayout->addRow("Elevator Type:", _elevatorTypeEdit);
 
-    _elevatorLevelEdit = createSpinBox(0, INT_MAX, "Elevator level");
-    elevatorLayout->addRow("Level:", _elevatorLevelEdit);
+    _elevatorLevelEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION elevator level. -1 is the default unset value.");
+    configureSignedSpin(_elevatorLevelEdit, QStringLiteral("sceneryElevatorLevelEdit"));
+    elevatorLayout->addRow("Elevator Level:", _elevatorLevelEdit);
 
     auto* ladderLayout = createStandardFormLayout();
     addLayoutToGroupBox(_ladderGroup, ladderLayout);
     _ladderGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
 
-    _ladderDestTileElevationEdit = createSpinBox(0, INT_MAX, "Destination tile and elevation combined");
-    ladderLayout->addRow("Dest Tile+Elev:", _ladderDestTileElevationEdit);
+    _ladderDestBuiltTileEdit = createSpinBox(INT_MIN, INT_MAX,
+        "FISSION packed destination built-tile value. The destination map belongs to map-object instance data.");
+    configureSignedSpin(_ladderDestBuiltTileEdit, QStringLiteral("sceneryLadderDestinationBuiltTileEdit"));
+    ladderLayout->addRow("Destination Built Tile:", _ladderDestBuiltTileEdit);
 
     auto* genericLayout = createStandardFormLayout();
     addLayoutToGroupBox(_genericGroup, genericLayout);
     _genericGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
 
-    _genericUnknownEdit = createSpinBox(0, INT_MAX, "Generic unknown field");
-    genericLayout->addRow("Unknown Field:", _genericUnknownEdit);
+    _genericFlagsEdit = createHexEdit(_genericGroup, QStringLiteral("sceneryGenericFlagsEdit"),
+        "Raw FISSION SceneryProtoGenericData.genericFlags word. FISSION checks bit 0x04 "
+        "to determine whether generic scenery can be opened. Other bits are preserved as raw data.");
+    genericLayout->addRow("Generic Flags (hex):", _genericFlagsEdit);
+    connect(_genericFlagsEdit, &QLineEdit::textChanged, this, &ProSceneryWidget::onFieldChanged);
 
     rightColumnLayout->addWidget(_doorGroup);
     rightColumnLayout->addWidget(_stairsGroup);
@@ -134,53 +219,43 @@ void ProSceneryWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
         return;
     }
 
+    _loading = true;
+    _loadedSubtypeId = pro->objectSubtypeId();
+    _loadedMaterialId = pro->sceneryData.materialId;
+
     setComboIndexSafe(_materialIdCombo, pro->sceneryData.materialId);
-    if (_soundIdEdit) {
-        _soundIdEdit->setValue(static_cast<int>(pro->sceneryData.soundId));
-    }
+    _soundIdEdit->setValue(static_cast<int>(pro->sceneryData.soundId));
+    setComboIndexSafe(_typeCombo, _loadedSubtypeId);
+    _scriptSidEdit->setValue(static_cast<int32_t>(pro->commonItemData.SID));
+    _extendedFlagsEdit->setText(hexWord(pro->commonItemData.flagsExt));
 
-    const auto sceneryType = static_cast<Pro::SCENERY_TYPE>(pro->objectSubtypeId());
-    setComboIndexSafe(_typeCombo, static_cast<uint32_t>(sceneryType));
-
+    const auto sceneryType = currentSceneryType();
     switch (sceneryType) {
         case Pro::SCENERY_TYPE::DOOR:
-            if (_doorWalkThroughCheck) {
-                _doorWalkThroughCheck->setChecked(pro->sceneryData.doorData.walkThroughFlag != 0);
-            }
-            if (_doorUnknownEdit) {
-                _doorUnknownEdit->setValue(static_cast<int>(pro->sceneryData.doorData.unknownField));
-            }
+            setSignedSpinValue(_doorOpenFlagsEdit, pro->sceneryData.doorData.openFlags);
+            setSignedSpinValue(_doorKeyCodeEdit, pro->sceneryData.doorData.keyCode);
             break;
         case Pro::SCENERY_TYPE::STAIRS:
-            if (_stairsDestTileEdit) {
-                _stairsDestTileEdit->setValue(static_cast<int>(pro->sceneryData.stairsData.destTile));
-            }
-            if (_stairsDestElevationEdit) {
-                _stairsDestElevationEdit->setValue(static_cast<int>(pro->sceneryData.stairsData.destElevation));
-            }
+            setSignedSpinValue(_stairsDestBuiltTileEdit, pro->sceneryData.stairsData.destinationBuiltTile);
+            setSignedSpinValue(_stairsDestinationMapEdit, pro->sceneryData.stairsData.destinationMap);
             break;
         case Pro::SCENERY_TYPE::ELEVATOR:
-            if (_elevatorTypeEdit) {
-                _elevatorTypeEdit->setValue(static_cast<int>(pro->sceneryData.elevatorData.elevatorType));
-            }
-            if (_elevatorLevelEdit) {
-                _elevatorLevelEdit->setValue(static_cast<int>(pro->sceneryData.elevatorData.elevatorLevel));
-            }
+            setSignedSpinValue(_elevatorTypeEdit, pro->sceneryData.elevatorData.type);
+            setSignedSpinValue(_elevatorLevelEdit, pro->sceneryData.elevatorData.level);
             break;
-        case Pro::SCENERY_TYPE::LADDER_BOTTOM:
-        case Pro::SCENERY_TYPE::LADDER_TOP:
-            if (_ladderDestTileElevationEdit) {
-                _ladderDestTileElevationEdit->setValue(static_cast<int>(pro->sceneryData.ladderData.destTileAndElevation));
-            }
+        case Pro::SCENERY_TYPE::LADDER_UP:
+        case Pro::SCENERY_TYPE::LADDER_DOWN:
+            setSignedSpinValue(_ladderDestBuiltTileEdit, pro->sceneryData.ladderData.destinationBuiltTile);
             break;
         case Pro::SCENERY_TYPE::GENERIC:
-            if (_genericUnknownEdit) {
-                _genericUnknownEdit->setValue(static_cast<int>(pro->sceneryData.genericData.unknownField));
-            }
+            _genericFlagsEdit->setText(hexWord(pro->sceneryData.genericData.genericFlags));
+            break;
+        default:
             break;
     }
 
     updateTypeSpecificGroups();
+    _loading = false;
 }
 
 void ProSceneryWidget::saveToPro(std::shared_ptr<Pro>& pro) {
@@ -188,51 +263,44 @@ void ProSceneryWidget::saveToPro(std::shared_ptr<Pro>& pro) {
         return;
     }
 
-    if (_materialIdCombo) {
-        pro->sceneryData.materialId = static_cast<uint32_t>(_materialIdCombo->currentIndex());
-    }
-    if (_soundIdEdit) {
-        pro->sceneryData.soundId = static_cast<uint8_t>(_soundIdEdit->value());
+    pro->sceneryData.materialId = static_cast<uint32_t>(getComboValue(
+        _materialIdCombo, static_cast<int32_t>(_loadedMaterialId)));
+    pro->sceneryData.soundId = static_cast<uint8_t>(_soundIdEdit->value());
+    pro->commonItemData.SID = static_cast<uint32_t>(static_cast<int32_t>(_scriptSidEdit->value()));
+
+    uint32_t extendedFlags = 0;
+    if (parseHexWord(_extendedFlagsEdit, extendedFlags)) {
+        pro->commonItemData.flagsExt = extendedFlags;
     }
 
-    const auto sceneryType = currentSceneryType();
-    pro->setObjectSubtypeId(static_cast<unsigned>(sceneryType));
+    const int subtypeValue = currentSceneryTypeValue();
+    pro->setObjectSubtypeId(static_cast<unsigned int>(subtypeValue));
 
-    switch (sceneryType) {
+    switch (static_cast<Pro::SCENERY_TYPE>(subtypeValue)) {
         case Pro::SCENERY_TYPE::DOOR:
-            if (_doorWalkThroughCheck) {
-                pro->sceneryData.doorData.walkThroughFlag = _doorWalkThroughCheck->isChecked() ? 1U : 0U;
-            }
-            if (_doorUnknownEdit) {
-                pro->sceneryData.doorData.unknownField = static_cast<uint32_t>(_doorUnknownEdit->value());
-            }
+            pro->sceneryData.doorData.openFlags = signedSpinValue(_doorOpenFlagsEdit);
+            pro->sceneryData.doorData.keyCode = signedSpinValue(_doorKeyCodeEdit);
             break;
         case Pro::SCENERY_TYPE::STAIRS:
-            if (_stairsDestTileEdit) {
-                pro->sceneryData.stairsData.destTile = static_cast<uint32_t>(_stairsDestTileEdit->value());
-            }
-            if (_stairsDestElevationEdit) {
-                pro->sceneryData.stairsData.destElevation = static_cast<uint32_t>(_stairsDestElevationEdit->value());
-            }
+            pro->sceneryData.stairsData.destinationBuiltTile = signedSpinValue(_stairsDestBuiltTileEdit);
+            pro->sceneryData.stairsData.destinationMap = signedSpinValue(_stairsDestinationMapEdit);
             break;
         case Pro::SCENERY_TYPE::ELEVATOR:
-            if (_elevatorTypeEdit) {
-                pro->sceneryData.elevatorData.elevatorType = static_cast<uint32_t>(_elevatorTypeEdit->value());
-            }
-            if (_elevatorLevelEdit) {
-                pro->sceneryData.elevatorData.elevatorLevel = static_cast<uint32_t>(_elevatorLevelEdit->value());
+            pro->sceneryData.elevatorData.type = signedSpinValue(_elevatorTypeEdit);
+            pro->sceneryData.elevatorData.level = signedSpinValue(_elevatorLevelEdit);
+            break;
+        case Pro::SCENERY_TYPE::LADDER_UP:
+        case Pro::SCENERY_TYPE::LADDER_DOWN:
+            pro->sceneryData.ladderData.destinationBuiltTile = signedSpinValue(_ladderDestBuiltTileEdit);
+            break;
+        case Pro::SCENERY_TYPE::GENERIC: {
+            uint32_t genericFlags = 0;
+            if (parseHexWord(_genericFlagsEdit, genericFlags)) {
+                pro->sceneryData.genericData.genericFlags = genericFlags;
             }
             break;
-        case Pro::SCENERY_TYPE::LADDER_BOTTOM:
-        case Pro::SCENERY_TYPE::LADDER_TOP:
-            if (_ladderDestTileElevationEdit) {
-                pro->sceneryData.ladderData.destTileAndElevation = static_cast<uint32_t>(_ladderDestTileElevationEdit->value());
-            }
-            break;
-        case Pro::SCENERY_TYPE::GENERIC:
-            if (_genericUnknownEdit) {
-                pro->sceneryData.genericData.unknownField = static_cast<uint32_t>(_genericUnknownEdit->value());
-            }
+        }
+        default:
             break;
     }
 }
@@ -245,8 +313,18 @@ QString ProSceneryWidget::getTabLabel() const {
     return "Scenery";
 }
 
+bool ProSceneryWidget::hasValidFlags() const {
+    uint32_t ignored = 0;
+    if (!parseHexWord(_extendedFlagsEdit, ignored)) {
+        return false;
+    }
+    return currentSceneryType() != Pro::SCENERY_TYPE::GENERIC
+        || parseHexWord(_genericFlagsEdit, ignored);
+}
+
 void ProSceneryWidget::updateTypeSpecificGroups() {
-    const auto sceneryType = currentSceneryType();
+    const int typeValue = currentSceneryTypeValue();
+    const auto sceneryType = static_cast<Pro::SCENERY_TYPE>(typeValue);
     if (_doorGroup) {
         _doorGroup->setVisible(sceneryType == Pro::SCENERY_TYPE::DOOR);
     }
@@ -256,8 +334,8 @@ void ProSceneryWidget::updateTypeSpecificGroups() {
     if (_elevatorGroup) {
         _elevatorGroup->setVisible(sceneryType == Pro::SCENERY_TYPE::ELEVATOR);
     }
-    const bool isLadder = sceneryType == Pro::SCENERY_TYPE::LADDER_BOTTOM
-        || sceneryType == Pro::SCENERY_TYPE::LADDER_TOP;
+    const bool isLadder = sceneryType == Pro::SCENERY_TYPE::LADDER_UP
+        || sceneryType == Pro::SCENERY_TYPE::LADDER_DOWN;
     if (_ladderGroup) {
         _ladderGroup->setVisible(isLadder);
     }
@@ -266,15 +344,57 @@ void ProSceneryWidget::updateTypeSpecificGroups() {
     }
 }
 
+void ProSceneryWidget::onSceneryTypeChanged() {
+    updateTypeSpecificGroups();
+    if (_loading) {
+        return;
+    }
+
+    // FISSION proto_scenery_subdata_init() uses these defaults when a new
+    // scenery subtype is selected. Existing unrecognized flag bits survive.
+    switch (currentSceneryType()) {
+        case Pro::SCENERY_TYPE::DOOR:
+            _doorOpenFlagsEdit->setValue(0);
+            _doorKeyCodeEdit->setValue(0);
+            break;
+        case Pro::SCENERY_TYPE::STAIRS:
+            _stairsDestBuiltTileEdit->setValue(-1);
+            _stairsDestinationMapEdit->setValue(-1);
+            break;
+        case Pro::SCENERY_TYPE::ELEVATOR:
+            _elevatorTypeEdit->setValue(-1);
+            _elevatorLevelEdit->setValue(-1);
+            break;
+        case Pro::SCENERY_TYPE::LADDER_UP:
+        case Pro::SCENERY_TYPE::LADDER_DOWN:
+            _ladderDestBuiltTileEdit->setValue(-1);
+            break;
+        case Pro::SCENERY_TYPE::GENERIC:
+            _genericFlagsEdit->setText(QStringLiteral("00000000"));
+            break;
+        default:
+            break;
+    }
+
+    const bool hasCanUse = currentSceneryType() != Pro::SCENERY_TYPE::GENERIC
+        && currentSceneryTypeValue() >= static_cast<int>(Pro::SCENERY_TYPE::DOOR)
+        && currentSceneryTypeValue() <= static_cast<int>(Pro::SCENERY_TYPE::LADDER_DOWN);
+    if (hasCanUse) {
+        uint32_t flags = 0;
+        if (!parseHexWord(_extendedFlagsEdit, flags)) {
+            flags = 0;
+        }
+        flags |= static_cast<uint32_t>(Pro::ExtendedSceneryFlags::CAN_USE);
+        _extendedFlagsEdit->setText(hexWord(flags));
+    }
+}
+
+int ProSceneryWidget::currentSceneryTypeValue() const {
+    return getComboValue(_typeCombo, static_cast<int>(_loadedSubtypeId));
+}
+
 Pro::SCENERY_TYPE ProSceneryWidget::currentSceneryType() const {
-    if (!_typeCombo) {
-        return Pro::SCENERY_TYPE::GENERIC;
-    }
-    const int currentIndex = _typeCombo->currentIndex();
-    if (currentIndex < 0) {
-        return Pro::SCENERY_TYPE::GENERIC;
-    }
-    return static_cast<Pro::SCENERY_TYPE>(currentIndex);
+    return static_cast<Pro::SCENERY_TYPE>(currentSceneryTypeValue());
 }
 
 } // namespace geck

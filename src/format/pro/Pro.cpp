@@ -92,6 +92,80 @@ void Pro::initializeFissionItemDefaults(ITEM_TYPE itemType) {
     }
 }
 
+void Pro::initializeFissionCritterDefaults() {
+    // Match FISSION proto_critter_init() and protoCritterDataResetStats(). Keep
+    // the project-assigned PID and message ID intact.
+    header.FID = 0x01000000; // buildFid(OBJ_TYPE_CRITTER, 0, 0, 0, 0) fallback.
+    header.light_distance = 0;
+    header.light_intensity = 0;
+    header.flags = static_cast<uint32_t>(ProtoFlags::LIGHT_THRU);
+
+    commonItemData.flagsExt = static_cast<uint32_t>(ExtendedItemFlags::LOOK)
+        | static_cast<uint32_t>(ExtendedItemFlags::CAN_TALK_TO);
+    commonItemData.SID = static_cast<uint32_t>(-1);
+
+    critterData = {};
+    critterData.headFID = static_cast<uint32_t>(-1);
+    critterData.aiPacket = 1;
+    critterData.teamNumber = 0;
+    critterData.flags = 0;
+    for (int i = 0; i < SPECIAL_STATS_COUNT; ++i) {
+        critterData.specialStats[i] = 5;
+    }
+    // Derived-stat defaults are zero except EMP resistance (stat index 29).
+    critterData.damageResist[5] = 100;
+    critterData.age = 25;
+    critterData.gender = 0;
+    critterData.bodyType = 0;
+    critterData.experienceForKill = 60;
+    critterData.killType = 0;
+    critterData.damageType = 0;
+}
+
+void Pro::initializeFissionSceneryDefaults(SCENERY_TYPE sceneryType) {
+    // Match FISSION proto_scenery_init() and proto_scenery_subdata_init().
+    // Project-assigned PID and message ID remain untouched. FID uses the
+    // fallback scenery art (index zero); the user can choose a target FRM.
+    setObjectSubtypeId(static_cast<unsigned int>(sceneryType));
+
+    header.FID = 0x02000000;
+    header.light_distance = 0;
+    header.light_intensity = 0;
+    header.flags = 0;
+
+    commonItemData.flagsExt = static_cast<uint32_t>(ExtendedSceneryFlags::LOOK);
+    commonItemData.SID = static_cast<uint32_t>(-1);
+
+    sceneryData = {};
+    sceneryData.materialId = static_cast<uint32_t>(-1);
+    sceneryData.soundId = static_cast<uint8_t>('0');
+
+    switch (sceneryType) {
+        case SCENERY_TYPE::DOOR:
+            sceneryData.doorData.openFlags = 0;
+            commonItemData.flagsExt |= static_cast<uint32_t>(ExtendedSceneryFlags::CAN_USE);
+            break;
+        case SCENERY_TYPE::STAIRS:
+            sceneryData.stairsData.destinationBuiltTile = static_cast<uint32_t>(-1);
+            sceneryData.stairsData.destinationMap = static_cast<uint32_t>(-1);
+            commonItemData.flagsExt |= static_cast<uint32_t>(ExtendedSceneryFlags::CAN_USE);
+            break;
+        case SCENERY_TYPE::ELEVATOR:
+            sceneryData.elevatorData.type = static_cast<uint32_t>(-1);
+            sceneryData.elevatorData.level = static_cast<uint32_t>(-1);
+            commonItemData.flagsExt |= static_cast<uint32_t>(ExtendedSceneryFlags::CAN_USE);
+            break;
+        case SCENERY_TYPE::LADDER_UP:
+        case SCENERY_TYPE::LADDER_DOWN:
+            sceneryData.ladderData.destinationBuiltTile = static_cast<uint32_t>(-1);
+            commonItemData.flagsExt |= static_cast<uint32_t>(ExtendedSceneryFlags::CAN_USE);
+            break;
+        case SCENERY_TYPE::GENERIC:
+            sceneryData.genericData.genericFlags = 0;
+            break;
+    }
+}
+
 unsigned int Pro::objectSubtypeId() const {
     return _objectSubtypeId;
 }

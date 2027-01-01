@@ -496,6 +496,22 @@ void ProEditorDialog::onAccept() {
         return;
     }
 
+    if (auto* critterWidget = qobject_cast<ProCritterWidget*>(_typeSpecificWidget);
+        critterWidget != nullptr && !critterWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(critterWidget);
+        QMessageBox::warning(this, tr("Invalid Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the CRITTER extended-flags field."));
+        return;
+    }
+
+    if (auto* sceneryWidget = qobject_cast<ProSceneryWidget*>(_typeSpecificWidget);
+        sceneryWidget != nullptr && !sceneryWidget->hasValidFlags()) {
+        _tabWidget->setCurrentWidget(sceneryWidget);
+        QMessageBox::warning(this, tr("Invalid Scenery Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the Scenery extended-flags and generic-flags fields."));
+        return;
+    }
+
     saveProData();
 
     if (!_projectSavePath.empty()) {

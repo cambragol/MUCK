@@ -4,6 +4,7 @@
 
 #include "format/ai/AiPacket.h"
 
+class QLineEdit;
 class QTabWidget;
 class QPushButton;
 
@@ -20,27 +21,26 @@ public:
     void saveToPro(std::shared_ptr<Pro>& pro) override;
     bool canHandle(const std::shared_ptr<Pro>& pro) const override;
     QString getTabLabel() const override;
+    [[nodiscard]] bool hasValidExtendedFlags() const;
 
 private:
     void setupUI();
     void setupStatsTab(QTabWidget* parentTabs);
+    void setupBonusTab(QTabWidget* parentTabs);
     void setupDefenceTab(QTabWidget* parentTabs);
     void setupGeneralTab(QTabWidget* parentTabs);
     void updateHeadFidLabel();
-    // Resolve the AI Packet spin box value to its ai.txt name and show it beside the number.
     void updateAiPacketNameLabel();
     uint32_t currentCritterFlags() const;
 
-    // data/ai.txt packet -> name table, loaded once so the AI Packet field reads as a name
-    // (engine-fidelity: the spin box still stores the raw packet number). Empty if unmounted.
     AiTxt _aiTxt;
-
     static constexpr Frm::FRM_TYPE HeadFrmObjectType = Frm::FRM_TYPE::CRITTER;
 
     QSpinBox* _specialStatEdits[7];
     QSpinBox* _skillEdits[18];
     QSpinBox* _damageThresholdEdits[7];
     QSpinBox* _damageResistEdits[9];
+    QSpinBox* _bonusStatEdits[35];
 
     QLabel* _headFidLabel;
     QPushButton* _headFidSelectorButton;
@@ -64,6 +64,7 @@ private:
     QSpinBox* _maxHitPointsEdit;
     QSpinBox* _actionPointsEdit;
     QSpinBox* _armorClassEdit;
+    QSpinBox* _unarmedDamageEdit;
     QSpinBox* _meleeDamageEdit;
     QSpinBox* _carryWeightMaxEdit;
     QSpinBox* _sequenceEdit;
@@ -74,8 +75,10 @@ private:
     QComboBox* _genderCombo;
     QComboBox* _bodyTypeCombo;
     QSpinBox* _experienceEdit;
-    QSpinBox* _killTypeEdit;
-    QSpinBox* _damageTypeEdit;
+    QComboBox* _killTypeCombo;
+    QComboBox* _damageTypeCombo;
+    QLineEdit* _extendedFlagsEdit;
+    uint32_t _originalCritterFlags = 0;
 };
 
 } // namespace geck

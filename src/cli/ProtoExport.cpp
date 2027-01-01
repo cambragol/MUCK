@@ -33,8 +33,7 @@ namespace {
         "electrical", "emp", "explosion" }; // DamageType
     constexpr std::array<std::string_view, 7> kSpecialKeys{ "strength", "perception", "endurance", "charisma",
         "intelligence", "agility", "luck" }; // STAT_STRENGTH .. STAT_LUCK
-    // STAT_MAXIMUM_HIT_POINTS .. STAT_BETTER_CRITICALS (fallout2-ce stat_defs.h). Stat 10 is
-    // STAT_UNARMED_DAMAGE; gecko's CritterData calls that slot `unused`.
+    // STAT_MAXIMUM_HIT_POINTS .. STAT_BETTER_CRITICALS (FISSION stat_defs.h).
     constexpr std::array<std::string_view, 10> kDerivedKeys{ "maxHitPoints", "maxActionPoints", "armorClass",
         "unarmedDamage", "meleeDamage", "carryWeight", "sequence", "healingRate", "criticalChance",
         "betterCriticals" };
@@ -42,7 +41,7 @@ namespace {
         "meleeWeapons", "throwing", "firstAid", "doctor", "sneak", "lockpick", "steal", "traps", "science",
         "repair", "speech", "barter", "gambling", "outdoorsman" }; // skill_defs.h Skill
 
-    // fallout2-ce item.cc: a weapon's extendedFlags nibble (primary = & 0x0F, secondary = & 0xF0 >> 4)
+    // FISSION item.cc: a weapon's extendedFlags nibble (primary = & 0x0F, secondary = & 0xF0 >> 4)
     // indexes the engine's 9-entry _attack_subtype and _attack_anim tables. An index past the end is
     // read out of bounds by the engine, so it is reported without names.
     struct AttackMode {
@@ -69,6 +68,10 @@ namespace {
         return static_cast<std::int32_t>(value);
     }
 
+    std::int32_t s32(std::int32_t value) {
+        return value;
+    }
+
     // The game text this export names ids with. Each file is optional: a missing one turns its names
     // into null rather than failing the export or substituting a label.
     class Labels {
@@ -81,7 +84,7 @@ namespace {
             , _critterNames(tryLoad([&] { return ProHelper::msgFile(resources, Pro::OBJECT_TYPE::CRITTER); })) {
         }
 
-        // {id, name} for a proto.msg-named id; message ids per fallout2-ce proto.cc protoInit.
+        // {id, name} for a proto.msg-named id; message ids per FISSION proto.cc protoInit.
         ordered_json damageType(std::int32_t id) const {
             return named(id, _proto, fallout::PROTO_DAMAGE_TYPE_MESSAGE_ID_BASE + id);
         }
@@ -196,7 +199,7 @@ namespace {
             { "maleFid", a.armorMaleFID }, { "femaleFid", a.armorFemaleFID } };
     }
 
-    // fallout2-ce ProtoItemDrugData: stat[3], amount[3], duration1, amount1[3], duration2, amount2[3],
+    // FISSION ProtoItemDrugData: stat[3], amount[3], duration1, amount1[3], duration2, amount2[3],
     // addictionChance, withdrawalEffect (a perk), withdrawalOnset. Durations are game minutes.
     ordered_json drugData(const Pro::DrugData& d, const Labels& labels) {
         ordered_json out;
@@ -257,17 +260,16 @@ namespace {
     }
 
     // A critter proto's base and bonus blocks are each SAVEABLE_STAT_COUNT int32s indexed by stat id
-    // (fallout2-ce protoCritterDataRead). Pro::CritterData spreads them over named fields, so they are
-    // flattened back in file order and read by stat id. That matters for the bonus block, whose fields
-    // split its sixteen resistances 8 + 8 where the engine's stats are 7 DT + 7 DR + radiation + poison.
+    // (FISSION protoCritterDataRead). Pro::CritterData spreads these over named fields, then
+    // flattens them back in FISSION stat order: 7 DT and 9 DR/resistance entries.
     StatArray baseStats(const Pro::CritterData& c) {
         StatArray s{};
         std::size_t i = 0;
-        auto put = [&](std::uint32_t value) { s[i++] = s32(value); };
+        auto put = [&](std::int32_t value) { s[i++] = value; };
         for (const auto value : c.specialStats) {
             put(value);
         }
-        for (const auto value : { c.maxHitPoints, c.actionPoints, c.armorClass, c.unused, c.meleeDamage,
+        for (const auto value : { c.maxHitPoints, c.actionPoints, c.armorClass, c.unarmedDamage, c.meleeDamage,
                  c.carryWeightMax, c.sequence, c.healingRate, c.criticalChance, c.betterCriticals }) {
             put(value);
         }
@@ -285,11 +287,11 @@ namespace {
     StatArray bonusStats(const Pro::CritterData& c) {
         StatArray s{};
         std::size_t i = 0;
-        auto put = [&](std::uint32_t value) { s[i++] = s32(value); };
+        auto put = [&](std::int32_t value) { s[i++] = value; };
         for (const auto value : c.bonusSpecialStats) {
             put(value);
         }
-        for (const auto value : { c.bonusHealthPoints, c.bonusActionPoints, c.bonusArmorClass, c.bonusUnused,
+        for (const auto value : { c.bonusHealthPoints, c.bonusActionPoints, c.bonusArmorClass, c.bonusUnarmedDamage,
                  c.bonusMeleeDamage, c.bonusCarryWeight, c.bonusSequence, c.bonusHealingRate,
                  c.bonusCriticalChance, c.bonusBetterCriticals }) {
             put(value);
@@ -334,7 +336,7 @@ namespace {
         return block;
     }
 
-    // fallout2-ce obj_types.h CritterFlags. CRITTER_FLAT is named for its effect: a critter with it
+    // FISSION obj_types.h CritterFlags. CRITTER_FLAT is named for its effect: a critter with it
     // keeps its corpse upright instead of being flattened (critter.cc critterKill).
     ordered_json critterFlags(std::uint32_t flags) {
         using enum Pro::CritterFlags;

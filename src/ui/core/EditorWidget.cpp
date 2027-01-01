@@ -2244,7 +2244,7 @@ void EditorWidget::reorderSelectedObjects(object_order::Step step) {
                 if (const Pro* pro = _resources.loadPro(o.pro_pid); pro != nullptr) {
                     const auto type = static_cast<Pro::SCENERY_TYPE>(pro->objectSubtypeId());
                     if (type == Pro::SCENERY_TYPE::DOOR || type == Pro::SCENERY_TYPE::STAIRS
-                        || type == Pro::SCENERY_TYPE::LADDER_BOTTOM || type == Pro::SCENERY_TYPE::LADDER_TOP) {
+                        || type == Pro::SCENERY_TYPE::LADDER_UP || type == Pro::SCENERY_TYPE::LADDER_DOWN) {
                         passages.insert(static_cast<int>(o.position));
                     }
                 }
