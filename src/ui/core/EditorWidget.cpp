@@ -2384,7 +2384,7 @@ void EditorWidget::reorderSelectedObjects(object_order::Step step) {
     try {
         if (const Pro* pro = _resources.loadPro(kBlockHexPid); pro != nullptr) {
             blockFid = static_cast<uint32_t>(pro->header.FID);
-            blockFlags = pro->header.flags;
+            blockFlags = pro->protoFlags();
         }
     } catch (const std::exception&) {
     }

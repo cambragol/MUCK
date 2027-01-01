@@ -20,6 +20,7 @@ void Pro::initializeDataStructures() {
     memset(&keyData, 0, sizeof(keyData));
     memset(&critterData, 0, sizeof(critterData));
     memset(&sceneryData, 0, sizeof(sceneryData));
+    memset(&tileData, 0, sizeof(tileData));
 
     _objectSubtypeId = 0;
 }
@@ -179,6 +180,19 @@ void Pro::initializeFissionWallDefaults() {
     wallData.materialId = 1;
 }
 
+void Pro::initializeFissionTileDefaults() {
+    // Match FISSION proto_tile_init() using its fallback tile art.
+    header.FID = 0x04000000;
+    header.light_distance = 0;
+    header.light_intensity = 0;
+    header.flags = 0;
+
+    tileData.flags = 0;
+    tileData.extendedFlags = static_cast<uint32_t>(ExtendedItemFlags::LOOK);
+    tileData.SID = static_cast<uint32_t>(-1);
+    tileData.materialId = 1;
+}
+
 unsigned int Pro::objectSubtypeId() const {
     return _objectSubtypeId;
 }
@@ -197,6 +211,10 @@ Pro::ITEM_TYPE Pro::itemType() const {
         return static_cast<Pro::ITEM_TYPE>(_objectSubtypeId);
     }
     return Pro::ITEM_TYPE::MISC;
+}
+
+uint32_t Pro::protoFlags() const {
+    return type() == OBJECT_TYPE::TILE ? tileData.flags : header.flags;
 }
 
 const std::string Pro::typeToString() const {

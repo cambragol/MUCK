@@ -52,6 +52,7 @@ public:
 
     void initializeFissionSceneryDefaults(SCENERY_TYPE sceneryType = SCENERY_TYPE::GENERIC);
     void initializeFissionWallDefaults();
+    void initializeFissionTileDefaults();
 
     // PRO file format constants
     static constexpr int SPECIAL_STATS_COUNT = 7;  // STR, PER, END, CHR, INT, AGL, LCK
@@ -391,6 +392,9 @@ public:
     } wallData;
 
     struct TileData {
+        uint32_t flags;
+        uint32_t extendedFlags;
+        uint32_t SID;
         uint32_t materialId;
     } tileData;
 
@@ -399,6 +403,7 @@ public:
 
     OBJECT_TYPE type() const;
     ITEM_TYPE itemType() const;
+    [[nodiscard]] uint32_t protoFlags() const;
 
     const std::string typeToString() const;
     /// Canonical category name for an object type ("Item", "Critter", "Scenery", ...). The

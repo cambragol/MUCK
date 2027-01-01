@@ -470,7 +470,7 @@ namespace {
             std::string name;
             bool flat = false;
             if (const Pro* pro = resources.loadPro(pid); pro != nullptr) {
-                flat = Pro::hasFlag(pro->header.flags, Pro::ObjectFlags::OBJECT_FLAT);
+                flat = Pro::hasFlag(pro->protoFlags(), Pro::ObjectFlags::OBJECT_FLAT);
                 if (Msg* msg = ProHelper::msgFile(resources, pro->type()); msg != nullptr) {
                     name = msg->message(pro->header.message_id).text;
                 }

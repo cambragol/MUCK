@@ -73,6 +73,10 @@ ProCommonFieldsWidget::ProCommonFieldsWidget(resource::GameResources& resources,
     , _objectFlagsGroup(nullptr)
     , _extendedFlagsGroup(nullptr)
     , _itemFieldsGroup(nullptr)
+    , _lightRadiusLabel(nullptr)
+    , _lightRadiusEdit(nullptr)
+    , _lightIntensityLabel(nullptr)
+    , _lightIntensityEdit(nullptr)
     , _resources(resources) {
     setupUI();
 }
@@ -135,11 +139,15 @@ void ProCommonFieldsWidget::setupUI() {
 void ProCommonFieldsWidget::setupLightingFields(QFormLayout* layout) {
     _lightRadiusEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION light-distance field; normal game values are 0-8 hexes");
     connectSpinBox(_lightRadiusEdit);
-    layout->addRow("Radius (hexes):", _lightRadiusEdit);
+    _lightRadiusLabel = new QLabel(tr("Radius (hexes):"), this);
+    _lightRadiusLabel->setObjectName(QStringLiteral("protoLightDistanceLabel"));
+    layout->addRow(_lightRadiusLabel, _lightRadiusEdit);
 
     _lightIntensityEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION light-intensity field; normal game values are 0-65536");
     connectSpinBox(_lightIntensityEdit);
-    layout->addRow("Intensity:", _lightIntensityEdit);
+    _lightIntensityLabel = new QLabel(tr("Intensity:"), this);
+    _lightIntensityLabel->setObjectName(QStringLiteral("protoLightIntensityLabel"));
+    layout->addRow(_lightIntensityLabel, _lightIntensityEdit);
 
     auto separator = new QFrame();
     separator->setFrameShape(QFrame::HLine);
@@ -182,6 +190,7 @@ void ProCommonFieldsWidget::setupLightingFields(QFormLayout* layout) {
 
 void ProCommonFieldsWidget::setupObjectFlags(QFormLayout* layout) {
     _flatCheck = new QCheckBox("Flat", this);
+    _flatCheck->setObjectName(QStringLiteral("protoFlatFlagCheck"));
     _flatCheck->setToolTip("Object is rendered flat with tiles (no height)");
     connectCheckBox(_flatCheck);
     layout->addRow(_flatCheck);
@@ -299,17 +308,21 @@ void ProCommonFieldsWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
 
     _pro = pro;
 
+    const bool isTile = pro->type() == Pro::OBJECT_TYPE::TILE;
     _lightRadiusEdit->setValue(static_cast<int32_t>(pro->header.light_distance));
     _lightIntensityEdit->setValue(static_cast<int32_t>(pro->header.light_intensity));
+    _lightRadiusEdit->setVisible(!isTile);
+    _lightRadiusLabel->setVisible(!isTile);
+    _lightIntensityEdit->setVisible(!isTile);
+    _lightIntensityLabel->setVisible(!isTile);
+    _lightingGroup->setTitle(isTile ? tr("Transparency Flags") : tr("Lighting & Transparency"));
 
-    // FISSION uses the Tile PRO flags word as its script ID (tile.sid), not
-    // the common object-flags bitfield exposed for other prototype types.
-    const bool isTile = pro->type() == Pro::OBJECT_TYPE::TILE;
-    _objectFlagsGroup->setVisible(!isTile);
-    _originalObjectFlags = pro->header.flags;
-    if (!isTile) {
-        loadObjectFlags(pro->header.flags);
-    }
+    // TILE stores ProtoFlags in its own tileData.flags word. The same known
+    // FISSION ProtoFlags controls apply, while saveObjectFlags preserves every
+    // bit outside the documented mask.
+    _objectFlagsGroup->setVisible(true);
+    _originalObjectFlags = isTile ? pro->tileData.flags : pro->header.flags;
+    loadObjectFlags(_originalObjectFlags);
 
     if (pro->type() == Pro::OBJECT_TYPE::ITEM) {
         _sidEdit->setValue(static_cast<int32_t>(pro->commonItemData.SID));
@@ -329,12 +342,13 @@ void ProCommonFieldsWidget::saveToPro(std::shared_ptr<Pro>& pro) {
         return;
     }
 
-    pro->header.light_distance = static_cast<uint32_t>(_lightRadiusEdit->value());
-    pro->header.light_intensity = static_cast<uint32_t>(_lightIntensityEdit->value());
-
-    // Preserve the Tile PRO's FISSION script ID stored in this word.
-    if (pro->type() != Pro::OBJECT_TYPE::TILE) {
+    const bool isTile = pro->type() == Pro::OBJECT_TYPE::TILE;
+    if (!isTile) {
+        pro->header.light_distance = static_cast<uint32_t>(_lightRadiusEdit->value());
+        pro->header.light_intensity = static_cast<uint32_t>(_lightIntensityEdit->value());
         pro->header.flags = saveObjectFlags();
+    } else {
+        pro->tileData.flags = saveObjectFlags();
     }
 
     if (pro->type() == Pro::OBJECT_TYPE::ITEM) {

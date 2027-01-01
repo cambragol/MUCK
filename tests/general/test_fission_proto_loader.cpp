@@ -186,11 +186,9 @@ TEST_CASE("FISSION tile script override is applied to the tile SID field", "[fis
     source.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::TILE, 1));
     source.header.message_id = 123;
     source.header.FID = 0x04000001;
-    // In a TILE PRO these three words occupy the generic header's corresponding
-    // slots: flags, extendedFlags and SID. The final word is tile materialId.
-    source.header.light_distance = 0x11;
-    source.header.light_intensity = 0x22;
-    source.header.flags = 0x33;
+    source.tileData.flags = 0x11;
+    source.tileData.extendedFlags = 0x22;
+    source.tileData.SID = 0x33;
     source.tileData.materialId = 0x44;
     writePro(source, protoPath);
 
@@ -209,9 +207,9 @@ TEST_CASE("FISSION tile script override is applied to the tile SID field", "[fis
         auto loaded = loadFissionProto(*entry, files);
         REQUIRE(loaded != nullptr);
         CHECK(loaded->type() == Pro::OBJECT_TYPE::TILE);
-        CHECK(loaded->header.light_distance == 0x11u);
-        CHECK(loaded->header.light_intensity == 0x22u);
-        CHECK(loaded->header.flags == 11u);
+        CHECK(loaded->tileData.flags == 0x11u);
+        CHECK(loaded->tileData.extendedFlags == 0x22u);
+        CHECK(loaded->tileData.SID == 11u);
         CHECK(loaded->tileData.materialId == 0x44u);
     }
 

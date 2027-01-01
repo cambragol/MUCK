@@ -30,7 +30,7 @@ bool blocksMovement(const MapObject& object, resource::GameResources& resources)
     }
 
     // Objects WITHOUT the NoBlock flag block movement.
-    bool hasNoBlockFlag = (pro->header.flags & static_cast<uint32_t>(Pro::ObjectFlags::OBJECT_NO_BLOCK)) != 0;
+    bool hasNoBlockFlag = (pro->protoFlags() & static_cast<uint32_t>(Pro::ObjectFlags::OBJECT_NO_BLOCK)) != 0;
 
     return !hasNoBlockFlag;
 }
@@ -46,7 +46,7 @@ bool isShootThroughWallBlocker(const MapObject& object, resource::GameResources&
         return false;
     }
 
-    return (pro->header.flags & static_cast<uint32_t>(Pro::ObjectFlags::OBJECT_SHOOT_THRU)) != 0;
+    return (pro->protoFlags() & static_cast<uint32_t>(Pro::ObjectFlags::OBJECT_SHOOT_THRU)) != 0;
 }
 
 } // namespace geck::object_query

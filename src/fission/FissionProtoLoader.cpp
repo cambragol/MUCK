@@ -127,9 +127,7 @@ void applyScriptOverride(Pro& proto, int scriptOverride)
         proto.commonItemData.SID = static_cast<uint32_t>(scriptId);
         break;
     case Pro::OBJECT_TYPE::TILE:
-        // In MUCK's shared six-word PRO header, header.flags is the on-disk
-        // slot that FISSION names tile.sid.
-        proto.header.flags = static_cast<uint32_t>(scriptId);
+        proto.tileData.SID = static_cast<uint32_t>(scriptId);
         break;
     case Pro::OBJECT_TYPE::MISC:
         // FISSION deliberately ignores script overrides for MISC prototypes.

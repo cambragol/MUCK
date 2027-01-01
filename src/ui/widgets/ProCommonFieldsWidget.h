@@ -106,7 +106,9 @@ private:
     // Basic Fields (PID moved to main dialog)
 
     // Lighting Fields
+    QLabel* _lightRadiusLabel;
     QSpinBox* _lightRadiusEdit;
+    QLabel* _lightIntensityLabel;
     QSpinBox* _lightIntensityEdit;
 
     // Object Flags (core engine flags)

@@ -520,6 +520,14 @@ void ProEditorDialog::onAccept() {
         return;
     }
 
+    if (auto* tileWidget = qobject_cast<ProTileWidget*>(_typeSpecificWidget);
+        tileWidget != nullptr && !tileWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(tileWidget);
+        QMessageBox::warning(this, tr("Invalid Tile Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the TILE extended-flags field."));
+        return;
+    }
+
     saveProData();
 
     if (!_projectSavePath.empty()) {

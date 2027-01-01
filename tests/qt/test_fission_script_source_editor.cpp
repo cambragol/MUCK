@@ -1081,6 +1081,28 @@ void writePrototypeLinkFixture(const std::filesystem::path& root, uint32_t targe
     }
 }
 
+
+void writeTilePrototypeScriptFixture(const std::filesystem::path& root)
+{
+    const auto protoDirectory = root / "proto/tiles";
+    std::filesystem::create_directories(protoDirectory);
+    {
+        std::ofstream list(protoDirectory / "tiles.lst", std::ios::binary);
+        REQUIRE(list.is_open());
+        list << "test_tile.pro\n";
+        REQUIRE(list.good());
+    }
+
+    const auto path = protoDirectory / "test_tile.pro";
+    Pro tile(path);
+    tile.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::TILE, 1));
+    // FISSION stores the raw zero-based scripts.lst program index in TileProto.sid.
+    tile.tileData.SID = static_cast<uint32_t>(fission::makeScriptIndex("siddep", 0));
+    ProWriter writer;
+    writer.openFile(path);
+    REQUIRE(writer.write(tile));
+}
+
 void writeCritterPrototypeLinkFixture(const std::filesystem::path& root, uint32_t targetWeight)
 {
     const auto protoDirectory = root / "proto/critters";
@@ -1213,6 +1235,45 @@ TEST_CASE("FISSION script target compatibility follows transitive prototype link
     REQUIRE(aiPacket != result.dependencies.end());
     CHECK(aiPacket->kind == fission::FissionScriptDependencyKind::CombatAi);
     CHECK(aiPacket->status == fission::FissionScriptTargetStatus::Compatible);
+}
+
+TEST_CASE("FISSION script target compatibility follows a TILE prototype SID",
+    "[qt][project][fission][scripts][dependency][compatibility][tile]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = temporary.path().toStdString();
+    const auto sourceRoot = root / "source";
+    const auto targetRoot = root / "target";
+    writeTilePrototypeScriptFixture(sourceRoot);
+    writeTilePrototypeScriptFixture(targetRoot);
+    writeScriptRegistryFixture(sourceRoot, 0, "siddep", "identical-int-program");
+    writeScriptRegistryFixture(targetRoot, 0, "siddep", "identical-int-program");
+
+    resource::GameResources source;
+    resource::GameResources target;
+    source.files().addDataPath(sourceRoot);
+    target.files().addDataPath(targetRoot);
+
+    fission::FissionScriptDependencyAnalysis analysis;
+    analysis.sourceReadable = true;
+    analysis.complete = true;
+    analysis.preprocessingSucceeded = true;
+    fission::FissionScriptDependencyReference tileReference;
+    tileReference.symbol = "PID_TEST_TILE";
+    tileReference.kind = fission::FissionScriptDependencyKind::Prototype;
+    tileReference.numericValue = Pro::makePid(Pro::OBJECT_TYPE::TILE, 1);
+    analysis.dependencies.push_back(tileReference);
+
+    const auto result = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+        analysis, source, target, "targetmod");
+    REQUIRE(result.prototypeScanComplete);
+    const auto script = std::find_if(result.dependencies.begin(), result.dependencies.end(), [](const auto& dependency) {
+        return dependency.transitive && dependency.viaField == "script.SID";
+    });
+    REQUIRE(script != result.dependencies.end());
+    CHECK(script->kind == fission::FissionScriptDependencyKind::Script);
+    CHECK(script->status == fission::FissionScriptTargetStatus::Compatible);
 }
 
 TEST_CASE("FISSION script target compatibility proposes the incoming SSL for its own PRO SID",

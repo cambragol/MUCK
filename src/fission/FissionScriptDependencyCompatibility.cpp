@@ -611,6 +611,11 @@ std::vector<PrototypeLinkedReference> prototypeLinkedReferences(
         }
         break;
     case Pro::OBJECT_TYPE::TILE:
+        if (proto.tileData.SID != MapScript::NONE) {
+            addRegistryReference("script.SID", FissionScriptDependencyKind::Script,
+                static_cast<std::int64_t>(MapScript::sidIndex(proto.tileData.SID)));
+        }
+        break;
     case Pro::OBJECT_TYPE::MISC:
         break;
     }

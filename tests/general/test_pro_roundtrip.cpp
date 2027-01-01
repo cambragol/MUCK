@@ -109,6 +109,22 @@ TEST_CASE("New FISSION CRITTER defaults match proto_critter_init", "[pro][fissio
     for (const auto value : critter.critterData.bonusDamageResistance) CHECK(value == 0);
 }
 
+TEST_CASE("New FISSION TILE defaults match proto_tile_init", "[pro][fission][tile][defaults]") {
+    geck::Pro tile{ "tile.pro" };
+    tile.header.PID = static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::TILE, 0x1234));
+    tile.header.message_id = 0x12345678u;
+
+    tile.initializeFissionTileDefaults();
+
+    CHECK(tile.header.PID == static_cast<int32_t>(geck::Pro::makePid(geck::Pro::OBJECT_TYPE::TILE, 0x1234)));
+    CHECK(tile.header.message_id == 0x12345678u);
+    CHECK(tile.header.FID == 0x04000000);
+    CHECK(tile.tileData.flags == 0u);
+    CHECK(tile.tileData.extendedFlags == 0x00002000u);
+    CHECK(tile.tileData.SID == 0xFFFFFFFFu);
+    CHECK(tile.tileData.materialId == 1u);
+}
+
 TEST_CASE("PRO generic round-trip preserves bytes and state", "[pro][roundtrip]") {
     const std::filesystem::path fixture = dataPath("test_item_drug_radx.pro");
 
@@ -497,12 +513,16 @@ TEST_CASE("PRO tile round-trip omits the common header prefix", "[pro][roundtrip
     TempFile tmpFile{ "test_pro_roundtrip_tile", ".pro" };
     const auto& tempPath = tmpFile.path();
 
-    // TILE (and MISC) are the types WITHOUT the flagsExt/SID prefix.
+    // FISSION TILE records store flags, extendedFlags and SID in the final
+    // three words of the fixed prefix. These are typed TileData fields, not
+    // generic header lighting/flags or the common flagsExt/SID extension.
     geck::Pro tile{ tempPath };
     tile.header.PID = static_cast<int32_t>(
         (static_cast<uint32_t>(geck::Pro::OBJECT_TYPE::TILE) << 24) | 0x55u);
     tile.header.message_id = 321;
-    tile.header.flags = 0x00000002;
+    tile.tileData.flags = 0xA1234567u;
+    tile.tileData.extendedFlags = 0x89ABCDEFu;
+    tile.tileData.SID = 0xFFFFFFFFu;
     tile.tileData.materialId = 3;
 
     const geck::Pro got = proRoundTrip(tile, tempPath);
@@ -510,8 +530,12 @@ TEST_CASE("PRO tile round-trip omits the common header prefix", "[pro][roundtrip
     REQUIRE(got.type() == geck::Pro::OBJECT_TYPE::TILE);
     REQUIRE(got.header.PID == tile.header.PID);
     REQUIRE(got.header.message_id == 321);
-    REQUIRE(got.header.flags == 0x00000002);
+    REQUIRE(got.tileData.flags == 0xA1234567u);
+    REQUIRE(got.tileData.extendedFlags == 0x89ABCDEFu);
+    REQUIRE(got.tileData.SID == 0xFFFFFFFFu);
     REQUIRE(got.tileData.materialId == 3);
+    REQUIRE(got.protoFlags() == 0xA1234567u);
+    CHECK(std::filesystem::file_size(tempPath) == 28u);
 }
 
 TEST_CASE("PRO misc round-trip carries no trailing field", "[pro][roundtrip][misc]") {

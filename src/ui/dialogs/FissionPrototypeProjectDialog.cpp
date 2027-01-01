@@ -227,7 +227,7 @@ std::optional<int> prototypeScriptIndex(const Pro& proto)
         sid = proto.commonItemData.SID;
         break;
     case Pro::OBJECT_TYPE::TILE:
-        sid = proto.header.flags;
+        sid = proto.tileData.SID;
         break;
     case Pro::OBJECT_TYPE::MISC:
         return std::nullopt;
@@ -257,7 +257,7 @@ void setPrototypeScriptIndex(Pro& proto, std::optional<int> programIndex)
         proto.commonItemData.SID = sid;
         break;
     case Pro::OBJECT_TYPE::TILE:
-        proto.header.flags = sid;
+        proto.tileData.SID = sid;
         break;
     case Pro::OBJECT_TYPE::MISC:
         break;
@@ -818,6 +818,8 @@ void FissionPrototypeProjectDialog::createObject()
         pro->initializeFissionSceneryDefaults();
     } else if (definition.type == FissionProtoType::Wall) {
         pro->initializeFissionWallDefaults();
+    } else if (definition.type == FissionProtoType::Tile) {
+        pro->initializeFissionTileDefaults();
     }
     setPrototypeScriptIndex(*pro, std::nullopt);
 

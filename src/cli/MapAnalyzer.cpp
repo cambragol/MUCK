@@ -172,7 +172,7 @@ namespace {
             try {
                 if (const Pro* pro = _resources.loadPro(pid); pro != nullptr) {
                     loaded = true;
-                    flat = Pro::hasFlag(pro->header.flags, Pro::ObjectFlags::OBJECT_FLAT);
+                    flat = Pro::hasFlag(pro->protoFlags(), Pro::ObjectFlags::OBJECT_FLAT);
                 }
             } catch (const std::exception& e) {
                 spdlog::debug("characterize: could not resolve pid {}: {}", pid, e.what());

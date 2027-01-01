@@ -2,13 +2,17 @@
 
 #include "ProTabWidget.h"
 
+class QLineEdit;
+
 namespace geck {
 
 /**
- * @brief Widget for editing Tile type PRO files
+ * @brief Editor for native FISSION TileProto data.
  *
- * Tiles are simple PRO types, containing only a material ID
- * field after the common header, similar to walls.
+ * Tile flags are exposed through the shared ProtoFlags controls. The tile
+ * extended-flags word is retained as raw hexadecimal because FISSION does not
+ * define additional TILE-specific bit meanings. The script SID is shown for
+ * project-authored objects and uses -1 for no script.
  */
 class ProTileWidget : public ProTabWidget {
     Q_OBJECT
@@ -19,22 +23,22 @@ public:
 
     void setFissionProjectMode(bool enabled);
 
-    // ProTabWidget interface
     void loadFromPro(const std::shared_ptr<Pro>& pro) override;
     void saveToPro(std::shared_ptr<Pro>& pro) override;
     bool canHandle(const std::shared_ptr<Pro>& pro) const override;
     QString getTabLabel() const override;
 
+    [[nodiscard]] bool hasValidExtendedFlags() const;
+
 private:
     void setupUI();
 
-    // UI controls
-    QComboBox* _materialIdCombo;
+    QComboBox* _materialIdCombo = nullptr;
     QLabel* _scriptIdLabel = nullptr;
     QSpinBox* _scriptIdEdit = nullptr;
+    QLineEdit* _extendedFlagsEdit = nullptr;
     bool _fissionProjectMode = false;
 
-    // Data
     ProTileData _tileData;
 };
 

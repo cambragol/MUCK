@@ -225,7 +225,7 @@ bool MapScriptApi::isScatterableScenery(uint32_t pid) const {
     } catch (const std::exception&) {
         return true; // best-effort: keep a proto we can't inspect
     }
-    return pro == nullptr || !Pro::hasFlag(pro->header.flags, Pro::ObjectFlags::OBJECT_FLAT);
+    return pro == nullptr || !Pro::hasFlag(pro->protoFlags(), Pro::ObjectFlags::OBJECT_FLAT);
 }
 
 std::map<int, int> MapScriptApi::sceneryCounts(const Map& map) const {
@@ -368,7 +368,7 @@ bool MapScriptApi::protoBlocks(int pid) const {
             "proto 0x{:08x} can't be loaded — check the pid and that the Fallout 2 data is mounted",
             static_cast<uint32_t>(pid)));
     }
-    return !Pro::hasFlag(pro->header.flags, Pro::ObjectFlags::OBJECT_NO_BLOCK);
+    return !Pro::hasFlag(pro->protoFlags(), Pro::ObjectFlags::OBJECT_NO_BLOCK);
 }
 
 bool MapScriptApi::protoFlat(int pid) const {
@@ -385,7 +385,7 @@ bool MapScriptApi::protoFlat(int pid) const {
             "proto 0x{:08x} can't be loaded — check the pid and that the Fallout 2 data is mounted",
             static_cast<uint32_t>(pid)));
     }
-    return Pro::hasFlag(pro->header.flags, Pro::ObjectFlags::OBJECT_FLAT);
+    return Pro::hasFlag(pro->protoFlags(), Pro::ObjectFlags::OBJECT_FLAT);
 }
 
 std::vector<std::string> MapScriptApi::listMaps() const {

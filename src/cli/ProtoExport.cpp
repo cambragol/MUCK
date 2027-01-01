@@ -476,8 +476,10 @@ namespace {
             row["name"] = _labels.protoText(kind, pro.header.message_id);
             row["description"] = _labels.protoText(kind, pro.header.message_id + 1);
             row["fid"] = pro.header.FID;
-            row["flags"] = pro.header.flags;
-            const auto sid = s32(pro.commonItemData.SID);
+            row["flags"] = pro.protoFlags();
+            const auto sid = s32(kind == Pro::OBJECT_TYPE::TILE
+                ? pro.tileData.SID
+                : pro.commonItemData.SID);
             row["sid"] = sid;
             row["script"] = scriptOf(sid, _scriptsLst);
             if (kind == Pro::OBJECT_TYPE::ITEM) {

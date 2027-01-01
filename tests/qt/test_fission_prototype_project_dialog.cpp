@@ -15,6 +15,7 @@
 #include "util/FalloutEngineEnums.h"
 
 #include <QPushButton>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QInputDialog>
 #include <QApplication>
@@ -23,6 +24,7 @@
 #include <QTimer>
 #include <QSpinBox>
 #include <QLineEdit>
+#include <QLabel>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 
@@ -642,13 +644,26 @@ TEST_CASE("Tile PRO editing preserves the FISSION tile script ID", "[qt][project
     auto tile = std::make_shared<Pro>(std::filesystem::path(temporary.path().toStdString()) / "test_tile.pro");
     tile->header.PID = static_cast<int32_t>(
         fission::makeProtoPid("object_test", "test_tile", Pro::OBJECT_TYPE::TILE));
-    tile->header.flags = 37;
+    tile->tileData.SID = 37;
+    tile->tileData.flags = 0xA0000019u;
+    tile->tileData.extendedFlags = 0xA1B2C3D4u;
 
     ProCommonFieldsWidget commonFields(resources);
     commonFields.loadFromPro(tile);
+    auto* flatFlag = commonFields.findChild<QCheckBox*>(QStringLiteral("protoFlatFlagCheck"));
+    auto* lightDistanceLabel = commonFields.findChild<QLabel*>(QStringLiteral("protoLightDistanceLabel"));
+    auto* lightIntensityLabel = commonFields.findChild<QLabel*>(QStringLiteral("protoLightIntensityLabel"));
+    REQUIRE(flatFlag != nullptr);
+    REQUIRE(lightDistanceLabel != nullptr);
+    REQUIRE(lightIntensityLabel != nullptr);
+    CHECK_FALSE(flatFlag->isHidden());
+    CHECK(lightDistanceLabel->isHidden());
+    CHECK(lightIntensityLabel->isHidden());
     commonFields.saveToPro(tile);
 
-    CHECK(tile->header.flags == 37);
+    CHECK(tile->tileData.SID == 37);
+    CHECK(tile->tileData.flags == 0xA0000019u);
+    CHECK(tile->tileData.extendedFlags == 0xA1B2C3D4u);
 }
 
 
@@ -679,7 +694,9 @@ TEST_CASE("FISSION project tile properties expose and preserve the tile script I
     auto tile = std::make_shared<Pro>(std::filesystem::path(temporary.path().toStdString()) / "test_tile.pro");
     tile->header.PID = static_cast<int32_t>(
         fission::makeProtoPid("object_test", "test_tile", Pro::OBJECT_TYPE::TILE));
-    tile->header.flags = 37;
+    tile->tileData.SID = 37;
+    tile->tileData.flags = 0xA0000019u;
+    tile->tileData.extendedFlags = 0xA1B2C3D4u;
 
     ProTileWidget tileWidget(resources);
     tileWidget.setFissionProjectMode(true);
@@ -690,7 +707,14 @@ TEST_CASE("FISSION project tile properties expose and preserve the tile script I
     CHECK_FALSE(scriptId->isHidden());
     CHECK(scriptId->value() == 37);
 
-    scriptId->setValue(42);
+    auto* extendedFlags = tileWidget.findChild<QLineEdit*>(QStringLiteral("fissionTileExtendedFlags"));
+    REQUIRE(extendedFlags != nullptr);
+    CHECK(extendedFlags->text() == QStringLiteral("A1B2C3D4"));
+    extendedFlags->setText(QStringLiteral("FEDCBA98"));
+
+    scriptId->setValue(-1);
     tileWidget.saveToPro(tile);
-    CHECK(tile->header.flags == 42);
+    CHECK(tile->tileData.SID == 0xFFFFFFFFu);
+    CHECK(tile->tileData.flags == 0xA0000019u);
+    CHECK(tile->tileData.extendedFlags == 0xFEDCBA98u);
 }
