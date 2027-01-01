@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "ui/dialogs/FissionPrototypeProjectDialog.h"
+#include "ui/dialogs/ScriptSelectorDialog.h"
 #include "ui/panels/ObjectPalettePanel.h"
 #include "ui/widgets/ProCommonFieldsWidget.h"
 #include "ui/widgets/ProInfoPanelWidget.h"
@@ -11,6 +12,10 @@
 #include "util/FalloutEngineEnums.h"
 
 #include <QPushButton>
+#include <QApplication>
+#include <QDialog>
+#include <QTableWidget>
+#include <QTimer>
 #include <QSpinBox>
 #include <QLineEdit>
 #include <QTemporaryDir>
@@ -23,6 +28,7 @@
 #include <string>
 
 #include "project/Project.h"
+#include "project/FissionProtoProjectStore.h"
 #include "resource/GameResources.h"
 
 using namespace geck;
@@ -80,10 +86,14 @@ TEST_CASE("FISSION object project dialog presents a simple project object workfl
     auto* newButton = dialog.findChild<QPushButton*>(QStringLiteral("newFissionObjectButton"));
     auto* editProperties = dialog.findChild<QPushButton*>(QStringLiteral("editFissionObjectPropertiesButton"));
     auto* editText = dialog.findChild<QPushButton*>(QStringLiteral("editFissionObjectTextButton"));
+    auto* assignScript = dialog.findChild<QPushButton*>(QStringLiteral("assignFissionObjectScriptButton"));
+    auto* clearScript = dialog.findChild<QPushButton*>(QStringLiteral("clearFissionObjectScriptButton"));
     REQUIRE(tree != nullptr);
     REQUIRE(newButton != nullptr);
     REQUIRE(editProperties != nullptr);
     REQUIRE(editText != nullptr);
+    REQUIRE(assignScript != nullptr);
+    REQUIRE(clearScript != nullptr);
 
     CHECK(tree->columnCount() == 4);
     CHECK(tree->topLevelItemCount() == 0);
@@ -92,6 +102,8 @@ TEST_CASE("FISSION object project dialog presents a simple project object workfl
     CHECK(editText->text() == QStringLiteral("Edit Name and Description..."));
     CHECK_FALSE(editProperties->isEnabled());
     CHECK_FALSE(editText->isEnabled());
+    CHECK_FALSE(assignScript->isEnabled());
+    CHECK_FALSE(clearScript->isEnabled());
     CHECK_FALSE(dialog.changed());
 }
 
@@ -129,6 +141,157 @@ TEST_CASE("FISSION object project dialog shows deliberately omitted script depen
     CHECK(item->text(3) == QStringLiteral("Omitted: mcrat"));
     CHECK(item->toolTip(3).contains(QStringLiteral("source index 47")));
     CHECK(item->toolTip(3).contains(QStringLiteral("SSL source found")));
+}
+
+
+TEST_CASE("FISSION object project dialog assigns and clears registered scripts", "[qt][project][fission][objects][scripts]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root(temporary.path().toStdString());
+
+    const std::filesystem::path targetRoot = root / "Target";
+    const std::filesystem::path dependencyRoot = root / "Dependency";
+    const std::filesystem::path vanillaList = targetRoot / "scripts/scripts.lst";
+    const std::filesystem::path dependencyList = dependencyRoot / "scripts/scripts_dependency.lst";
+    std::filesystem::create_directories(vanillaList.parent_path());
+    std::filesystem::create_directories(dependencyList.parent_path());
+    {
+        std::ofstream vanilla(vanillaList, std::ios::binary);
+        REQUIRE(vanilla.is_open());
+        vanilla << "vanilla.int\n";
+        REQUIRE(vanilla.good());
+    }
+    {
+        std::ofstream dependencyScripts(dependencyList, std::ios::binary);
+        REQUIRE(dependencyScripts.is_open());
+        dependencyScripts << "dep_script.int # Dependency test script # local_vars=0\n";
+        REQUIRE(dependencyScripts.good());
+    }
+
+    project::Project project = project::Project::create(makeDescriptor(), root / "ObjectScriptProject");
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+    const std::filesystem::path projectList =
+        project.workspace().rootPath() / "scripts/scripts_object_test.lst";
+    std::filesystem::create_directories(projectList.parent_path());
+    {
+        std::ofstream projectScripts(projectList, std::ios::binary);
+        REQUIRE(projectScripts.is_open());
+        projectScripts << "proj_script.int # Project test script # local_vars=0\n";
+        REQUIRE(projectScripts.good());
+    }
+
+    project::FissionProtoProject protoProject;
+    project::FissionProtoDefinition definition;
+    definition.type = project::FissionProtoType::Item;
+    definition.protoName = "scripted_item";
+    definition.displayName = "Scripted Item";
+    definition.description = "An item with an assigned script.";
+    protoProject.prototypes.push_back(definition);
+
+    const auto relativeProtoPath = project::fissionProtoRelativePath(
+        project::FissionProtoType::Item, definition.protoName);
+    REQUIRE(relativeProtoPath.has_value());
+    const auto protoPath = project.workspace().resolveContentPath(*relativeProtoPath);
+    REQUIRE(protoPath.has_value());
+    std::filesystem::create_directories(protoPath->parent_path());
+    Pro proto(*protoPath);
+    proto.header.PID = static_cast<int32_t>(fission::makeProtoPid(
+        "object_test", definition.protoName, Pro::OBJECT_TYPE::ITEM));
+    proto.header.message_id = fission::makeMessageBlockBaseId(
+        fission::MessageBlockType::PROTO, "object_test", "item");
+    ProWriter protoWriter;
+    protoWriter.openFile(*protoPath);
+    REQUIRE(protoWriter.write(proto));
+
+    resource::GameResources resources;
+    resources.files().addDataPath(targetRoot);
+    resources.files().addDataPath(dependencyRoot);
+    resources.files().addDataPath(project.workspace().rootPath());
+    const auto dependencyScript = resources.fissionScriptByName("dep_script");
+    const auto projectScript = resources.fissionScriptByName("proj_script");
+    const auto vanillaScript = resources.fissionScriptByName("vanilla");
+    REQUIRE(dependencyScript.has_value());
+    REQUIRE(projectScript.has_value());
+    REQUIRE(vanillaScript.has_value());
+
+    const auto selectorEntries = ScriptSelectorDialog::buildEntries(resources);
+    bool hasVanillaScript = false;
+    bool hasDependencyScript = false;
+    bool hasProjectScript = false;
+    for (const auto& entry : selectorEntries) {
+        hasVanillaScript = hasVanillaScript || entry.filename == "vanilla.int";
+        hasDependencyScript = hasDependencyScript || entry.filename == "dep_script.int";
+        hasProjectScript = hasProjectScript || entry.filename == "proj_script.int";
+    }
+    CHECK(hasVanillaScript);
+    CHECK(hasDependencyScript);
+    CHECK(hasProjectScript);
+
+    FissionPrototypeProjectDialog dialog(project, protoProject, resources);
+    auto* tree = dialog.findChild<QTreeWidget*>(QStringLiteral("fissionObjectTree"));
+    auto* assignButton = dialog.findChild<QPushButton*>(QStringLiteral("assignFissionObjectScriptButton"));
+    auto* clearButton = dialog.findChild<QPushButton*>(QStringLiteral("clearFissionObjectScriptButton"));
+    REQUIRE(tree != nullptr);
+    REQUIRE(assignButton != nullptr);
+    REQUIRE(clearButton != nullptr);
+    REQUIRE(tree->topLevelItemCount() == 1);
+    tree->setCurrentItem(tree->topLevelItem(0));
+    CHECK(assignButton->isEnabled());
+    CHECK_FALSE(clearButton->isEnabled());
+
+    bool selectorFound = false;
+    QTimer::singleShot(0, [&] {
+        auto* selector = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (selector == nullptr) {
+            return;
+        }
+        auto* table = selector->findChild<QTableWidget*>();
+        if (table == nullptr) {
+            return;
+        }
+        for (int row = 0; row < table->rowCount(); ++row) {
+            const QTableWidgetItem* indexItem = table->item(row, 0);
+            if (indexItem != nullptr && indexItem->data(Qt::DisplayRole).toInt() == projectScript->index) {
+                table->setCurrentCell(row, 0);
+                table->selectRow(row);
+                selectorFound = true;
+                selector->accept();
+                return;
+            }
+        }
+    });
+    assignButton->click();
+    CHECK(selectorFound);
+    CHECK(dialog.changed());
+    CHECK(tree->topLevelItem(0)->text(3) == QStringLiteral("proj_script"));
+    CHECK(clearButton->isEnabled());
+
+    auto saved = project::FissionProtoProjectStore::load(project, &error);
+    REQUIRE(saved.has_value());
+    REQUIRE(saved->prototypes.size() == 1);
+    REQUIRE(saved->prototypes[0].overrides.script.has_value());
+    CHECK(*saved->prototypes[0].overrides.script == projectScript->index + 1);
+    const auto generatedListPath = project.workspace().resolveContentPath("proto/items/items_object_test.lst");
+    REQUIRE(generatedListPath.has_value());
+    std::ifstream generatedList(*generatedListPath, std::ios::binary);
+    REQUIRE(generatedList.is_open());
+    const std::string generatedListText{ std::istreambuf_iterator<char>(generatedList), std::istreambuf_iterator<char>() };
+    CHECK(generatedListText.find("script=" + std::to_string(projectScript->index + 1)) != std::string::npos);
+
+    clearButton->click();
+    CHECK_FALSE(clearButton->isEnabled());
+    CHECK(tree->topLevelItem(0)->text(3) == QStringLiteral("None"));
+
+    saved = project::FissionProtoProjectStore::load(project, &error);
+    REQUIRE(saved.has_value());
+    REQUIRE(saved->prototypes.size() == 1);
+    CHECK_FALSE(saved->prototypes[0].overrides.script.has_value());
+    std::ifstream clearedList(*generatedListPath, std::ios::binary);
+    REQUIRE(clearedList.is_open());
+    const std::string clearedListText{ std::istreambuf_iterator<char>(clearedList), std::istreambuf_iterator<char>() };
+    CHECK(clearedListText.find("script=") == std::string::npos);
 }
 
 TEST_CASE("Object palette includes objects authored by the active FISSION project", "[qt][project][fission][objects][palette]")

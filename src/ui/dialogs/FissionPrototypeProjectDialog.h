@@ -32,6 +32,8 @@ private slots:
     void createObject();
     void editSelectedProperties();
     void editSelectedText();
+    void assignScriptToSelectedObject();
+    void clearScriptFromSelectedObject();
     void updateSelection();
 
 private:
@@ -46,6 +48,8 @@ private:
     QTreeWidget* _objectTree = nullptr;
     QPushButton* _editPropertiesButton = nullptr;
     QPushButton* _editTextButton = nullptr;
+    QPushButton* _assignScriptButton = nullptr;
+    QPushButton* _clearScriptButton = nullptr;
     bool _changed = false;
 };
 

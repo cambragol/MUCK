@@ -7,6 +7,7 @@
 #include "resource/GameResources.h"
 #include "ui/QtDialogs.h"
 #include "ui/dialogs/ProEditorDialog.h"
+#include "ui/dialogs/ScriptSelectorDialog.h"
 
 #include <QAbstractItemView>
 #include <QByteArray>
@@ -275,7 +276,7 @@ void FissionPrototypeProjectDialog::setupUi()
     _objectTree = new QTreeWidget(this);
     _objectTree->setObjectName(QStringLiteral("fissionObjectTree"));
     _objectTree->setColumnCount(4);
-    _objectTree->setHeaderLabels({ tr("Type"), tr("Object name"), tr("File"), tr("Script dependency") });
+    _objectTree->setHeaderLabels({ tr("Type"), tr("Object name"), tr("File"), tr("Script") });
     _objectTree->setRootIsDecorated(false);
     _objectTree->setAlternatingRowColors(true);
     _objectTree->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -305,6 +306,19 @@ void FissionPrototypeProjectDialog::setupUi()
     actions->addStretch();
     layout->addLayout(actions);
 
+    auto* scriptActions = new QHBoxLayout();
+    _assignScriptButton = new QPushButton(tr("Assign Script..."), this);
+    _assignScriptButton->setObjectName(QStringLiteral("assignFissionObjectScriptButton"));
+    connect(_assignScriptButton, &QPushButton::clicked, this, &FissionPrototypeProjectDialog::assignScriptToSelectedObject);
+    scriptActions->addWidget(_assignScriptButton);
+
+    _clearScriptButton = new QPushButton(tr("Clear Script"), this);
+    _clearScriptButton->setObjectName(QStringLiteral("clearFissionObjectScriptButton"));
+    connect(_clearScriptButton, &QPushButton::clicked, this, &FissionPrototypeProjectDialog::clearScriptFromSelectedObject);
+    scriptActions->addWidget(_clearScriptButton);
+    scriptActions->addStretch();
+    layout->addLayout(scriptActions);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
@@ -319,7 +333,23 @@ void FissionPrototypeProjectDialog::refreshObjectList(int selectedIndex)
         item->setText(0, tr(protoTypeLabel(definition.type)));
         item->setText(1, qString(definition.displayName));
         item->setText(2, qString(definition.protoName) + QStringLiteral(".pro"));
-        if (definition.omittedScript) {
+        if (definition.overrides.script) {
+            const int runtimeIndex = *definition.overrides.script - 1;
+            std::optional<fission::FissionScriptEntry> script;
+            if (runtimeIndex >= 0) {
+                script = _resources.fissionScript(runtimeIndex);
+            }
+            if (script) {
+                item->setText(3, qString(script->name));
+                item->setToolTip(3, tr("FISSION program index: %1\nCompiled .int: %2")
+                    .arg(runtimeIndex)
+                    .arg(script->programAvailable ? tr("Available") : tr("Missing")));
+            } else {
+                item->setText(3, tr("Unresolved script (%1)").arg(runtimeIndex));
+                item->setToolTip(3, tr("The stored script override refers to FISSION program index %1, but that script is not present in the active script catalogue.")
+                    .arg(runtimeIndex));
+            }
+        } else if (definition.omittedScript) {
             const project::FissionProtoScriptOmission& omission = *definition.omittedScript;
             const QString scriptName = omission.sourceName.empty()
                 ? tr("script index %1").arg(static_cast<qulonglong>(omission.sourceIndex))
@@ -332,6 +362,8 @@ void FissionPrototypeProjectDialog::refreshObjectList(int selectedIndex)
                 .arg(scriptName)
                 .arg(static_cast<qulonglong>(omission.sourceIndex))
                 .arg(sourceStatus, qString(omission.reason)));
+        } else {
+            item->setText(3, tr("None"));
         }
         item->setData(0, Qt::UserRole, static_cast<qulonglong>(index));
         if (static_cast<int>(index) == selectedIndex) {
@@ -356,9 +388,16 @@ int FissionPrototypeProjectDialog::selectedObjectIndex() const
 
 void FissionPrototypeProjectDialog::updateSelection()
 {
-    const bool selected = selectedObjectIndex() >= 0;
+    const int index = selectedObjectIndex();
+    const bool selected = index >= 0;
     _editPropertiesButton->setEnabled(selected);
     _editTextButton->setEnabled(selected);
+
+    const bool supportsScript = selected
+        && _protoProject.prototypes[static_cast<std::size_t>(index)].type != FissionProtoType::Misc;
+    _assignScriptButton->setEnabled(supportsScript);
+    _clearScriptButton->setEnabled(supportsScript
+        && _protoProject.prototypes[static_cast<std::size_t>(index)].overrides.script.has_value());
 }
 
 bool FissionPrototypeProjectDialog::saveProjectData(FissionProtoProject updated)
@@ -479,6 +518,83 @@ void FissionPrototypeProjectDialog::editSelectedProperties()
         }
     } catch (const std::exception& exception) {
         QtDialogs::showError(this, tr("Could Not Open Object"), qString(exception.what()));
+    }
+}
+
+
+void FissionPrototypeProjectDialog::assignScriptToSelectedObject()
+{
+    const int index = selectedObjectIndex();
+    if (index < 0) {
+        return;
+    }
+
+    const FissionProtoDefinition& definition = _protoProject.prototypes[static_cast<std::size_t>(index)];
+    if (definition.type == FissionProtoType::Misc) {
+        return;
+    }
+
+    const std::vector<ScriptSelectorDialog::Entry> entries = ScriptSelectorDialog::buildEntries(_resources);
+    if (entries.empty()) {
+        QtDialogs::showError(this, tr("No Scripts Available"),
+            tr("MUCK could not find any registered scripts in the active target, dependencies or project."));
+        return;
+    }
+
+    int currentRuntimeIndex = -1;
+    if (definition.overrides.script && *definition.overrides.script > 0) {
+        currentRuntimeIndex = *definition.overrides.script - 1;
+    }
+    ScriptSelectorDialog selector(entries, currentRuntimeIndex, this);
+    if (selector.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const int selectedRuntimeIndex = selector.selectedIndex();
+    if (selectedRuntimeIndex < 0) {
+        return;
+    }
+
+    FissionProtoProject updated = _protoProject;
+    FissionProtoDefinition& updatedDefinition = updated.prototypes[static_cast<std::size_t>(index)];
+    // FISSION prototype-list script overrides are 1-based; the shared script
+    // catalogue and selector expose the engine's 0-based runtime program index.
+    updatedDefinition.overrides.script = selectedRuntimeIndex + 1;
+    updatedDefinition.omittedScript.reset();
+
+    const auto issues = project::validateFissionProtoProject(_project.descriptor(), updated);
+    if (!issues.empty()) {
+        QtDialogs::showError(this, tr("Script Cannot Be Assigned"), qString(issues.front().message));
+        return;
+    }
+
+    if (saveProjectData(std::move(updated))) {
+        refreshObjectList(index);
+    }
+}
+
+void FissionPrototypeProjectDialog::clearScriptFromSelectedObject()
+{
+    const int index = selectedObjectIndex();
+    if (index < 0) {
+        return;
+    }
+
+    const FissionProtoDefinition& definition = _protoProject.prototypes[static_cast<std::size_t>(index)];
+    if (definition.type == FissionProtoType::Misc || !definition.overrides.script) {
+        return;
+    }
+
+    FissionProtoProject updated = _protoProject;
+    updated.prototypes[static_cast<std::size_t>(index)].overrides.script.reset();
+    const auto issues = project::validateFissionProtoProject(_project.descriptor(), updated);
+    if (!issues.empty()) {
+        QtDialogs::showError(this, tr("Script Cannot Be Cleared"), qString(issues.front().message));
+        return;
+    }
+
+    if (saveProjectData(std::move(updated))) {
+        refreshObjectList(index);
     }
 }
 
