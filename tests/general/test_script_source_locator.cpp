@@ -105,3 +105,66 @@ TEST_CASE("findScriptSourceInRoots matches by stem across an RP-style area tree"
 
     fs::remove_all(base);
 }
+
+TEST_CASE("findScriptSources searches mounted source-tree layouts and reports every match", "[ssl]") {
+    const fs::path base = fs::path{ GECK_TEST_TMP_DIR } / "ssl_source_vfs_search";
+    fs::remove_all(base);
+    const fs::path dataRoot = base / "source";
+    writeFile(dataRoot / "BIS_mapper" / "scripts" / "sonora_test.ssl", "procedure start begin end");
+    writeFile(dataRoot / "scripts_src" / "newreno" / "Sonora_Test.SSL", "procedure start begin end");
+    writeFile(dataRoot / "BIS_mapper" / "scripts" / "sonora_test.ssl.tmp", "temporary output");
+    writeFile(dataRoot / "scripts" / "sonora_test.int", "compiled program");
+
+    resource::DataFileSystem files;
+    files.addDataPath(dataRoot);
+
+    const auto matches = resource::findScriptSources(files, "SONORA_TEST");
+    REQUIRE(matches.size() == 2);
+    const auto indexed = resource::indexScriptSources(files, {"SONORA_TEST", "missing_script"});
+    REQUIRE(indexed.contains("sonora_test"));
+    CHECK(indexed.at("sonora_test").size() == 2);
+    CHECK_FALSE(indexed.contains("missing_script"));
+    CHECK(matches[0].vfsPath.generic_string() == "BIS_mapper/scripts/sonora_test.ssl");
+    CHECK(matches[1].vfsPath.generic_string() == "scripts_src/newreno/Sonora_Test.SSL");
+    CHECK_FALSE(matches[0].insideDat);
+    CHECK(fs::equivalent(matches[0].sourceRoot, dataRoot));
+    CHECK(fs::equivalent(matches[0].diskPath, dataRoot / "BIS_mapper" / "scripts" / "sonora_test.ssl"));
+    CHECK(resource::findScriptSources(files, "missing_script").empty());
+
+    fs::remove_all(base);
+}
+
+TEST_CASE("findScriptSourceInExternalRoot searches source trees beside the mounted data layer", "[ssl]") {
+    const fs::path base = fs::path{ GECK_TEST_TMP_DIR } / "ssl_external_install_root";
+    fs::remove_all(base);
+    const fs::path sourceRoot = base / "BIS_mapper";
+    const fs::path script = sourceRoot / "scripts" / "newreno" / "ZIHDisk.ssl";
+    writeFile(script, "procedure start begin end");
+
+    // The external install mounts data/ into its resource VFS. BIS_mapper/ sits
+    // beside data/ and therefore must be searched through the external root.
+    writeFile(base / "data" / "proto" / "items" / "test.pro", "fixture");
+
+    bool ambiguous = false;
+    const auto match = resource::findScriptSourceInExternalRoot(base, "zihdisk", &ambiguous);
+    REQUIRE(match.has_value());
+    const auto indexed = resource::indexScriptSourcesInExternalRoot(base, {"zihdisk", "missing_script"});
+    REQUIRE(indexed.contains("zihdisk"));
+    CHECK(indexed.at("zihdisk").size() == 1);
+    CHECK_FALSE(indexed.contains("missing_script"));
+    CHECK_FALSE(ambiguous);
+    CHECK(fs::equivalent(match->sourceRoot, sourceRoot));
+    CHECK(fs::equivalent(match->file, script));
+
+    // A duplicate source in another known source tree must not be selected silently.
+    const fs::path duplicate = base / "scripts_src" / "area" / "ZIHDisk.ssl";
+    writeFile(duplicate, "procedure start begin end");
+    const auto ambiguousMatch = resource::findScriptSourceInExternalRoot(base, "ZIHDisk", &ambiguous);
+    CHECK_FALSE(ambiguousMatch.has_value());
+    CHECK(ambiguous);
+    const auto ambiguousIndex = resource::indexScriptSourcesInExternalRoot(base, {"ZIHDisk"});
+    REQUIRE(ambiguousIndex.contains("zihdisk"));
+    CHECK(ambiguousIndex.at("zihdisk").size() == 2);
+
+    fs::remove_all(base);
+}

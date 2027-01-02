@@ -37,9 +37,12 @@
 #include "util/Constants.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/dialogs/NewProjectDialog.h"
+#include "ui/dialogs/TargetInstallationDialog.h"
 #include "ui/dialogs/NewFissionMapDialog.h"
 #include "ui/dialogs/FissionMapProjectDialog.h"
 #include "ui/dialogs/FissionPrototypeProjectDialog.h"
+#include "ui/dialogs/FissionScriptProjectDialog.h"
+#include "ui/dialogs/FissionGameContentProjectDialog.h"
 #include "ui/dialogs/ProjectPropertiesDialog.h"
 #include "ui/dialogs/AboutDialog.h"
 #include "ui/dialogs/FillDialog.h"
@@ -54,6 +57,7 @@
 #include "ui/dialogs/MakeCritterDialog.h"
 #include "ui/dialogs/MakeTalkingHeadDialog.h"
 #include "ui/dialogs/DialogueEditorDialog.h"
+#include "ui/dialogs/FissionDialogueEditorDialog.h"
 #include "ui/assets/ModAssetAction.h"
 #include "ui/assets/ModToolsRunner.h"
 #include "ui/theme/ThemeManager.h"
@@ -70,9 +74,15 @@
 #include "format/map/Map.h"
 #include "project/FissionMapProjectStore.h"
 #include "project/FissionProtoProjectStore.h"
+#include "project/FissionScriptProjectStore.h"
+#include "project/FissionGameContentProjectStore.h"
+#include "project/TargetInstallation.h"
 #include "project/FissionProtoProject.h"
 #include "project/FissionProjectResourcePolicy.h"
 #include "fission/FissionIds.h"
+#include "fission/FissionScriptDependencyAnalyzer.h"
+#include "fission/FissionScriptDependencyCompatibility.h"
+#include "fission/FissionScriptDependencyImportPlan.h"
 #include "resource/CritterFrmResolver.h"
 #include "writer/pro/ProWriter.h"
 #include "format/frm/Frm.h"
@@ -82,11 +92,15 @@
 #include "ui/QtDialogs.h"
 #include "ui/ExternalEditorLauncher.h"
 #include "ui/ScriptSourceService.h"
+#include "ui/FissionScriptCompiler.h"
+#include "ui/FissionScriptDependencyImporter.h"
 #include "reader/lst/LstReader.h"
 #include "format/lst/Lst.h"
 #include "format/msg/Msg.h"
 #include "format/pro/Pro.h"
 #include "resource/ResourcePaths.h"
+#include "resource/TargetInstallationValidator.h"
+#include "resource/ScriptSourceLocator.h"
 #include "util/ProHelper.h"
 #include "format/map/MapObject.h"
 #include "editor/Object.h"
@@ -107,6 +121,9 @@
 #include <functional>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <QApplication>
 #include <QVBoxLayout>
@@ -114,6 +131,7 @@
 #include <QMenuBar>
 #include <QToolBar>
 #include <QDockWidget>
+#include <QStringList>
 #include <QTabBar>
 #include <QLabel>
 #include <QCloseEvent>
@@ -143,6 +161,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QSpinBox>
+#include <QSaveFile>
 #include <SFML/Window/Event.hpp>
 #include <spdlog/spdlog.h>
 
@@ -168,28 +187,6 @@ namespace {
             }
         }
         return true;
-    }
-
-    std::optional<std::filesystem::path> projectRootContainingMap(
-        const std::filesystem::path& mapPath, std::filesystem::path& relativeMapPath) {
-        for (std::filesystem::path directory = mapPath.parent_path(); !directory.empty();) {
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(directory / "project.muck", ec)) {
-                if (relativePathWithin(directory, mapPath, relativeMapPath)) {
-                    auto first = relativeMapPath.begin();
-                    if (first != relativeMapPath.end() && lowerAscii(first->string()) == "maps") {
-                        return directory;
-                    }
-                }
-                return std::nullopt;
-            }
-            const std::filesystem::path parent = directory.parent_path();
-            if (parent == directory) {
-                break;
-            }
-            directory = parent;
-        }
-        return std::nullopt;
     }
 
     std::optional<std::filesystem::path> mountedVfsPathForFile(
@@ -431,10 +428,11 @@ void MainWindow::connectMenuSignals() {
             refreshCompleteness();
         } catch (const std::exception& e) {
             spdlog::error("Failed to create a new map: {}", e.what());
+            const QString setupHint = _activeProject
+                ? tr("Check Project > Properties and verify this project's Base Game Installation.")
+                : tr("Configure Default Game Data Sources in Preferences and try again.");
             QtDialogs::showError(this, "Missing Game Files",
-                QString("Could not create a new map:\n%1\n\nConfigure the Fallout 2 data files "
-                        "(master.dat) in Preferences and try again.")
-                    .arg(e.what()));
+                QString("Could not create a new map:\n%1\n\n%2").arg(QString::fromUtf8(e.what()), setupHint));
         }
     });
     connect(this, &MainWindow::openMapRequested, [this]() {
@@ -442,7 +440,7 @@ void MainWindow::connectMenuSignals() {
             _currentEditorWidget->openMap();
         } else {
             // No editor yet: handle the open directly
-            QString mapPath = QtDialogs::openMapFile(this, "Choose Fallout 2 map to load");
+            QString mapPath = QtDialogs::openMapFile(this, "Choose map to load");
             if (!mapPath.isEmpty()) {
                 handleMapLoadRequest(mapPath.toStdString(), true); // Force filesystem for File menu
             }
@@ -677,6 +675,36 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showFissionPrototypeProjectDialog, QKeySequence(),
         "Create and edit the objects used by this FISSION mod");
     _fissionProtoProjectAction->setEnabled(false);
+    _fissionScriptProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Scripts...",
+        &MainWindow::showFissionScriptProjectDialog, QKeySequence(),
+        "Create and manage scripts registered by this FISSION mod");
+    _fissionScriptProjectAction->setEnabled(false);
+    _fissionDialogueProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "Dialogue &Studio...",
+        &MainWindow::showFissionDialogueStudioDialog, QKeySequence(),
+        "Browse project and active target scripts; import mounted SSL sources for visual dialogue authoring");
+    _fissionDialogueProjectAction->setEnabled(false);
+    _fissionGvarProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&GVARs...",
+        &MainWindow::showFissionGvarProjectDialog, QKeySequence(),
+        "Create and manage symbolic FISSION global variables for this project");
+    _fissionGvarProjectAction->setEnabled(false);
+    _fissionQuestProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Quests...",
+        &MainWindow::showFissionQuestProjectDialog, QKeySequence(),
+        "Create and manage FISSION Pip-Boy quests for this project");
+    _fissionQuestProjectAction->setEnabled(false);
+    _fissionHolodiskProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "&Holodisks...",
+        &MainWindow::showFissionHolodiskProjectDialog, QKeySequence(),
+        "Create and manage FISSION Pip-Boy holodisks for this project");
+    _fissionHolodiskProjectAction->setEnabled(false);
+    _fissionNpcPresentationProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "NPC &Heads and Backgrounds...",
+        &MainWindow::showFissionNpcPresentationProjectDialog, QKeySequence(),
+        "Register FISSION talking heads, NPC script associations, dialogue backgrounds and speech resources");
+    _fissionNpcPresentationProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -1595,7 +1623,7 @@ void MainWindow::wireScriptConsole() {
             _scriptConsole->showResult(false, QString(), tr("Open a map before running a script."));
             return;
         }
-        const ScriptResult result = _currentEditorWidget->runScript(source.toStdString());
+        const ScriptResult result = _currentEditorWidget->runScript(source.toStdString(), projectForCurrentMap());
         _scriptConsole->showResult(result.ok, QString::fromStdString(result.output), QString::fromStdString(result.error));
     });
 }
@@ -1738,7 +1766,7 @@ void MainWindow::startThumbnailPrewarm() {
         _thumbnailPrewarmer = nullptr;
     }
 
-    auto dataPaths = _settings->getDataPaths();
+    auto dataPaths = baseGameDataPathsForCurrentContext();
     util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
     const auto projectPaths = activeProjectResourcePaths();
     dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
@@ -1823,6 +1851,9 @@ void MainWindow::setupDockWidgets() {
     };
 
     _mapInfoPanel = new MapInfoPanel(*_resourcesShared, _settings);
+    _mapInfoPanel->setProjectWorkspace(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject && _activeProject->isFissionMod());
     _mapInfoDock = createDock("Map Information", "MapInfoDock", _mapInfoPanel, Qt::RightDockWidgetArea, QSizePolicy::Preferred, ui::constants::dock::MIN_HEIGHT_SMALL);
 
     _selectionPanel = new SelectionPanel(*_resourcesShared);
@@ -1846,7 +1877,8 @@ void MainWindow::setupDockWidgets() {
     _fileBrowserPanel->setProjectContext(
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
-        _activeProject && _activeProject->isFissionMod());
+        _activeProject && _activeProject->isFissionMod(),
+        baseGameDataPathsForCurrentContext());
     _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     _fileBrowserDock = createDock("Virtual File System Browser", "FileBrowserDock", _fileBrowserPanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
     // The VFB is tabified with the palettes. Do not let its wide filter controls impose
@@ -2224,6 +2256,9 @@ void MainWindow::replaceDockPanelWidget(QDockWidget* dock, QWidget* panel, QSize
 
 void MainWindow::rebuildResourcePanels() {
     _mapInfoPanel = new MapInfoPanel(*_resourcesShared, _settings);
+    _mapInfoPanel->setProjectWorkspace(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject && _activeProject->isFissionMod());
     replaceDockPanelWidget(_mapInfoDock, _mapInfoPanel, QSizePolicy::Preferred);
 
     _scriptsPanel = new ScriptsPanel(*_resourcesShared);
@@ -2247,7 +2282,8 @@ void MainWindow::rebuildResourcePanels() {
     _fileBrowserPanel->setProjectContext(
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
-        _activeProject && _activeProject->isFissionMod());
+        _activeProject && _activeProject->isFissionMod(),
+        baseGameDataPathsForCurrentContext());
     _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     replaceDockPanelWidget(_fileBrowserDock, _fileBrowserPanel, QSizePolicy::Expanding);
     connectFileBrowserSignals();
@@ -2260,8 +2296,8 @@ void MainWindow::rebuildResourcePanels() {
 }
 
 void MainWindow::offerToReadWorkingCopy(const std::filesystem::path& root) {
-    if (!_settings || _settings->isBrowsingAnotherGame()) {
-        return; // a launcher has gecko on another game: its data paths go back when it closes
+    if (!_settings || _settings->isBrowsingAnotherGame() || _activeProject) {
+        return; // project target resources are isolated from the global Mod Tools working copy
     }
     const std::vector<std::filesystem::path> paths = ModToolsRunner::workingCopyDataPaths(root);
     if (paths.empty() || paths == _settings->getDataPaths()) {
@@ -2314,13 +2350,15 @@ void MainWindow::rebuildGameResourcesFromSettings() {
         return;
     }
 
-    auto dataPaths = _settings->getDataPaths();
-    // Same fallback as Application::loadDataPaths: the bundled resources must survive a data-path
-    // change, or every later map load fails on editor art the game data does not ship.
+    auto dataPaths = baseGameDataPathsForCurrentContext();
+    // Bundled MUCK art remains the lowest-priority fallback in both standalone and project sessions.
     util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
-    // and what the mod tools mount on top (their deployed mod and overlay), as at startup
-    dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths), ModToolsRunner::resolveRoot(_settings->getModToolsRoot()),
-        _settings->isBrowsingAnotherGame());
+    // Global Mod Tools deployments belong only to the standalone Preferences environment.
+    // A project must never inherit a different target's deployed mod or working-copy overlay.
+    if (!_activeProject) {
+        dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths),
+            ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->isBrowsingAnotherGame());
+    }
 
     if (hasActiveMap()) {
         closeCurrentMap();
@@ -2331,7 +2369,8 @@ void MainWindow::rebuildGameResourcesFromSettings() {
     loadingWidget->setWindowTitle("Reloading Game Data");
 
     const auto projectPaths = activeProjectResourcePaths();
-    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths, projectPaths);
+    const bool requireEssentialLists = _activeProject.has_value() || util::providesGameData(dataPaths);
+    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths, projectPaths, requireEssentialLists);
     DataPathLoader* loaderPtr = loader.get();
     loadingWidget->addLoader(std::move(loader));
     loadingWidget->exec();
@@ -2340,6 +2379,13 @@ void MainWindow::rebuildGameResourcesFromSettings() {
     const std::string loaderErrorMessage = loaderPtr ? loaderPtr->errorMessage() : std::string();
 
     _resourcesShared = std::move(newResources);
+    // ScriptSourceService outlives individual resource reloads. Keep its catalogue lookup pointed
+    // at the active target/dependency/project resource stack rather than the startup instance.
+    if (_scriptSourceService) {
+        _scriptSourceService->setResources(*_resourcesShared);
+        _scriptSourceService->setProject(
+            _activeProject && _activeProject->isFissionMod() ? &*_activeProject : nullptr);
+    }
     // The world map holds art and city.txt from the old resources; drop it so the next Show rebuilds
     // it against the new mounts (and so nothing keeps the retired GameResources alive).
     if (_worldMapWidget != nullptr) {
@@ -2448,6 +2494,61 @@ void MainWindow::setMapModified(bool modified) {
     }
     _mapModified = modified;
     updateWindowTitle(); // refresh the "*" in the title (and the native marker)
+}
+
+std::vector<std::filesystem::path> MainWindow::baseGameDataPathsForCurrentContext() const
+{
+    if (_activeProject) {
+        return _activeProjectTargetDataPaths;
+    }
+    return _settings ? _settings->getDataPaths() : std::vector<std::filesystem::path>{};
+}
+
+bool MainWindow::ensureProjectTargetInstallation(
+    project::Project& candidate,
+    std::vector<std::filesystem::path>& dataPaths)
+{
+    const project::TargetProfile& profile = candidate.targetProfile();
+    std::string loadError;
+    auto existing = project::TargetInstallationStore::load(candidate.workspace(), &loadError);
+
+    if (existing && existing->game == profile.baseGame) {
+        const auto report = resource::validateTargetInstallation(existing->rootPath, profile);
+        if (report.valid) {
+            existing->rootPath = report.rootPath;
+            dataPaths = report.dataPaths;
+            return true;
+        }
+        spdlog::warn("Project '{}' target installation needs attention: {}",
+            candidate.descriptor().displayName, report.error);
+    } else if (existing) {
+        loadError = "The saved base-game identity does not match the project's selected target profile";
+    }
+
+    TargetInstallationDialog dialog(candidate.descriptor().target, existing, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    auto selected = dialog.takeInstallation();
+    if (!selected || selected->game != profile.baseGame) {
+        QtDialogs::showError(this, tr("Invalid Project Target"),
+            tr("The selected installation identity does not match this project's target profile."));
+        return false;
+    }
+
+    const auto report = resource::validateTargetInstallation(selected->rootPath, profile);
+    if (!report.valid) {
+        QtDialogs::showError(this, tr("Invalid Target Installation"), QString::fromStdString(report.error));
+        return false;
+    }
+    selected->rootPath = report.rootPath;
+    std::string saveError;
+    if (!project::TargetInstallationStore::save(candidate.workspace(), *selected, &saveError)) {
+        QtDialogs::showError(this, tr("Could Not Save Target Installation"), QString::fromStdString(saveError));
+        return false;
+    }
+    dataPaths = report.dataPaths;
+    return true;
 }
 
 std::vector<std::filesystem::path> MainWindow::activeProjectResourcePaths() const {
@@ -3271,6 +3372,12 @@ void MainWindow::updateElevationMenu(Map* map) {
         hasElevation1, hasElevation2, hasElevation3);
 }
 
+void MainWindow::openMapFile(const std::filesystem::path& mapPath)
+{
+    const std::u8string utf8 = mapPath.u8string();
+    handleMapLoadRequest(std::string(utf8.begin(), utf8.end()), true);
+}
+
 void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool forceFilesystem) {
     std::string mapPath = requestedPath;
 
@@ -3282,7 +3389,7 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
             std::filesystem::path(requestedPath), ec).lexically_normal();
         if (!ec && std::filesystem::is_regular_file(selectedPath, ec)) {
             std::filesystem::path relativeProjectMap;
-            const auto projectRoot = projectRootContainingMap(selectedPath, relativeProjectMap);
+            const auto projectRoot = project::ProjectWorkspace::rootContainingMap(selectedPath, relativeProjectMap);
             if (projectRoot) {
                 const std::filesystem::path normalizedRoot = std::filesystem::absolute(*projectRoot).lexically_normal();
                 const bool alreadyActive = _activeProject
@@ -3295,11 +3402,16 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
                             QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
                         return;
                     }
+                    std::vector<std::filesystem::path> targetDataPaths;
+                    if (!ensureProjectTargetInstallation(*opened, targetDataPaths)) {
+                        return;
+                    }
                     if (!prepareForProjectSwitch()) {
                         return;
                     }
                     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
                     _activeProject = std::move(opened);
+                    _activeProjectTargetDataPaths = std::move(targetDataPaths);
                     restoreExternalResourceSourcesForActiveProject();
                     rebuildGameResourcesFromSettings();
                     updateProjectActions();
@@ -3662,7 +3774,8 @@ void MainWindow::refreshFileBrowser() {
         _objectPalettePanel->setProjectContext(projectRoot, fissionModName);
     }
     if (_fileBrowserPanel) {
-        _fileBrowserPanel->setProjectContext(projectRoot, dependencies, _activeProject && _activeProject->isFissionMod());
+        _fileBrowserPanel->setProjectContext(projectRoot, dependencies, _activeProject && _activeProject->isFissionMod(),
+            baseGameDataPathsForCurrentContext());
         spdlog::debug("Refreshing file browser after data loading");
         _fileBrowserPanel->refreshFileList();
     }
@@ -3714,6 +3827,39 @@ void MainWindow::closeCurrentMap() {
 
 bool MainWindow::hasActiveMap() const {
     return _currentEditorWidget != nullptr;
+}
+
+const project::Project* MainWindow::projectForCurrentMap() const {
+    if (!_activeProject || !_currentEditorWidget || !_currentEditorWidget->getMap()) {
+        return nullptr;
+    }
+    const std::filesystem::path authoredMapPath = _currentEditorWidget->getMap()->path();
+    // A new, not-yet-saved document starts with this sentinel path. While a project is
+    // active it is still being authored for that project, so keep its Pattern Library,
+    // script stamps and fill previews project-scoped before the first save.
+    if (authoredMapPath == std::filesystem::path("newmap.map")) {
+        return &*_activeProject;
+    }
+
+    std::error_code ec;
+    const auto mapPath = std::filesystem::weakly_canonical(authoredMapPath, ec);
+    if (ec || !_activeProject->workspace().isSafeContentPath(mapPath)) {
+        return nullptr;
+    }
+    ec.clear();
+    const auto projectRoot = std::filesystem::canonical(_activeProject->workspace().rootPath(), ec);
+    if (ec) {
+        return nullptr;
+    }
+    std::filesystem::path relativeMap;
+    if (!relativePathWithin(projectRoot, mapPath, relativeMap)) {
+        return nullptr;
+    }
+    const auto first = relativeMap.begin();
+    if (first == relativeMap.end() || lowerAscii(first->generic_string()) != "maps") {
+        return nullptr;
+    }
+    return &*_activeProject;
 }
 
 void MainWindow::createFissionProjectMap() {
@@ -3866,10 +4012,15 @@ void MainWindow::showNewProjectDialog() {
         return;
     }
 
+    std::vector<std::filesystem::path> targetDataPaths;
+    if (!ensureProjectTargetInstallation(*created, targetDataPaths)) {
+        return;
+    }
     if (!prepareForProjectSwitch()) {
         return;
     }
     _activeProject = std::move(created);
+    _activeProjectTargetDataPaths = std::move(targetDataPaths);
     restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
@@ -3949,12 +4100,17 @@ void MainWindow::openProjectAtPath(const QString& selectedPath) {
         return;
     }
 
+    std::vector<std::filesystem::path> targetDataPaths;
+    if (!ensureProjectTargetInstallation(*opened, targetDataPaths)) {
+        return;
+    }
     if (!prepareForProjectSwitch()) {
         return;
     }
     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
     const std::u8string pathUtf8 = opened->workspace().rootPath().u8string();
     _activeProject = std::move(opened);
+    _activeProjectTargetDataPaths = std::move(targetDataPaths);
     restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
@@ -4093,17 +4249,782 @@ void MainWindow::showFissionPrototypeProjectDialog() {
     }
 }
 
+void MainWindow::showFissionScriptProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod()) {
+        return;
+    }
+
+    std::string error;
+    const auto existing = project::FissionScriptProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Scripts"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    std::optional<int> vanillaScriptCount;
+    if (_resourcesShared) {
+        const auto report = _resourcesShared->rebuildFissionScriptRegistry();
+        if (report.vanillaListFound && report.vanillaListValid) {
+            vanillaScriptCount = report.vanillaScriptCount;
+        }
+    }
+
+    FissionScriptProjectDialog dialog(*_activeProject, *existing, vanillaScriptCount, this);
+    connect(&dialog, &FissionScriptProjectDialog::compiledOutputsChanged, this, [this] {
+        if (_fileBrowserPanel != nullptr) {
+            _fileBrowserPanel->refreshFileList();
+        }
+    });
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    const auto updated = dialog.takeUpdatedProject();
+    if (!updated) {
+        return;
+    }
+
+    namespace fs = std::filesystem;
+    std::vector<fs::path> createdSourceFiles;
+    const auto removeCreatedSources = [&createdSourceFiles]() {
+        for (const fs::path& path : createdSourceFiles) {
+            std::error_code removeError;
+            fs::remove(path, removeError);
+        }
+    };
+
+    for (const project::FissionScriptDefinition& script : updated->scripts) {
+        const bool existedInProject = std::any_of(existing->scripts.begin(), existing->scripts.end(),
+            [&script](const project::FissionScriptDefinition& previous) {
+                return previous.name.size() == script.name.size()
+                    && std::equal(previous.name.begin(), previous.name.end(), script.name.begin(),
+                        [](unsigned char left, unsigned char right) {
+                            if (left >= 'A' && left <= 'Z') left = static_cast<unsigned char>(left + ('a' - 'A'));
+                            if (right >= 'A' && right <= 'Z') right = static_cast<unsigned char>(right + ('a' - 'A'));
+                            return left == right;
+                        });
+            });
+        if (existedInProject) {
+            continue;
+        }
+
+        const auto relativePath = project::fissionScriptSourceRelativePath(script.name);
+        if (!relativePath) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Invalid Script Name"), tr("Could not determine the source file path for '%1'.")
+                .arg(QString::fromStdString(script.name)));
+            return;
+        }
+        const auto destination = _activeProject->workspace().resolveContentPath(*relativePath);
+        if (!destination || !_activeProject->workspace().isSafeContentPath(*destination)) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Invalid Script Path"), tr("The source file path for '%1' is not safe inside the project workspace.")
+                .arg(QString::fromStdString(script.name)));
+            return;
+        }
+
+        std::error_code ec;
+        fs::file_status destinationStatus = fs::symlink_status(*destination, ec);
+        if (ec == std::errc::no_such_file_or_directory) {
+            ec.clear();
+            destinationStatus = fs::file_status(fs::file_type::not_found);
+        }
+        if (ec) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                QString::fromStdString("Could not inspect " + destination->string() + ": " + ec.message()));
+            return;
+        }
+        if (destinationStatus.type() == fs::file_type::regular) {
+            continue; // Reuse an existing unregistered source file without overwriting it.
+        }
+        if (destinationStatus.type() != fs::file_type::not_found) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Invalid Script Source"),
+                tr("A non-regular file already occupies the script source path:\n%1")
+                    .arg(QString::fromStdString(destination->string())));
+            return;
+        }
+
+        fs::create_directories(destination->parent_path(), ec);
+        if (ec) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                QString::fromStdString("Could not create the scripts directory: " + ec.message()));
+            return;
+        }
+
+        std::ofstream source(*destination, std::ios::binary | std::ios::out | std::ios::trunc);
+        if (!source) {
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                tr("Could not create the source file:\n%1").arg(QString::fromStdString(destination->string())));
+            return;
+        }
+        source << "// " << script.name << ".ssl\n"
+               << "// Add FISSION script procedures here.\n";
+        source.close();
+        if (!source) {
+            std::error_code removeError;
+            fs::remove(*destination, removeError);
+            removeCreatedSources();
+            QtDialogs::showError(this, tr("Create Script Source Failed"),
+                tr("Could not write the source file:\n%1").arg(QString::fromStdString(destination->string())));
+            return;
+        }
+        createdSourceFiles.push_back(*destination);
+    }
+
+    if (!project::FissionScriptProjectStore::save(*_activeProject, *updated, &error)) {
+        removeCreatedSources();
+        QtDialogs::showError(this, tr("Could Not Save FISSION Scripts"),
+            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    if (_resourcesShared) {
+        _resourcesShared->files().refresh();
+        (void)_resourcesShared->rebuildFissionScriptRegistry();
+    }
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved script registrations for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
+void MainWindow::showFissionGvarProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project GVARs"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::Gvars, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION game content for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
+void MainWindow::showFissionQuestProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Quests"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::Quests, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION game content for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
+void MainWindow::showFissionHolodiskProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project Holodisks"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::Holodisks, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION Pip-Boy content for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
+void MainWindow::showFissionDialogueStudioDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    namespace fs = std::filesystem;
+    struct ScriptChoice {
+        enum class Kind { ProjectSource, TargetRuntimeSource, ExternalSslSource, CompiledOnly, ReadOnlyDependency };
+        QString label;
+        QString displayName;
+        std::string scriptName;
+        Kind kind = Kind::CompiledOnly;
+        resource::GameResources* sourceResources = nullptr;
+        fs::path sourceVfsPath;
+        fs::path sourceDiskPath;
+        fs::path sourceRootPath;
+        QString sourceLabel;
+    };
+
+    std::string error;
+    const auto scriptProject = project::FissionScriptProjectStore::load(*_activeProject, &error);
+    if (!scriptProject) {
+        QtDialogs::showError(this, tr("FISSION Dialogue Studio"),
+            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    const auto sourcePathInProject = [this](const std::string& scriptName) -> std::optional<fs::path> {
+        const auto relative = project::fissionScriptSourceRelativePath(scriptName);
+        if (!relative) return std::nullopt;
+        const auto path = _activeProject->workspace().resolveContentPath(*relative);
+        if (!path || !_activeProject->workspace().isSafeContentPath(*path)) return std::nullopt;
+        std::error_code ec;
+        const auto status = fs::symlink_status(*path, ec);
+        if (ec || status.type() != fs::file_type::regular) return std::nullopt;
+        return path;
+    };
+    const auto projectDefinition = [&scriptProject](const std::string& name)
+        -> const project::FissionScriptDefinition* {
+        const auto found = std::find_if(scriptProject->scripts.begin(), scriptProject->scripts.end(),
+            [&name](const auto& entry) {
+                return entry.name.size() == name.size()
+                    && std::equal(entry.name.begin(), entry.name.end(), name.begin(), [](unsigned char a, unsigned char b) {
+                        if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a + ('a' - 'A'));
+                        if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b + ('a' - 'A'));
+                        return a == b;
+                    });
+            });
+        return found == scriptProject->scripts.end() ? nullptr : &*found;
+    };
+
+    // Opening the catalogue must not refresh every mounted native directory. A
+    // refresh rebuilds all VFS mounts and can take a long time for full game installs.
+    // The active resource context is refreshed when mounts or project outputs change.
+    const auto registryReport = _resourcesShared->rebuildFissionScriptRegistry();
+    if (!registryReport.vanillaListFound || !registryReport.vanillaListValid
+        || !registryReport.error.empty() || registryReport.malformedEntries != 0
+        || !registryReport.collisions.empty()) {
+        const std::string reason = !registryReport.error.empty()
+            ? registryReport.error : "scripts.lst is missing, malformed, or contains script-index collisions";
+        QtDialogs::showError(this, tr("FISSION Dialogue Studio"),
+            tr("The active target's FISSION script catalogue could not be read: %1")
+                .arg(QString::fromStdString(reason)));
+        return;
+    }
+
+    const auto targetEntries = _resourcesShared->fissionScripts();
+    std::vector<std::string> targetScriptNames;
+    targetScriptNames.reserve(targetEntries.size());
+    for (const auto& entry : targetEntries) targetScriptNames.push_back(entry.name);
+    // Build one target SSL index. Searching the complete VFS once per scripts.lst
+    // entry made the old picker quadratic on large installations.
+    const auto targetSourceIndex = resource::indexScriptSources(
+        _resourcesShared->files(), targetScriptNames);
+
+    std::vector<ScriptChoice> scriptChoices;
+    std::unordered_set<std::string> seenTargetNames;
+    const auto addTargetScript = [&](const fission::FissionScriptEntry& entry) {
+        const std::string foldedName = lowerAscii(entry.name);
+        if (!seenTargetNames.insert(foldedName).second) return;
+
+        ScriptChoice choice;
+        choice.scriptName = entry.name;
+        choice.displayName = QString::fromStdString(entry.name);
+        if (const auto* definition = projectDefinition(entry.name)) {
+            if (!definition->description.empty()) {
+                choice.displayName = QStringLiteral("%1 (%2)")
+                    .arg(QString::fromStdString(definition->description), QString::fromStdString(entry.name));
+            }
+        }
+
+        const auto projectSource = sourcePathInProject(entry.name);
+        const auto* definition = projectDefinition(entry.name);
+        if (projectSource && (definition == nullptr || definition->sourceAvailable)) {
+            choice.kind = ScriptChoice::Kind::ProjectSource;
+            choice.label = QStringLiteral("%1  [project SSL]").arg(choice.displayName);
+        } else if (definition != nullptr && !definition->sourceAvailable) {
+            choice.kind = ScriptChoice::Kind::CompiledOnly;
+            choice.label = QStringLiteral("%1  [imported INT only; no SSL]").arg(choice.displayName);
+        } else {
+            const auto matchesIt = targetSourceIndex.find(foldedName);
+            const std::vector<resource::ScriptFileLocation>* matches =
+                matchesIt == targetSourceIndex.end() ? nullptr : &matchesIt->second;
+            if (matches != nullptr && matches->size() == 1) {
+                choice.kind = ScriptChoice::Kind::TargetRuntimeSource;
+                choice.sourceResources = _resourcesShared.get();
+                choice.sourceVfsPath = matches->front().vfsPath;
+                choice.sourceDiskPath = matches->front().diskPath;
+                choice.sourceRootPath = matches->front().sourceRoot;
+                choice.sourceLabel = entry.vanilla ? tr("active target") : tr("active target dependency");
+                choice.label = QStringLiteral("%1  [%2 SSL source available]")
+                    .arg(choice.displayName, entry.vanilla ? tr("target") : tr("dependency"));
+            } else if (matches != nullptr && matches->size() > 1) {
+                choice.kind = ScriptChoice::Kind::CompiledOnly;
+                choice.label = QStringLiteral("%1  [multiple SSL sources; resolve ambiguity]").arg(choice.displayName);
+            } else if (entry.vanilla) {
+                choice.kind = ScriptChoice::Kind::CompiledOnly;
+                choice.label = QStringLiteral("%1  [vanilla script; compiled INT only]").arg(choice.displayName);
+            } else {
+                choice.kind = ScriptChoice::Kind::ReadOnlyDependency;
+                choice.label = QStringLiteral("%1  [mounted dependency; compiled INT only]").arg(choice.displayName);
+            }
+        }
+        if (!entry.programAvailable) {
+            choice.label += tr("  [INT not currently available]");
+        }
+        scriptChoices.push_back(std::move(choice));
+    };
+
+    for (const auto& entry : targetEntries) {
+        addTargetScript(entry);
+    }
+
+    // External reference sources have independent script registries. Build one SSL
+    // index per mounted source, then reconcile it with the target and source registries.
+    // Never perform a full VFS listing or recursive source-tree walk inside the per-script loop.
+    if (_externalResourceSources) {
+        for (const auto& mountedSource : _externalResourceSources->sources()) {
+            resource::GameResources* sourceResources = mountedSource.resources;
+            if (sourceResources == nullptr) continue;
+
+            const auto sourceReport = sourceResources->rebuildFissionScriptRegistry();
+            const bool sourceRegistryAvailable = sourceReport.vanillaListFound
+                && sourceReport.vanillaListValid && sourceReport.error.empty()
+                && sourceReport.malformedEntries == 0 && sourceReport.collisions.empty();
+            const auto sourceEntries = sourceResources->fissionScripts();
+
+            std::unordered_map<std::string, std::string> candidateNames;
+            candidateNames.reserve(targetScriptNames.size() + sourceEntries.size());
+            for (const auto& name : targetScriptNames) candidateNames.try_emplace(lowerAscii(name), name);
+            for (const auto& entry : sourceEntries) candidateNames.try_emplace(lowerAscii(entry.name), entry.name);
+
+            std::vector<std::string> namesToIndex;
+            namesToIndex.reserve(candidateNames.size());
+            for (const auto& [folded, name] : candidateNames) {
+                (void)folded;
+                namesToIndex.push_back(name);
+            }
+            const auto sourceVfsIndex = resource::indexScriptSources(sourceResources->files(), namesToIndex);
+            const fs::path externalRoot = mountedSource.rootPath.empty()
+                ? mountedSource.selectedPath : mountedSource.rootPath;
+            const auto sourceDiskIndex = resource::indexScriptSourcesInExternalRoot(externalRoot, namesToIndex);
+
+            for (const auto& [foldedName, sourceName] : candidateNames) {
+                const bool alreadyInTarget = seenTargetNames.contains(foldedName);
+                if (alreadyInTarget) {
+                    const auto targetChoice = std::find_if(scriptChoices.begin(), scriptChoices.end(),
+                        [&foldedName](const ScriptChoice& candidate) {
+                            return lowerAscii(candidate.scriptName) == foldedName;
+                        });
+                    if (targetChoice == scriptChoices.end()
+                        || targetChoice->kind == ScriptChoice::Kind::ProjectSource
+                        || targetChoice->kind == ScriptChoice::Kind::TargetRuntimeSource) {
+                        continue;
+                    }
+                }
+
+                std::vector<resource::ScriptFileLocation> sourceMatches;
+                if (const auto found = sourceVfsIndex.find(foldedName); found != sourceVfsIndex.end()) {
+                    sourceMatches = found->second;
+                }
+                if (const auto found = sourceDiskIndex.find(foldedName); found != sourceDiskIndex.end()) {
+                    for (const auto& diskMatch : found->second) {
+                        const fs::path normalizedDisk = diskMatch.file.lexically_normal();
+                        const bool duplicate = std::any_of(sourceMatches.begin(), sourceMatches.end(),
+                            [&normalizedDisk](const auto& existing) {
+                                return !existing.diskPath.empty()
+                                    && existing.diskPath.lexically_normal() == normalizedDisk;
+                            });
+                        if (duplicate) continue;
+                        resource::ScriptFileLocation location;
+                        location.diskPath = diskMatch.file;
+                        location.sourceRoot = diskMatch.sourceRoot;
+                        sourceMatches.push_back(std::move(location));
+                    }
+                }
+
+                const auto sourceEntry = std::find_if(sourceEntries.begin(), sourceEntries.end(),
+                    [&foldedName](const auto& entry) { return lowerAscii(entry.name) == foldedName; });
+                const bool listedBySource = sourceEntry != sourceEntries.end();
+                if (sourceMatches.empty() && !listedBySource) continue;
+
+                ScriptChoice choice;
+                choice.scriptName = sourceName;
+                choice.displayName = QString::fromStdString(sourceName);
+                choice.sourceResources = sourceResources;
+                choice.sourceLabel = QString::fromStdString(mountedSource.name);
+
+                if (sourceMatches.size() == 1
+                    && (!sourceMatches.front().diskPath.empty() || !sourceMatches.front().vfsPath.empty())) {
+                    choice.sourceDiskPath = sourceMatches.front().diskPath;
+                    choice.sourceRootPath = sourceMatches.front().sourceRoot.empty()
+                        ? choice.sourceDiskPath.parent_path() : sourceMatches.front().sourceRoot;
+                    choice.sourceVfsPath = sourceMatches.front().vfsPath;
+                    if (alreadyInTarget) {
+                        choice.kind = ScriptChoice::Kind::TargetRuntimeSource;
+                        choice.label = QStringLiteral("%1  [SSL source in %2 - copy for active target script]")
+                            .arg(choice.displayName, choice.sourceLabel);
+                    } else if (!choice.sourceDiskPath.empty()) {
+                        choice.kind = ScriptChoice::Kind::ExternalSslSource;
+                        choice.label = QStringLiteral("%1  [SSL source in %2 - import]")
+                            .arg(choice.displayName, choice.sourceLabel);
+                    } else {
+                        choice.kind = ScriptChoice::Kind::CompiledOnly;
+                        choice.label = QStringLiteral("%1  [%2: archive-only SSL source]")
+                            .arg(choice.displayName, choice.sourceLabel);
+                    }
+                } else if (sourceMatches.size() > 1) {
+                    choice.kind = ScriptChoice::Kind::CompiledOnly;
+                    choice.label = QStringLiteral("%1  [%2: multiple SSL sources]")
+                        .arg(choice.displayName, choice.sourceLabel);
+                } else {
+                    choice.kind = ScriptChoice::Kind::CompiledOnly;
+                    choice.label = sourceRegistryAvailable
+                        ? QStringLiteral("%1  [%2: compiled only or archive-only SSL]")
+                            .arg(choice.displayName, choice.sourceLabel)
+                        : QStringLiteral("%1  [%2: source script registry unavailable]")
+                            .arg(choice.displayName, choice.sourceLabel);
+                }
+                scriptChoices.push_back(std::move(choice));
+            }
+        }
+    }
+
+    if (scriptChoices.empty()) {
+        QtDialogs::showWarning(this, tr("FISSION Dialogue Studio"),
+            tr("No scripts were found in the active target or mounted reference sources."));
+        return;
+    }
+
+    std::sort(scriptChoices.begin(), scriptChoices.end(), [](const auto& left, const auto& right) {
+        return left.label.compare(right.label, Qt::CaseInsensitive) < 0;
+    });
+    QStringList choices;
+    for (const auto& choice : scriptChoices) choices.push_back(choice.label);
+    bool accepted = false;
+    const QString selected = QInputDialog::getItem(this, tr("FISSION Dialogue Studio"),
+        tr("Choose a script. Target scripts retain their vanilla indices; mounted SSL sources can be imported into this project."),
+        choices, 0, true, &accepted);
+    if (!accepted) return;
+    const auto selectedIt = std::find_if(scriptChoices.begin(), scriptChoices.end(),
+        [&selected](const ScriptChoice& choice) {
+            return choice.label == selected
+                || QString::fromStdString(choice.scriptName).compare(selected, Qt::CaseInsensitive) == 0;
+        });
+    if (selectedIt == scriptChoices.end()) return;
+    ScriptChoice choice = *selectedIt;
+
+    if (choice.kind == ScriptChoice::Kind::CompiledOnly
+        && choice.sourceResources != nullptr && choice.sourceResources != _resourcesShared.get()) {
+        QtDialogs::showWarning(this, tr("SSL Source Required"),
+            tr("'%1' exists only in the external reference source '%2'. Its compiled .int program is not registered in the active target, and no unique loose SSL source was found.\n\n"
+               "Mount the script source folder or import an available SSL source before using it in this project.")
+                .arg(QString::fromStdString(choice.scriptName), choice.sourceLabel));
+        return;
+    }
+    if (choice.kind == ScriptChoice::Kind::CompiledOnly
+        || choice.kind == ScriptChoice::Kind::ReadOnlyDependency) {
+        QMessageBox previewOnly(QMessageBox::Information, tr("Compiled Script - Dialogue Preview"),
+            tr("'%1' is registered in the active target catalogue, but MUCK does not have editable SSL source for it.\n\n"
+               "You can still use Dialogue Studio to preview the registered head, author project dialogue text and generate its .msg file. The compiled .int and its existing talk_p_proc will not be changed; the generated SSL include must be integrated manually if source later becomes available.")
+                .arg(QString::fromStdString(choice.scriptName)),
+            QMessageBox::Yes | QMessageBox::Cancel, this);
+        previewOnly.setDefaultButton(QMessageBox::Cancel);
+        if (previewOnly.exec() != QMessageBox::Yes) return;
+    }
+
+    if (choice.kind == ScriptChoice::Kind::TargetRuntimeSource) {
+        const auto sourceRelative = project::fissionScriptSourceRelativePath(choice.scriptName);
+        const auto destination = sourceRelative ? _activeProject->workspace().resolveContentPath(*sourceRelative) : std::nullopt;
+        if (!destination || !_activeProject->workspace().isSafeContentPath(*destination)) {
+            QtDialogs::showError(this, tr("Import Target SSL Source"),
+                tr("The project source path for '%1' is not safe.").arg(QString::fromStdString(choice.scriptName)));
+            return;
+        }
+        std::error_code ec;
+        const auto status = fs::symlink_status(*destination, ec);
+        if (ec != std::errc::no_such_file_or_directory && ec) {
+            QtDialogs::showError(this, tr("Import Target SSL Source"),
+                tr("Could not inspect the project source path: %1").arg(QString::fromStdString(ec.message())));
+            return;
+        }
+        if (!ec && status.type() != fs::file_type::not_found) {
+            QtDialogs::showWarning(this, tr("Source Already Exists"),
+                tr("The project already contains a source file for '%1'. Reopen Dialogue Studio to use it.")
+                    .arg(QString::fromStdString(choice.scriptName)));
+            return;
+        }
+        std::string sourceContents;
+        if (choice.sourceResources != nullptr && !choice.sourceVfsPath.empty()) {
+            const auto bytes = choice.sourceResources->files().readRawBytes(choice.sourceVfsPath);
+            if (bytes) {
+                sourceContents.assign(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+            }
+        }
+        if (sourceContents.empty() && !choice.sourceDiskPath.empty()) {
+            std::ifstream input(choice.sourceDiskPath, std::ios::binary);
+            if (input) {
+                sourceContents.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+                if (input.bad()) sourceContents.clear();
+            }
+        }
+        if (sourceContents.empty()) {
+            QtDialogs::showError(this, tr("Import Target SSL Source"),
+                tr("The mounted SSL source for '%1' could not be read.").arg(QString::fromStdString(choice.scriptName)));
+            return;
+        }
+        QSaveFile output(QString::fromStdString(destination->string()));
+        if (!output.open(QIODevice::WriteOnly)
+            || output.write(sourceContents.data(), static_cast<qint64>(sourceContents.size()))
+                != static_cast<qint64>(sourceContents.size())
+            || !output.commit()) {
+            QtDialogs::showError(this, tr("Import Target SSL Source"),
+                tr("Could not copy the SSL source into the project: %1").arg(output.errorString()));
+            return;
+        }
+        _resourcesShared->files().refresh();
+        showStatusMessage(tr("Imported SSL source for '%1' into the project without changing its active runtime index. Include files may need to be imported separately.")
+            .arg(QString::fromStdString(choice.scriptName)));
+        choice.kind = ScriptChoice::Kind::ProjectSource;
+    }
+
+    if (choice.kind == ScriptChoice::Kind::ExternalSslSource) {
+        if (choice.sourceDiskPath.empty() || choice.sourceRootPath.empty()) {
+            QtDialogs::showWarning(this, tr("SSL Source Unavailable"),
+                tr("The SSL source is inside an archive and cannot currently be dependency-scanned as a source tree. Extract or mount its source folder, then retry."));
+            return;
+        }
+
+        std::vector<fs::path> additionalRoots = _settings
+            ? _settings->getScriptSourcePaths() : std::vector<fs::path>{};
+        auto rawAnalysis = fission::FissionScriptDependencyAnalyzer::analyze(
+            choice.sourceDiskPath, choice.sourceRootPath, additionalRoots);
+        std::vector<std::string> probeSymbols;
+        probeSymbols.reserve(rawAnalysis.dependencies.size());
+        for (const auto& dependency : rawAnalysis.dependencies) probeSymbols.push_back(dependency.symbol);
+        std::vector<fs::path> includeRoots{ choice.sourceRootPath };
+        includeRoots.insert(includeRoots.end(), additionalRoots.begin(), additionalRoots.end());
+        const auto preprocessed = FissionScriptCompiler::preprocessForDependencyAnalysis(
+            choice.sourceDiskPath, includeRoots, probeSymbols);
+        fission::FissionScriptDependencyAnalysis analysis;
+        if (preprocessed.success) {
+            analysis = fission::FissionScriptDependencyAnalyzer::analyzePreprocessed(
+                choice.sourceDiskPath, choice.sourceRootPath, additionalRoots, probeSymbols, preprocessed.output);
+        } else {
+            analysis = std::move(rawAnalysis);
+            analysis.preprocessingAttempted = true;
+            analysis.warnings.push_back("Bundled sslc preprocessing failed: " + preprocessed.error);
+            analysis.complete = false;
+        }
+        const auto compatibility = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+            analysis, *choice.sourceResources, *_resourcesShared, _activeProject->descriptor().internalName);
+        const auto plan = fission::FissionScriptDependencyImportPlanner::build(
+            analysis, compatibility, *choice.sourceResources, *_resourcesShared, *_activeProject);
+        if (!plan.executionReady || !plan.blockers.empty()) {
+            QMessageBox blocked(QMessageBox::Warning, tr("SSL Import Is Not Ready"),
+                tr("The source '%1' was found in %2, but its supported dependency plan is not safe to execute yet.")
+                    .arg(QString::fromStdString(choice.scriptName), choice.sourceLabel), QMessageBox::Ok, this);
+            blocked.setDetailedText(QString::fromStdString(plan.toText()));
+            blocked.exec();
+            return;
+        }
+
+        const auto programRelative = project::fissionScriptProgramRelativePath(choice.scriptName);
+        const auto programPath = programRelative ? _activeProject->workspace().resolveContentPath(*programRelative) : std::nullopt;
+        if (!programPath || !_activeProject->workspace().isSafeContentPath(*programPath)) {
+            QtDialogs::showError(this, tr("SSL Import Blocked"),
+                tr("The project compiled-program path for '%1' is not safe.")
+                    .arg(QString::fromStdString(choice.scriptName)));
+            return;
+        }
+        bool replaceExistingProgram = false;
+        {
+            std::error_code ec;
+            const auto status = fs::symlink_status(*programPath, ec);
+            if (ec != std::errc::no_such_file_or_directory && ec) {
+                QtDialogs::showError(this, tr("SSL Import Blocked"),
+                    tr("Could not inspect the existing compiled-program path: %1").arg(QString::fromStdString(ec.message())));
+                return;
+            }
+            if (!ec && status.type() != fs::file_type::not_found) {
+                if (status.type() != fs::file_type::regular) {
+                    QtDialogs::showError(this, tr("SSL Import Blocked"),
+                        tr("The project compiled-program path for '%1' is not a regular file.")
+                            .arg(QString::fromStdString(choice.scriptName)));
+                    return;
+                }
+                replaceExistingProgram = true;
+            }
+        }
+        QString confirmationText = tr("Import '%1' from %2? MUCK will stage the source and supported dependencies, remap verified resource identities, compile it, then register the project script.")
+            .arg(QString::fromStdString(choice.scriptName), choice.sourceLabel);
+        if (replaceExistingProgram) {
+            confirmationText += tr("\n\nAn existing project .int file will be replaced by the newly compiled target-compatible program. The existing file is preserved until the import transaction commits.");
+        }
+        QMessageBox confirm(QMessageBox::Question, tr("Import SSL Source"), confirmationText,
+            QMessageBox::Yes | QMessageBox::Cancel, this);
+        confirm.setDefaultButton(QMessageBox::Cancel);
+        confirm.setDetailedText(QString::fromStdString(plan.toText()));
+        if (confirm.exec() != QMessageBox::Yes) return;
+
+        const FissionScriptImportTargetValidator validateTarget = [this](
+            std::string_view scriptName,
+            int plannedScriptIndex,
+            const std::vector<std::pair<int, std::string>>& plannedGvarSlots,
+            std::string& validationError) {
+            if (!_resourcesShared) {
+                validationError = "the target resource registries are unavailable.";
+                return false;
+            }
+            _resourcesShared->files().refresh();
+            const auto report = _resourcesShared->rebuildFissionScriptRegistry();
+            if (!report.vanillaListFound || !report.vanillaListValid || !report.error.empty()
+                || report.malformedEntries != 0 || !report.collisions.empty()) {
+                validationError = "the mounted script registry is missing, malformed, or has hash collisions.";
+                return false;
+            }
+            const auto currentIndex = project::fissionScriptIndex(scriptName, report.vanillaScriptCount);
+            if (!currentIndex || *currentIndex != plannedScriptIndex || _resourcesShared->fissionScriptByName(scriptName)) {
+                validationError = "the target script index or registration for '" + std::string(scriptName) + "' changed after planning.";
+                return false;
+            }
+            if (!plannedGvarSlots.empty()) {
+                const auto gvarReport = _resourcesShared->rebuildFissionGvarRegistry();
+                if (!gvarReport.vanillaFileFound || !gvarReport.vanillaSectionFound || !gvarReport.error.empty()
+                    || gvarReport.malformedModEntries != 0 || !gvarReport.collisions.empty()) {
+                    validationError = "the mounted GVAR registry is missing, malformed, or has hashed-slot collisions.";
+                    return false;
+                }
+                for (const auto& [index, identity] : plannedGvarSlots) {
+                    if (_resourcesShared->fissionGvar(index)) {
+                        validationError = "the proposed GVAR slot for '" + identity + "' is no longer free.";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        const auto importResult = FissionScriptDependencyImporter::execute(
+            plan, *_activeProject, validateTarget, replaceExistingProgram);
+        if (!importResult.success) {
+            QtDialogs::showError(this, tr("SSL Import Failed"),
+                QString::fromUtf8(importResult.error.data(), static_cast<qsizetype>(importResult.error.size())));
+            return;
+        }
+        _resourcesShared->files().refresh();
+        (void)_resourcesShared->rebuildFissionScriptRegistry();
+        (void)_resourcesShared->rebuildFissionGvarRegistry();
+        refreshFileBrowser();
+        const auto registered = _resourcesShared->fissionScriptByName(choice.scriptName);
+        if (!registered) {
+            QtDialogs::showWarning(this, tr("SSL Imported"),
+                tr("The script was imported, but its new runtime registration could not be resolved. Reopen the project script catalogue before opening Dialogue Studio."));
+            return;
+        }
+        showStatusMessage(tr("Imported SSL script '%1' and its supported dependencies into the project.")
+            .arg(QString::fromStdString(choice.scriptName)));
+    }
+
+    const auto registered = _resourcesShared->fissionScriptByName(choice.scriptName);
+    if (!registered) {
+        QtDialogs::showError(this, tr("FISSION Dialogue Studio"),
+            tr("Script '%1' is not present in the active FISSION script catalogue.")
+                .arg(QString::fromStdString(choice.scriptName)));
+        return;
+    }
+    const QString displayName = choice.displayName.isEmpty()
+        ? QString::fromStdString(choice.scriptName) : choice.displayName;
+    FissionDialogueEditorDialog dialog(*_activeProject, choice.scriptName, registered->index,
+        displayName, _resourcesShared.get(), this);
+    dialog.exec();
+}
+
+void MainWindow::showFissionNpcPresentationProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionArtRegistry();
+    (void)_resourcesShared->rebuildFissionScriptRegistry();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project NPC Presentation"),
+            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::NpcPresentation, this);
+    dialog.setMountedResourceContext(_resourcesShared, _externalResourceSources.get());
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionArtRegistry();
+    (void)_resourcesShared->rebuildFissionScriptRegistry();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION NPC presentation for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
 void MainWindow::showProjectPropertiesDialog() {
     if (!_activeProject) {
         return;
     }
 
-    ProjectPropertiesDialog dialog(_activeProject->descriptor(), this);
+    ProjectPropertiesDialog dialog(_activeProject->descriptor(), _activeProject->workspace(), this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
     std::optional<project::ProjectDescriptor> updatedDescriptor = dialog.takeUpdatedDescriptor();
+    std::optional<project::TargetInstallation> updatedInstallation = dialog.takeUpdatedTargetInstallation();
     if (!updatedDescriptor) {
         return;
     }
@@ -4112,13 +5033,70 @@ void MainWindow::showProjectPropertiesDialog() {
         project::Project updated = project::Project::create(
             std::move(*updatedDescriptor), _activeProject->workspace().rootPath());
         std::string error;
+        std::optional<std::vector<std::filesystem::path>> updatedTargetDataPaths;
+        std::optional<project::TargetInstallation> previousInstallation;
+        bool targetInstallationRecordUpdated = false;
+        if (updatedInstallation) {
+            const auto report = resource::validateTargetInstallation(updatedInstallation->rootPath, updated.targetProfile());
+            if (!report.valid || updatedInstallation->game != updated.targetProfile().baseGame) {
+                QtDialogs::showError(this, tr("Invalid Target Installation"),
+                    QString::fromStdString(report.valid
+                        ? "The selected installation identity does not match the project's target profile"
+                        : report.error));
+                return;
+            }
+            updatedInstallation->rootPath = report.rootPath;
+            previousInstallation = project::TargetInstallationStore::load(_activeProject->workspace(), &error);
+            if (!previousInstallation) {
+                QMessageBox::warning(this, tr("Could Not Preserve Target Installation"),
+                    QString::fromStdString(error.empty()
+                        ? "The project's existing target installation record could not be read."
+                        : error));
+                return;
+            }
+
+            // Re-selecting the same verified installation is not a resource-context change.
+            // Avoid closing the current map or rebuilding every resource panel unnecessarily.
+            if (*previousInstallation == *updatedInstallation) {
+                updatedInstallation.reset();
+                previousInstallation.reset();
+            } else {
+                // Persist the new local record before asking to close the current map. If the
+                // write fails, the editor remains exactly as it was. If the user cancels the
+                // map-save prompt, restore the old record before returning.
+                if (!project::TargetInstallationStore::save(updated.workspace(), *updatedInstallation, &error)) {
+                    QMessageBox::warning(this, tr("Could Not Save Target Installation"), QString::fromStdString(error));
+                    return;
+                }
+                targetInstallationRecordUpdated = true;
+                if (hasActiveMap() && !prepareForProjectSwitch()) {
+                    std::string restoreError;
+                    if (!project::TargetInstallationStore::save(updated.workspace(), *previousInstallation, &restoreError)) {
+                        QtDialogs::showError(this, tr("Could Not Restore Target Installation"),
+                            QString::fromStdString("The installation change was cancelled, but the previous record could not be restored: " + restoreError));
+                    }
+                    return;
+                }
+                updatedTargetDataPaths = report.dataPaths;
+            }
+        }
         if (!updated.save(&error)) {
+            if (targetInstallationRecordUpdated && previousInstallation) {
+                std::string restoreError;
+                if (!project::TargetInstallationStore::save(updated.workspace(), *previousInstallation, &restoreError)) {
+                    error += "\nThe previous target installation could not be restored: " + restoreError;
+                }
+            }
             QMessageBox::warning(this, tr("Could Not Save Project Properties"),
                 QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
             return;
         }
 
         _activeProject = std::move(updated);
+        if (updatedTargetDataPaths) {
+            _activeProjectTargetDataPaths = std::move(*updatedTargetDataPaths);
+            rebuildGameResourcesFromSettings();
+        }
         updateProjectActions();
         updateWindowTitle();
         recordLastProject(*_activeProject);
@@ -4140,6 +5118,7 @@ void MainWindow::closeActiveProject() {
     }
     const QString projectName = QString::fromStdString(_activeProject->descriptor().displayName);
     _activeProject.reset();
+    _activeProjectTargetDataPaths.clear();
     restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
@@ -4161,14 +5140,34 @@ void MainWindow::updateProjectActions() {
     if (_fissionProtoProjectAction != nullptr) {
         _fissionProtoProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
+    if (_fissionScriptProjectAction != nullptr) {
+        _fissionScriptProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionDialogueProjectAction != nullptr) {
+        _fissionDialogueProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionGvarProjectAction != nullptr) {
+        _fissionGvarProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionQuestProjectAction != nullptr) {
+        _fissionQuestProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionHolodiskProjectAction != nullptr) {
+        _fissionHolodiskProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionNpcPresentationProjectAction != nullptr) {
+        _fissionNpcPresentationProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
 }
 
 void MainWindow::showPreferences() {
     SettingsDialog dialog(_settings, this);
 
     connect(&dialog, &SettingsDialog::settingsSaved, this, [this](bool dataPathsChanged) {
-        if (dataPathsChanged) {
+        if (dataPathsChanged && !_activeProject) {
             rebuildGameResourcesFromSettings();
+        } else if (dataPathsChanged && _activeProject) {
+            showStatusMessage(tr("Default game data sources were updated. They will be used when no project is open; this project remains on its configured target installation."));
         }
         applySelectionColorsToEditor();
 
@@ -4325,6 +5324,62 @@ void MainWindow::showDialogueEditor(std::shared_ptr<MapObject> critter) {
     if (!critter || !map) {
         return;
     }
+
+    // FISSION Critter dialogue is the native script assigned in the Critter PRO.
+    // Keep the visual DLG/Mod Tools workflow below for existing non-FISSION projects.
+    if (_activeProject && _activeProject->isFissionMod()) {
+        const Pro* critterPro = resources().loadPro(critter->pro_pid);
+        if (critterPro == nullptr || critterPro->type() != Pro::OBJECT_TYPE::CRITTER) {
+            QtDialogs::showWarning(this, tr("FISSION Dialogue"),
+                tr("The selected map object does not resolve to a Critter prototype."));
+            return;
+        }
+
+        const auto programIndex = project::fissionScriptProgramIndexFromProtoSid(
+            critterPro->commonItemData.SID);
+        if (!programIndex) {
+            QtDialogs::showWarning(this, tr("FISSION Dialogue"),
+                tr("This Critter has no valid native FISSION script assigned in its PRO file. "
+                   "Assign a project script in Project > Objects before editing its dialogue."));
+            return;
+        }
+
+        const auto script = resources().fissionScript(*programIndex);
+        if (!script) {
+            QtDialogs::showWarning(this, tr("FISSION Dialogue"),
+                tr("The Critter's PRO references script index %1, but that index is not present in the "
+                   "active FISSION script catalogue. Check the project's script registrations.")
+                    .arg(*programIndex));
+            return;
+        }
+
+        const auto sourceRelative = project::fissionScriptSourceRelativePath(script->name);
+        bool hasProjectSource = false;
+        if (sourceRelative) {
+            const auto sourcePath = _activeProject->workspace().resolveContentPath(*sourceRelative);
+            if (sourcePath && _activeProject->workspace().isSafeContentPath(*sourcePath)) {
+                std::error_code sourceError;
+                const auto sourceStatus = std::filesystem::symlink_status(*sourcePath, sourceError);
+                hasProjectSource = !sourceError && sourceStatus.type() == std::filesystem::file_type::regular;
+            }
+        }
+
+        QString critterName = QString::fromStdString(script->name);
+        if (const auto message = resources().fissionProtoMessage(
+                Pro::OBJECT_TYPE::CRITTER, static_cast<int>(critterPro->header.message_id))) {
+            if (!message->text.empty()) critterName = QString::fromStdString(message->text);
+        }
+        if (!hasProjectSource) {
+            showStatusMessage(tr("Opening dialogue preview for '%1'. No project-local SSL source is available, so the existing program and talk_p_proc will remain unchanged.")
+                .arg(QString::fromStdString(script->name)));
+        } else {
+            showStatusMessage(tr("Opening FISSION Dialogue Studio for '%1'.").arg(QString::fromStdString(script->name)));
+        }
+        FissionDialogueEditorDialog dialog(*_activeProject, script->name, *programIndex, critterName, _resourcesShared.get(), this);
+        dialog.exec();
+        return;
+    }
+
     auto runner = makeModToolsRunner();
     if (!runner) {
         return;
@@ -4641,11 +5696,16 @@ void MainWindow::connectOtherGames() {
                 best = path;
             }
         };
-        for (const auto& path : _settings->getDataPaths()) {
-            consider(path);
+        // Mod Tools' working-copy workflow is specifically Fallout 2-oriented. A project's
+        // target may be Sonora, Nevada, or Fallout 1, so never offer project target resources
+        // as the implicit Fallout 2 source. Only standalone Preferences can supply this hint.
+        if (!_activeProject) {
+            for (const auto& path : _settings->getDataPaths()) {
+                consider(path);
+            }
+            consider(_settings->getGameDataDirectory());
+            consider(_settings->getExecutableGameLocation().parent_path());
         }
-        consider(_settings->getGameDataDirectory());
-        consider(_settings->getExecutableGameLocation().parent_path());
         return QString::fromStdU16String(best.u16string());
     });
     ModToolsRunner::setWorkingCopyMadeHook([window = QPointer<MainWindow>(this)](const std::filesystem::path& root) {
@@ -4733,19 +5793,11 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
 
     // Only ITEM, CRITTER, SCENERY and WALL PRO records contain the common SID
     // field. MISC deliberately skips it in ProReader, leaving the in-memory
-    // field zeroed; interpreting that zero as a script ID would reject every
-    // miscellaneous prototype. Do not carry source-game script indices into
-    // the target project until script dependency adoption is implemented.
+    // field zeroed; interpreting that zero as a script ID would be incorrect.
     const bool hasScriptId = objectType == Pro::OBJECT_TYPE::ITEM
         || objectType == Pro::OBJECT_TYPE::CRITTER
         || objectType == Pro::OBJECT_TYPE::SCENERY
         || objectType == Pro::OBJECT_TYPE::WALL;
-    if (hasScriptId && sourcePro.commonItemData.SID != 0xFFFFFFFFu) {
-        QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
-            tr("This external object references script ID %1. Script dependencies are not yet imported by Object Palette adoption, so the object was not added.")
-                .arg(sourcePro.commonItemData.SID));
-        return std::nullopt;
-    }
 
     const auto prototypeMatchesTarget = [&](int32_t dependencyPid) {
         if (dependencyPid < 0) {
@@ -4808,7 +5860,7 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         return std::nullopt;
     } else if (objectType == Pro::OBJECT_TYPE::SCENERY
         && sourcePro.objectSubtypeId() == static_cast<unsigned>(Pro::SCENERY_TYPE::ELEVATOR)
-        && !elevatorMatchesTarget(sourcePro.sceneryData.elevatorData.elevatorType)) {
+        && !elevatorMatchesTarget(sourcePro.sceneryData.elevatorData.type)) {
         QtDialogs::showWarning(this, tr("Cannot Adopt Object"),
             tr("This elevator depends on an elevator definition that is missing or different in the active target. Import or recreate that elevator definition before adopting this object."));
         return std::nullopt;
@@ -4838,6 +5890,12 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     auto protoProject = project::FissionProtoProjectStore::load(project, &error);
     if (!protoProject) {
         QtDialogs::showWarning(this, tr("Cannot Adopt Object"), QString::fromStdString(error));
+        return std::nullopt;
+    }
+    if (protoProject->needsLegacyMigration) {
+        QtDialogs::showWarning(this, tr("Project Migration Required"),
+            tr("Open Project > Objects first so MUCK can move older prototype properties into their .pro files. "
+               "Then retry adopting this object."));
         return std::nullopt;
     }
 
@@ -4915,6 +5973,14 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         if (existingPro == nullptr || static_cast<uint32_t>(existingPro->header.PID) != pid) {
             verificationError = "the existing project prototype could not be loaded with its generated PID";
             return std::nullopt;
+        }
+        if (hasScriptId && existingPro->commonItemData.SID != 0xFFFFFFFFu) {
+            const auto script = _resourcesShared->fissionScript(
+                static_cast<int>(existingPro->commonItemData.SID));
+            if (!script || !script->programAvailable) {
+                verificationError = "the existing project prototype's compiled script dependency is missing from the target script registry";
+                return std::nullopt;
+            }
         }
 
         const int nameMessageId = static_cast<int>(existingPro->header.message_id);
@@ -5014,6 +6080,462 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             return std::nullopt;
         }
         return existingPid;
+    }
+
+    std::optional<project::FissionProtoScriptOmission> omittedScript;
+    if (hasScriptId && sourcePro.commonItemData.SID != 0xFFFFFFFFu) {
+        // Binary PRO SIDs pack the script type in the high byte. FISSION's
+        // proto-list script overrides are normalized to a zero-based index by
+        // FissionProtoLoader, so extracting the low 24 bits handles both forms.
+        const std::uint32_t sourceScriptIndex = MapScript::sidIndex(sourcePro.commonItemData.SID);
+        std::string sourceScriptName;
+        bool sourceAvailable = false;
+        bool sourceAmbiguous = false;
+        QString sourceLocation;
+        std::filesystem::path sourceDiskPath;
+        std::filesystem::path sourceRootPath;
+
+        const auto sourceScriptReport = sourceResources.rebuildFissionScriptRegistry();
+        if (sourceScriptIndex <= static_cast<std::uint32_t>(std::numeric_limits<int>::max())
+            && sourceScriptReport.vanillaListFound && sourceScriptReport.vanillaListValid) {
+            if (const auto sourceEntry = sourceResources.fissionScript(static_cast<int>(sourceScriptIndex))) {
+                sourceScriptName = sourceEntry->name;
+            }
+        }
+
+        if (!sourceScriptName.empty()) {
+            // Respect the user's explicitly marked SSL source roots first, matching
+            // ScriptSourceService's source-editor lookup order.
+            if (_settings) {
+                for (const auto& root : _settings->getScriptSourcePaths()) {
+                    bool rootAmbiguous = false;
+                    const auto match = resource::findScriptSourceInRoots({ root }, sourceScriptName, &rootAmbiguous);
+                    if (rootAmbiguous) {
+                        sourceAmbiguous = true;
+                        break;
+                    }
+                    if (match) {
+                        std::ifstream input(match->file, std::ios::binary);
+                        if (input && input.peek() != std::ifstream::traits_type::eof()) {
+                            sourceAvailable = true;
+                            sourceLocation = QString::fromStdString(match->file.string());
+                            sourceDiskPath = match->file;
+                            sourceRootPath = match->sourceRoot;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (!sourceAvailable && !sourceAmbiguous) {
+                const auto mountedSources = resource::findScriptSources(sourceResources.files(), sourceScriptName);
+                if (mountedSources.size() == 1) {
+                    const auto bytes = sourceResources.files().readRawBytes(mountedSources.front().vfsPath);
+                    if (bytes && !bytes->empty()) {
+                        sourceAvailable = true;
+                        sourceLocation = QString::fromStdString(mountedSources.front().vfsPath.generic_string());
+                        sourceDiskPath = mountedSources.front().diskPath;
+                        sourceRootPath = mountedSources.front().sourceRoot;
+                    }
+                } else if (mountedSources.size() > 1) {
+                    sourceAmbiguous = true;
+                }
+            }
+
+            // An installation mount with engine DATs and a loose data/ directory
+            // exposes data/ through GameResources, but source trees such as
+            // BIS_mapper/ and scripts_src/ commonly live beside data/. Search those
+            // known source roots directly without mounting the whole installation
+            // root into the runtime resource VFS.
+            if (!sourceAvailable && !sourceAmbiguous && !objectInfo.externalMountPath.empty()) {
+                bool rootAmbiguous = false;
+                const auto match = resource::findScriptSourceInExternalRoot(
+                    objectInfo.externalMountPath, sourceScriptName, &rootAmbiguous);
+                if (rootAmbiguous) {
+                    sourceAmbiguous = true;
+                } else if (match) {
+                    std::ifstream input(match->file, std::ios::binary);
+                    if (input && input.peek() != std::ifstream::traits_type::eof()) {
+                        sourceAvailable = true;
+                        sourceLocation = QString::fromStdString(match->file.string());
+                        sourceDiskPath = match->file;
+                        sourceRootPath = match->sourceRoot;
+                    }
+                }
+            }
+
+            // A modder may mount a dedicated SSL source folder as another read-only
+            // reference source in the VFB. Those folders are intentionally separate
+            // GameResources instances, so search the other mounted sources as well.
+            if (!sourceAvailable && !sourceAmbiguous && _externalResourceSources) {
+                struct MountedSourceMatch {
+                    resource::ExternalResourceSourceInfo source;
+                    resource::ScriptFileLocation location;
+                };
+                std::vector<MountedSourceMatch> matches;
+                for (const auto& mountedSource : _externalResourceSources->sources()) {
+                    if (mountedSource.resources == nullptr
+                        || mountedSource.resources == &sourceResources
+                        || (!objectInfo.externalSourceId.empty()
+                            && mountedSource.id == objectInfo.externalSourceId)) {
+                        continue;
+                    }
+                    for (auto& location : resource::findScriptSources(
+                             mountedSource.resources->files(), sourceScriptName)) {
+                        matches.push_back({ mountedSource, std::move(location) });
+                    }
+                }
+                if (matches.size() == 1) {
+                    const auto& match = matches.front();
+                    const auto bytes = match.source.resources->files().readRawBytes(match.location.vfsPath);
+                    if (bytes && !bytes->empty()) {
+                        sourceAvailable = true;
+                        sourceLocation = tr("%1: %2")
+                            .arg(QString::fromStdString(match.source.name),
+                                QString::fromStdString(match.location.vfsPath.generic_string()));
+                        sourceDiskPath = match.location.diskPath;
+                        sourceRootPath = match.location.sourceRoot;
+                    }
+                } else if (matches.size() > 1) {
+                    sourceAmbiguous = true;
+                }
+            }
+        }
+
+        QString sourceStatus;
+        std::string omissionReason;
+        if (sourceAvailable) {
+            sourceStatus = tr("A matching SSL source was found at:\n%1\n\nMUCK has scanned its resource dependencies and checked which of them can be safely mapped into this target project.")
+                .arg(sourceLocation);
+            omissionReason = "SSL source found, but source resource references are not yet remapped for the target project.";
+        } else if (sourceAmbiguous) {
+            sourceStatus = tr("Multiple SSL source files match this script name. Mark a single authoritative source folder in Preferences to resolve the ambiguity.");
+            omissionReason = "Multiple SSL source files matched; a unique source could not be selected.";
+        } else if (sourceScriptName.empty()) {
+            sourceStatus = tr("The source script index could not be resolved through the external FISSION script registry.");
+            omissionReason = "The source script index could not be resolved through the external FISSION script registry.";
+        } else {
+            sourceStatus = tr("No matching SSL source was found in the selected source's mounted resources, its external source-tree folders, other mounted reference folders, or marked script-source folders.");
+            omissionReason = "No matching SSL source was found in mounted resources, external source-tree folders, other mounted reference folders, or marked script-source folders.";
+        }
+
+        QString dependencyDetails;
+        std::optional<fission::FissionScriptDependencyImportPlan> scriptImportPlan;
+        if (sourceAvailable && !sourceDiskPath.empty()) {
+            std::vector<std::filesystem::path> additionalRoots =
+                _settings ? _settings->getScriptSourcePaths() : std::vector<std::filesystem::path>{};
+            const std::filesystem::path effectiveSourceRoot = sourceRootPath.empty()
+                ? sourceDiskPath.parent_path() : sourceRootPath;
+            auto rawAnalysis = fission::FissionScriptDependencyAnalyzer::analyze(
+                sourceDiskPath, effectiveSourceRoot, additionalRoots);
+            std::vector<std::string> probeSymbols;
+            probeSymbols.reserve(rawAnalysis.dependencies.size());
+            for (const auto& dependency : rawAnalysis.dependencies) {
+                probeSymbols.push_back(dependency.symbol);
+            }
+
+            std::vector<std::filesystem::path> preprocessorIncludeRoots{ effectiveSourceRoot };
+            preprocessorIncludeRoots.insert(preprocessorIncludeRoots.end(), additionalRoots.begin(), additionalRoots.end());
+            const auto preprocessed = FissionScriptCompiler::preprocessForDependencyAnalysis(
+                sourceDiskPath, preprocessorIncludeRoots, probeSymbols);
+            fission::FissionScriptDependencyAnalysis analysis;
+            if (preprocessed.success) {
+                analysis = fission::FissionScriptDependencyAnalyzer::analyzePreprocessed(
+                    sourceDiskPath, effectiveSourceRoot, additionalRoots, probeSymbols, preprocessed.output);
+            } else {
+                analysis = std::move(rawAnalysis);
+                analysis.preprocessingAttempted = true;
+                analysis.warnings.push_back("Bundled sslc preprocessing failed: " + preprocessed.error);
+                analysis.complete = false;
+            }
+
+            const auto targetCompatibility = fission::FissionScriptDependencyCompatibilityAnalyzer::analyze(
+                analysis, sourceResources, *_resourcesShared, project.descriptor().internalName);
+            scriptImportPlan = fission::FissionScriptDependencyImportPlanner::build(
+                analysis, targetCompatibility, sourceResources, *_resourcesShared, project);
+
+            const auto displaySourcePath = [&analysis](const std::filesystem::path& path) {
+                const auto relative = path.lexically_relative(analysis.sourceRoot);
+                return QString::fromStdString(
+                    relative.empty() ? path.generic_string() : relative.generic_string());
+            };
+            QStringList detailLines;
+            const auto activeIncludeCount = static_cast<qulonglong>(std::count_if(
+                analysis.includes.begin(), analysis.includes.end(), [](const auto& include) {
+                    return !include.activityKnown || include.active;
+                }));
+            const auto hasDirectUse = [&analysis](const auto& dependency) {
+                return std::any_of(dependency.locations.begin(), dependency.locations.end(),
+                    [&analysis](const auto& location) { return location.file == analysis.sourceFile; });
+            };
+            const auto hasIncludedUse = [&analysis](const auto& dependency) {
+                return std::any_of(dependency.locations.begin(), dependency.locations.end(),
+                    [&analysis](const auto& location) { return location.file != analysis.sourceFile; });
+            };
+            const auto directOnlyCount = static_cast<qulonglong>(std::count_if(
+                analysis.dependencies.begin(), analysis.dependencies.end(), [&](const auto& dependency) {
+                    return hasDirectUse(dependency) && !hasIncludedUse(dependency);
+                }));
+            const auto includedOnlyCount = static_cast<qulonglong>(std::count_if(
+                analysis.dependencies.begin(), analysis.dependencies.end(), [&](const auto& dependency) {
+                    return !hasDirectUse(dependency) && hasIncludedUse(dependency);
+                }));
+            const auto sharedUseCount = static_cast<qulonglong>(std::count_if(
+                analysis.dependencies.begin(), analysis.dependencies.end(), [&](const auto& dependency) {
+                    return hasDirectUse(dependency) && hasIncludedUse(dependency);
+                }));
+            const std::string_view targetProfileName = project.targetProfile().displayName;
+            detailLines << tr("Read-only SSL dependency scan")
+                << tr("Target profile: %1")
+                    .arg(QString::fromUtf8(targetProfileName.data(), static_cast<qsizetype>(targetProfileName.size())))
+                << tr("Files inspected: %1").arg(static_cast<qulonglong>(analysis.filesVisited));
+            if (analysis.preprocessingSucceeded) {
+                detailLines << tr("Files contributing active code: %1")
+                    .arg(static_cast<qulonglong>(analysis.activeFilesVisited));
+            }
+            detailLines << (analysis.preprocessingSucceeded
+                    ? tr("Include directives: %1 (%2 active)")
+                        .arg(static_cast<qulonglong>(analysis.includes.size())).arg(activeIncludeCount)
+                    : tr("Include directives: %1 (%2 potentially active)")
+                        .arg(static_cast<qulonglong>(analysis.includes.size())).arg(activeIncludeCount))
+                << (analysis.preprocessingSucceeded
+                    ? tr("Active resource symbols: %1 (%2 script-only, %3 included-code-only, %4 in both)")
+                        .arg(static_cast<qulonglong>(analysis.dependencies.size()))
+                        .arg(directOnlyCount).arg(includedOnlyCount).arg(sharedUseCount)
+                    : tr("Unfiltered resource candidates: %1").arg(static_cast<qulonglong>(analysis.dependencies.size())))
+                << (analysis.complete ? tr("Active include tree: complete") : tr("Active include tree: incomplete"))
+                << (analysis.conditionalCompilationEvaluated
+                    ? tr("Conditional compilation: evaluated by bundled sslc.")
+                    : (analysis.hasConditionalCompilation
+                        ? tr("Conditional compilation: present; preprocessing was unavailable.")
+                        : tr("Conditional compilation: no conditional directives found.")));
+            if (targetCompatibility.evaluated) {
+                detailLines << tr("Target compatibility: %1 compatible, %2 remappable, %3 missing, %4 different, %5 unverified.")
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Compatible)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Remappable)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Missing)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Different)))
+                    .arg(static_cast<qulonglong>(targetCompatibility.count(fission::FissionScriptTargetStatus::Unverified)));
+                detailLines << tr("PRO dependency scan: %1 files inspected; %2 additional dependencies; %3.")
+                    .arg(static_cast<qulonglong>(targetCompatibility.prototypeFilesInspected))
+                    .arg(static_cast<qulonglong>(targetCompatibility.transitiveDependencyCount))
+                    .arg(targetCompatibility.prototypeScanComplete ? tr("complete") : tr("incomplete"));
+            } else {
+                detailLines << tr("Target compatibility: not evaluated because compiler preprocessing did not complete.");
+            }
+
+            if (!analysis.includes.empty()) {
+                detailLines << QString() << tr("Include files:");
+                for (const auto& include : analysis.includes) {
+                    const QString requested = QString::fromStdString(include.requestedPath);
+                    const QString includeLocation = QStringLiteral("%1:%2")
+                        .arg(displaySourcePath(include.includingFile))
+                        .arg(static_cast<qulonglong>(include.line));
+                    QString state;
+                    if (include.activityKnown && !include.active) {
+                        state = tr("Inactive in the compiler-selected conditional branch");
+                    } else {
+                        switch (include.status) {
+                        case fission::FissionScriptInclude::Status::Resolved:
+                            state = include.activityKnown
+                                ? tr("Active; resolved: %1").arg(displaySourcePath(include.resolvedFile))
+                                : tr("Resolved: %1").arg(displaySourcePath(include.resolvedFile));
+                            break;
+                        case fission::FissionScriptInclude::Status::Missing:
+                            state = tr("Missing");
+                            break;
+                        case fission::FissionScriptInclude::Status::Ambiguous:
+                            state = tr("Ambiguous");
+                            break;
+                        case fission::FissionScriptInclude::Status::OutsideSourceRoots:
+                            state = tr("Outside allowed source roots");
+                            break;
+                        case fission::FissionScriptInclude::Status::UnsupportedDirective:
+                            state = tr("Unsupported include directive");
+                            break;
+                        }
+                    }
+                    detailLines << QStringLiteral("  %1: include \"%2\" - %3")
+                        .arg(includeLocation, requested, state);
+                }
+            }
+
+            if (!analysis.dependencies.empty()) {
+                detailLines << QString() << tr("Resource references:");
+                for (const auto& dependency : analysis.dependencies) {
+                    QString value = dependency.numericValue
+                        ? QString::number(static_cast<qlonglong>(*dependency.numericValue))
+                        : (dependency.definitionExpression.empty()
+                            ? tr("definition not found")
+                            : QString::fromStdString(dependency.definitionExpression));
+                    QStringList useLocations;
+                    for (const auto& location : dependency.locations) {
+                        const QString origin = location.file == analysis.sourceFile
+                            ? tr("script") : tr("included code");
+                        useLocations << QStringLiteral("%1 %2:%3")
+                            .arg(origin, displaySourcePath(location.file))
+                            .arg(static_cast<qulonglong>(location.line));
+                        if (useLocations.size() == 4) break;
+                    }
+                    const std::size_t displayedLocationCount = static_cast<std::size_t>(useLocations.size());
+                    if (dependency.locations.size() > displayedLocationCount) {
+                        useLocations << tr("and %1 more use locations")
+                            .arg(static_cast<qulonglong>(dependency.locations.size() - displayedLocationCount));
+                    }
+                    const QString definitionLocation = dependency.definitionLocationAmbiguous
+                        ? tr("multiple conditional definitions")
+                        : dependency.definitionFile.empty()
+                            ? tr("definition not found")
+                            : QStringLiteral("%1:%2")
+                                .arg(displaySourcePath(dependency.definitionFile))
+                                .arg(static_cast<qulonglong>(dependency.definitionLine));
+                    detailLines << QStringLiteral("  %1: %2 = %3 [used at %4; defined at %5]")
+                        .arg(QString::fromLatin1(fission::fissionScriptDependencyKindName(dependency.kind)),
+                            QString::fromStdString(dependency.symbol), value,
+                            useLocations.join(QStringLiteral(", ")), definitionLocation);
+                }
+            }
+            if (targetCompatibility.evaluated && !targetCompatibility.dependencies.empty()) {
+                detailLines << QString() << tr("Target resource checks (direct script references and supported transitive PRO links):");
+                for (const auto& dependency : targetCompatibility.dependencies) {
+                    const QString targetValue = dependency.targetValue
+                        ? QStringLiteral(" -> %1").arg(static_cast<qlonglong>(*dependency.targetValue))
+                        : QString();
+                    const QString origin = dependency.transitive
+                        ? tr(" [via %1: %2]").arg(QString::fromStdString(dependency.viaPrototype),
+                            QString::fromStdString(dependency.viaField))
+                        : tr(" [direct]");
+                    detailLines << QStringLiteral("  %1: %2 = %3%4%5 - %6")
+                        .arg(QString::fromLatin1(fission::fissionScriptTargetStatusName(dependency.status)),
+                            QString::fromLatin1(fission::fissionScriptDependencyKindName(dependency.kind)),
+                            QString::fromStdString(dependency.symbol), targetValue, origin,
+                            QString::fromStdString(dependency.detail));
+                }
+            }
+            for (const auto& warning : analysis.warnings) {
+                detailLines << tr("Warning: %1").arg(QString::fromStdString(warning));
+            }
+            for (const auto& warning : targetCompatibility.warnings) {
+                detailLines << tr("PRO scan warning: %1").arg(QString::fromStdString(warning));
+            }
+            dependencyDetails = detailLines.join(QLatin1Char('\n'));
+            sourceStatus += analysis.preprocessingSucceeded
+                ? tr("\n\nThe source was preprocessed with bundled sslc. This is a read-only analysis; no resources or remap files are written. The report follows supported links in effective PRO data, including FISSION list overrides for script SIDs and critter AI packets, weapon ammunition/projectile prototypes, and misc-item power sources. Art FIDs, prototype message text, elevator links, and other engine-specific fields are not yet part of this pass. Unverified references and incomplete PRO scans still require manual review.")
+                : tr("\n\nThe source was found, but compiler-aware preprocessing did not complete. Resource candidates are therefore unfiltered and target compatibility was not evaluated. See Details for diagnostics.");
+        } else if (sourceAvailable) {
+            dependencyDetails = tr("The source file is available through a read-only archive mount. Native source-tree analysis is not available for this location yet.");
+            sourceStatus += tr("\n\nSource-side dependency analysis is unavailable for this archive-only copy.");
+        }
+
+        QMessageBox scriptChoice(QMessageBox::Warning,
+            tr("Prototype Has an External Script"),
+            tr("This prototype references script '%1' at source index %2.\n\n"
+               "Copying its compiled .int is not safe: the bytecode may contain resource IDs that refer to different objects or variables in the target project.")
+                .arg(sourceScriptName.empty() ? tr("(unresolved)") : QString::fromStdString(sourceScriptName))
+                .arg(static_cast<qulonglong>(sourceScriptIndex)),
+            QMessageBox::NoButton, this);
+        QString scriptChoiceDetails = sourceStatus
+            + tr("\n\nYou can adopt the object without its original script behavior, or cancel adoption. The omission will be recorded in the project's MUCK metadata.");
+        if (scriptImportPlan && scriptImportPlan->executionReady) {
+            scriptChoiceDetails += tr("\n\nA separate SSL-only import is ready. It imports the source script and its supported dependencies into the project, but does not adopt this prototype.");
+        }
+        scriptChoice.setInformativeText(scriptChoiceDetails);
+        auto* previewImportPlan = scriptImportPlan && scriptImportPlan->previewable
+            ? scriptChoice.addButton(tr("Preview Import Plan"), QMessageBox::ActionRole)
+            : nullptr;
+        auto* importSourceScript = scriptImportPlan && scriptImportPlan->executionReady
+            ? scriptChoice.addButton(tr("Import SSL Only"), QMessageBox::ActionRole)
+            : nullptr;
+        auto* adoptWithoutScript = scriptChoice.addButton(tr("Adopt Without Script"), QMessageBox::DestructiveRole);
+        auto* cancelAdoption = scriptChoice.addButton(QMessageBox::Cancel);
+        scriptChoice.setDefaultButton(cancelAdoption);
+        scriptChoice.setEscapeButton(cancelAdoption);
+        if (!dependencyDetails.isEmpty()) {
+            scriptChoice.setDetailedText(dependencyDetails);
+        }
+        for (;;) {
+            scriptChoice.exec();
+            if (importSourceScript != nullptr && scriptChoice.clickedButton() == importSourceScript) {
+                const FissionScriptImportTargetValidator validateTarget = [this](
+                    std::string_view scriptName,
+                    int plannedScriptIndex,
+                    const std::vector<std::pair<int, std::string>>& plannedGvarSlots,
+                    std::string& validationError) {
+                    if (!_resourcesShared) {
+                        validationError = "the target resource registries are unavailable.";
+                        return false;
+                    }
+                    _resourcesShared->files().refresh();
+                    const auto scriptReport = _resourcesShared->rebuildFissionScriptRegistry();
+                    if (!scriptReport.vanillaListFound || !scriptReport.vanillaListValid
+                        || !scriptReport.error.empty() || scriptReport.malformedEntries != 0
+                        || !scriptReport.collisions.empty()) {
+                        validationError = "the mounted script registry is missing, malformed, or has hash collisions.";
+                        return false;
+                    }
+                    const auto currentScriptIndex = project::fissionScriptIndex(
+                        scriptName, scriptReport.vanillaScriptCount);
+                    if (!currentScriptIndex || *currentScriptIndex != plannedScriptIndex
+                        || _resourcesShared->fissionScriptByName(scriptName)) {
+                        validationError = "the target script index or registration for '" + std::string(scriptName)
+                            + "' changed after planning.";
+                        return false;
+                    }
+                    if (!plannedGvarSlots.empty()) {
+                        const auto gvarReport = _resourcesShared->rebuildFissionGvarRegistry();
+                        if (!gvarReport.vanillaFileFound || !gvarReport.vanillaSectionFound
+                            || !gvarReport.error.empty() || gvarReport.malformedModEntries != 0
+                            || !gvarReport.collisions.empty()) {
+                            validationError = "the mounted GVAR registry is missing, malformed, or has hashed-slot collisions.";
+                            return false;
+                        }
+                        for (const auto& [index, identity] : plannedGvarSlots) {
+                            if (_resourcesShared->fissionGvar(index)) {
+                                validationError = "the proposed GVAR slot for '" + identity + "' is no longer free.";
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                };
+                const FissionScriptImportResult importResult =
+                    FissionScriptDependencyImporter::execute(*scriptImportPlan, project, validateTarget);
+                if (!importResult.success) {
+                    QtDialogs::showError(this, tr("SSL Import Failed"),
+                        QString::fromUtf8(importResult.error.data(), static_cast<qsizetype>(importResult.error.size())));
+                    continue;
+                }
+                if (_resourcesShared) {
+                    _resourcesShared->files().refresh();
+                    (void)_resourcesShared->rebuildFissionGvarRegistry();
+                    (void)_resourcesShared->rebuildFissionScriptRegistry();
+                }
+                refreshFileBrowser();
+                showStatusMessage(tr("Imported SSL script '%1' and its supported dependencies into the project.")
+                    .arg(QString::fromStdString(scriptImportPlan->scriptName)));
+                return std::nullopt;
+            }
+            if (previewImportPlan == nullptr || scriptChoice.clickedButton() != previewImportPlan) {
+                break;
+            }
+            QMessageBox planPreview(QMessageBox::Information,
+                tr("FISSION SSL Import Plan"),
+                tr("MUCK has assembled an import plan for the SSL and its supported dependency closure. Review the planned identities, warnings, and blockers below."),
+                QMessageBox::Ok, this);
+            planPreview.setDetailedText(QString::fromStdString(scriptImportPlan->toText()));
+            planPreview.setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+            planPreview.exec();
+        }
+        if (scriptChoice.clickedButton() != adoptWithoutScript) {
+            return std::nullopt;
+        }
+
+        project::FissionProtoScriptOmission omission;
+        omission.sourceIndex = sourceScriptIndex;
+        omission.sourceName = sourceScriptName;
+        omission.sourceAvailable = sourceAvailable;
+        omission.reason = std::move(omissionReason);
+        omittedScript = std::move(omission);
     }
 
     // FISSION hashes modName:protoName to make the runtime PID. Keep the source
@@ -5326,6 +6848,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     Pro adoptedPro = sourcePro;
     adoptedPro.header.PID = static_cast<int32_t>(newPid);
     adoptedPro.header.message_id = blockBase + static_cast<uint32_t>(localMessageIndex * 2);
+    if (omittedScript) {
+        // PRO commonItemData.SID uses 0xFFFFFFFF to mean that the prototype has no script.
+        adoptedPro.commonItemData.SID = 0xFFFFFFFFu;
+    }
     auto remapField = [&](int32_t& field) -> bool {
         const auto remapped = importArtForFid(static_cast<uint32_t>(field));
         if (!remapped) return false;
@@ -5519,6 +7045,7 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     definition.displayName = displayName;
     definition.description = description;
     definition.sourceKey = sourceKey;
+    definition.omittedScript = omittedScript;
     protoProject->prototypes.push_back(std::move(definition));
     if (!project::FissionProtoProjectStore::save(project, *protoProject, &error)) {
         rollbackFiles();
@@ -5540,6 +7067,10 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
         (void)_resourcesShared->rebuildFissionProtoRegistry();
         (void)_resourcesShared->rebuildFissionArtRegistry();
         (void)_resourcesShared->rebuildFissionMessageRegistry();
+        (void)_resourcesShared->rebuildFissionScriptRegistry();
+        if (_fileBrowserPanel != nullptr) {
+            _fileBrowserPanel->refreshFileList();
+        }
     };
 
     refreshAdoptionResources();
@@ -5557,6 +7088,8 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             Pro* loadedPrototype = _resourcesShared->loadPro(newPid);
             if (loadedPrototype == nullptr || static_cast<uint32_t>(loadedPrototype->header.PID) != newPid) {
                 verificationError = "the new prototype could not be loaded back through the project resource system";
+            } else if (omittedScript && hasScriptId && loadedPrototype->commonItemData.SID != 0xFFFFFFFFu) {
+                verificationError = "the adopted prototype still references its original script after the script was omitted";
             }
         }
 
@@ -5583,6 +7116,9 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
             }
 
             for (const uint32_t fid : requiredFids) {
+                if (fid == 0xFFFFFFFFu) {
+                    continue; // -1 is FISSION's valid "no inventory art" sentinel.
+                }
                 const std::filesystem::path artPath = _resourcesShared->frmResolver().resolve(fid);
                 if (!_resourcesShared->files().readRawBytes(artPath)) {
                     verificationError = "a remapped FRM could not be read back from the project: " + artPath.generic_string();
@@ -5606,20 +7142,20 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
 
     if (!verificationError.empty()) {
         std::string restoreError;
-        const bool metadataRestored = project::FissionProtoProjectStore::save(
+        bool metadataRestored = project::FissionProtoProjectStore::save(
             project, previousProtoProject, &restoreError);
         if (metadataRestored) {
             rollbackFiles();
             refreshAdoptionResources();
         } else {
-            spdlog::critical("Object Palette adoption verification failed ('{}') and project metadata rollback failed ('{}'). Imported files were retained to avoid leaving the project registry pointing at removed files.",
+            spdlog::critical("Object Palette adoption verification failed ('{}') and project metadata rollback failed ('{}'). Imported files were retained to avoid leaving a registry pointing at removed files.",
                 verificationError, restoreError);
         }
         QtDialogs::showWarning(this, tr("Object Adoption Failed"),
             metadataRestored
                 ? tr("MUCK imported the object but could not verify it through the project resource system. The import was rolled back.\n\n%1")
                     .arg(QString::fromStdString(verificationError))
-                : tr("MUCK could not verify the imported object, and could not restore the previous project registry. The imported files were retained to avoid breaking the project.\n\nVerification: %1\n\nRollback: %2")
+                : tr("MUCK could not verify the imported object, and could not restore the previous project registries. The imported files were retained to avoid breaking the project.\n\nVerification: %1\n\nRollback: %2")
                     .arg(QString::fromStdString(verificationError), QString::fromStdString(restoreError)));
         return std::nullopt;
     }
@@ -5627,9 +7163,12 @@ std::optional<uint32_t> MainWindow::adoptPaletteObject(const ObjectInfo& objectI
     if (_objectPalettePanel) {
         _objectPalettePanel->refreshObjects();
     }
-    const QString message = tr("Added %1 to the project as %2 (PID 0x%3).")
+    QString message = tr("Added %1 to the project as %2 (PID 0x%3).")
         .arg(QString::fromStdString(displayName), QString::fromStdString(protoName))
         .arg(newPid, 8, 16, QLatin1Char('0'));
+    if (omittedScript) {
+        message += tr(" Original script omitted; see MUCK prototype metadata.");
+    }
     showStatusMessage(message);
     spdlog::info("{}", message.toStdString());
     return newPid;
@@ -5746,10 +7285,75 @@ void MainWindow::showSavePatternDialog() {
         return;
     }
 
+    const project::Project* projectContext = projectForCurrentMap();
+    const bool projectOwnedMap = projectContext != nullptr;
+    QString saveDirectory = pattern::PatternLibrary::customDir();
+    std::filesystem::path projectPatternsRoot;
+    if (projectOwnedMap) {
+        const std::filesystem::path editorRoot = projectContext->workspace().editorDataPath();
+        projectPatternsRoot = editorRoot / "patterns";
+        const std::filesystem::path projectPatterns = projectPatternsRoot / "Custom";
+        if (!projectContext->workspace().isSafeContentPath(projectPatterns)) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "The project pattern folder resolves outside the project's private .muck data directory.");
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(projectPatterns, ec);
+        if (ec) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                QString("Could not create the project pattern folder: %1").arg(QString::fromStdString(ec.message())));
+            return;
+        }
+        const auto canonicalProjectRoot = std::filesystem::canonical(
+            projectContext->workspace().rootPath(), ec);
+        if (ec) {
+            QtDialogs::showError(this, "Save Selection as Pattern", "The project workspace could not be resolved safely.");
+            return;
+        }
+        ec.clear();
+        const auto canonicalEditorRoot = std::filesystem::canonical(editorRoot, ec);
+        if (ec) {
+            QtDialogs::showError(this, "Save Selection as Pattern", "The project's private editor-data folder could not be resolved safely.");
+            return;
+        }
+        ec.clear();
+        const auto canonicalPatterns = std::filesystem::canonical(projectPatterns, ec);
+        std::filesystem::path relativeEditor;
+        std::filesystem::path relativePatterns;
+        if (ec || !relativePathWithin(canonicalProjectRoot, canonicalEditorRoot, relativeEditor)
+            || relativeEditor.generic_string() != ".muck"
+            || !relativePathWithin(canonicalEditorRoot, canonicalPatterns, relativePatterns)
+            || relativePatterns.generic_string() != "patterns/Custom") {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "The project pattern folder resolves outside the project's private .muck data directory.");
+            return;
+        }
+        saveDirectory = QString::fromStdString(projectPatterns.string());
+    }
+
     const QString path = QFileDialog::getSaveFileName(
-        this, "Save Selection as Pattern", pattern::PatternLibrary::customDir(), "M.U.C.K. Pattern (*.json)");
+        this, "Save Selection as Pattern", saveDirectory, "M.U.C.K. Pattern (*.json)");
     if (path.isEmpty()) {
         return;
+    }
+    if (projectOwnedMap) {
+        const std::filesystem::path selectedPath(path.toStdString());
+        std::error_code ec;
+        const auto canonicalPatternsRoot = std::filesystem::weakly_canonical(projectPatternsRoot, ec);
+        if (ec || !projectContext->workspace().isSafeContentPath(selectedPath)) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "The selected pattern path is not a safe project-private location.");
+            return;
+        }
+        ec.clear();
+        const auto canonicalSelectedPath = std::filesystem::weakly_canonical(selectedPath, ec);
+        std::filesystem::path relativeSelected;
+        if (ec || !relativePathWithin(canonicalPatternsRoot, canonicalSelectedPath, relativeSelected)) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "Project patterns must be saved inside the project's private .muck/patterns folder.");
+            return;
+        }
     }
 
     const std::string name = QFileInfo(path).completeBaseName().toStdString();
@@ -5759,13 +7363,26 @@ void MainWindow::showSavePatternDialog() {
         showStatusMessage("Nothing selected to save as a pattern.");
         return;
     }
+    if (projectOwnedMap) {
+        const auto& target = _activeProject->targetProfile();
+        pattern->origin = pattern::PatternOrigin{
+            std::string(target.sourceGameKey),
+            std::string(target.key),
+            projectContext->descriptor().projectId,
+            projectContext->descriptor().internalName,
+        };
+    }
 
-    QFile file(path);
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         showStatusMessage("Failed to write pattern file.");
         return;
     }
-    file.write(pattern::PatternSerializer::serialize(*pattern));
+    const QByteArray serialized = pattern::PatternSerializer::serialize(*pattern);
+    if (file.write(serialized) != serialized.size() || !file.commit()) {
+        showStatusMessage("Failed to save the pattern completely.");
+        return;
+    }
     showStatusMessage(QString("Saved pattern '%1' (%2 variant).")
             .arg(QString::fromStdString(pattern->name))
             .arg(pattern->variants.size()));
@@ -5781,6 +7398,12 @@ void MainWindow::showStampPatternDialog() {
     }
 
     PatternBrowserDialog dialog(*_resourcesShared, this);
+    if (const project::Project* projectContext = projectForCurrentMap()) {
+        if (!dialog.setProjectContext(*projectContext)) {
+            // A project map must never fall back to the unscoped global Pattern Library.
+            return;
+        }
+    }
     if (modToolsConfigured()) {
         // The stamps that came with gecko and were cut from another game: drawn with that game's data,
         // converted into the mod when picked.
@@ -5832,7 +7455,7 @@ void MainWindow::showFillDialog() {
     }
     // The dialog drives the editor's preview/apply over the current selection; closing it clears any
     // live ghost (its destructor calls clearFillPreview).
-    FillDialog dialog(*_currentEditorWidget, this);
+    FillDialog dialog(*_currentEditorWidget, this, projectForCurrentMap());
     dialog.exec();
 }
 
@@ -5870,8 +7493,12 @@ void MainWindow::showMapBrowserDialog() {
         resource::GameResources* resources = _resourcesShared.get();
         std::vector<std::filesystem::path> dataPaths;
         if (game.isEmpty()) {
-            dataPaths = _settings->getDataPaths();
+            dataPaths = baseGameDataPathsForCurrentContext();
             util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
+            if (!_activeProject) {
+                dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths),
+                    ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->isBrowsingAnotherGame());
+            }
             const auto projectPaths = activeProjectResourcePaths();
             dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
         } else {

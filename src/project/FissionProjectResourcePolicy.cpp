@@ -97,6 +97,12 @@ bool isFissionManagedResourcePath(std::string_view relativePath) noexcept
             return true;
         }
 
+        // Combat-AI definitions are generated from the project's AI packet model.
+        if (parts.size() == 2 && parts[0] == "data"
+            && parts[1].starts_with("ai_") && hasExtension(parts[1], ".txt")) {
+            return true;
+        }
+
         if (parts.size() == 4 && parts[0] == "text" && parts[1] == "english"
             && parts[2] == "game" && hasExtension(parts[3], ".msg")) {
             static constexpr std::array<std::string_view, 6> messagePrefixes{

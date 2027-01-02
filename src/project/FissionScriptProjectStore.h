@@ -8,9 +8,9 @@
 
 namespace geck::project {
 
-/// Loads and persists MUCK's editable FISSION script definitions. save()
-/// regenerates scripts/scripts_<mod>.lst; SSL and compiled INT files remain
-/// ordinary project-owned resources and are never overwritten by this store.
+/// Loads and persists MUCK's FISSION script registrations, including imported
+/// compiled-only dependencies. save() regenerates scripts/scripts_<mod>.lst;
+/// SSL and compiled INT files remain ordinary project-owned resources.
 class FissionScriptProjectStore final {
 public:
     [[nodiscard]] static std::optional<FissionScriptProject> load(

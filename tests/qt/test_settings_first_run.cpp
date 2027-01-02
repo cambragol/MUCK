@@ -5,6 +5,7 @@
 #include "ui/dialogs/SettingsDialog.h"
 #include "util/GameDataPathResolver.h"
 
+#include <QGroupBox>
 #include <QLabel>
 #include <QMetaObject>
 #include <QTemporaryDir>
@@ -14,9 +15,8 @@
 #include <fstream>
 #include <memory>
 
-// First-run setup: someone fills in the Game Location (it sits right under the data paths) and
-// leaves gecko's own resources folder as the only data path. gecko then had no game to read and
-// said only that the data paths had "reset to its own bundled placeholder data".
+// The standalone Game Location is an engine-launch preference. It must not be
+// implicitly promoted into the default resource paths used by non-project editing.
 
 namespace {
 
@@ -36,14 +36,23 @@ bool lists(const std::vector<std::filesystem::path>& paths, const std::filesyste
 
 bool statusSays(const geck::SettingsDialog& dialog, const QString& words) {
     const auto labels = dialog.findChildren<QLabel*>();
-    return std::any_of(labels.begin(), labels.end(), [&words](const QLabel* label) {
-        return !label->isHidden() && label->text().contains(words);
+    if (std::any_of(labels.begin(), labels.end(), [&words](const QLabel* label) {
+            return !label->isHidden() && label->text().contains(words);
+        })) {
+        return true;
+    }
+
+    // Section names such as "Standalone Game Location" are QGroupBox titles,
+    // not child QLabel text.
+    const auto groups = dialog.findChildren<QGroupBox*>();
+    return std::any_of(groups.begin(), groups.end(), [&words](const QGroupBox* group) {
+        return !group->isHidden() && group->title().contains(words);
     });
 }
 
 } // namespace
 
-TEST_CASE("Preferences reads the game from the Game Location when no data path holds one", "[qt][settings]") {
+TEST_CASE("Preferences keeps the standalone Game Location separate from default game data sources", "[qt][settings]") {
     QTemporaryDir tmp;
     REQUIRE(tmp.isValid());
     const std::filesystem::path root(tmp.path().toStdU16String());
@@ -56,17 +65,17 @@ TEST_CASE("Preferences reads the game from the Game Location when no data path h
     settings->setGameDataDirectory(game);
 
     geck::SettingsDialog dialog(settings);
-    CHECK(statusSays(dialog, "No data path holds a game yet"));
+    CHECK(statusSays(dialog, "No default game data sources configured"));
 
     REQUIRE(QMetaObject::invokeMethod(&dialog, "onApply"));
 
     const auto saved = settings->getDataPaths();
     CHECK(lists(saved, resources));
-    CHECK(lists(saved, game / "master.dat"));
-    CHECK(lists(saved, game / "critter.dat"));
-    CHECK(lists(saved, game));
-    CHECK(geck::util::providesGameData(saved));
-    CHECK(statusSays(dialog, "Game Location"));
+    CHECK_FALSE(lists(saved, game / "master.dat"));
+    CHECK_FALSE(lists(saved, game / "critter.dat"));
+    CHECK_FALSE(lists(saved, game));
+    CHECK_FALSE(geck::util::providesGameData(saved));
+    CHECK(statusSays(dialog, "Standalone Game Location"));
 }
 
 TEST_CASE("Preferences leaves the data paths alone when one already holds a game", "[qt][settings]") {
@@ -88,7 +97,7 @@ TEST_CASE("Preferences leaves the data paths alone when one already holds a game
     settings->setGameDataDirectory(otherGame);
 
     geck::SettingsDialog dialog(settings);
-    CHECK_FALSE(statusSays(dialog, "No data path holds a game yet"));
+    CHECK_FALSE(statusSays(dialog, "No default game data sources configured"));
 
     REQUIRE(QMetaObject::invokeMethod(&dialog, "onApply"));
 

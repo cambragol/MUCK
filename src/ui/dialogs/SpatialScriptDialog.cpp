@@ -27,7 +27,7 @@ SpatialScriptDialog::SpatialScriptDialog(const std::vector<ScriptSelectorDialog:
     auto* scriptRow = new QHBoxLayout();
     _scriptLabel = new QLabel("None");
     auto* chooseButton = new QPushButton("Choose...");
-    _editSourceButton->setToolTip("Open the chosen script's SSL source in the configured editor");
+    _editSourceButton->setToolTip("Open the chosen script's SSL source for editing");
     _editSourceButton->setVisible(false); // shown once a host wires setSourceEditRequester
     _editSourceButton->setEnabled(false); // needs a chosen script
     scriptRow->addWidget(_scriptLabel, 1);

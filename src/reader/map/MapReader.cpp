@@ -95,8 +95,8 @@ std::unique_ptr<MapObject> MapReader::readMapObject() {
 
             uint32_t subtype_id = pro->objectSubtypeId();
             switch (static_cast<Pro::SCENERY_TYPE>(subtype_id)) {
-                case Pro::SCENERY_TYPE::LADDER_TOP:
-                case Pro::SCENERY_TYPE::LADDER_BOTTOM:
+                case Pro::SCENERY_TYPE::LADDER_DOWN:
+                case Pro::SCENERY_TYPE::LADDER_UP:
                     if (_mapVersion == 19) {
                         // Fallout 1: the destination tile+elevation only; the ladder
                         // always leads somewhere on the same map.

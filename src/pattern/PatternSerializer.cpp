@@ -1,6 +1,11 @@
 #include "pattern/PatternSerializer.h"
 
+#include "project/ProjectDescriptor.h"
+#include "project/ProjectTarget.h"
+
+#include <algorithm>
 #include <limits>
+#include <utility>
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -44,6 +49,72 @@ namespace {
             out.append(toJson(item));
         }
         return out;
+    }
+
+    QJsonObject originToJson(const PatternOrigin& origin) {
+        QJsonObject json;
+        json["sourceGameKey"] = QString::fromStdString(origin.sourceGameKey);
+        if (!origin.sourceTargetProfileKey.empty()) {
+            json["sourceTargetProfileKey"] = QString::fromStdString(origin.sourceTargetProfileKey);
+        }
+        if (!origin.sourceProjectId.empty()) {
+            json["sourceProjectId"] = QString::fromStdString(origin.sourceProjectId);
+        }
+        if (!origin.sourceProjectInternalName.empty()) {
+            json["sourceProjectInternalName"] = QString::fromStdString(origin.sourceProjectInternalName);
+        }
+        return json;
+    }
+
+    bool parseOrigin(const QJsonValue& value, PatternOrigin& out, QString* error) {
+        if (!value.isObject()) {
+            if (error) *error = QStringLiteral("field 'origin' is not an object");
+            return false;
+        }
+        const QJsonObject json = value.toObject();
+        const auto readString = [&json, error](const QString& key, std::string& target, bool required) {
+            if (!json.contains(key)) {
+                if (!required) return true;
+                if (error) *error = QStringLiteral("origin is missing field '%1'").arg(key);
+                return false;
+            }
+            const QJsonValue value = json.value(key);
+            if (!value.isString()) {
+                if (error) *error = QStringLiteral("origin field '%1' is not a string").arg(key);
+                return false;
+            }
+            target = value.toString().toStdString();
+            if (required && target.empty()) {
+                if (error) *error = QStringLiteral("origin field '%1' cannot be empty").arg(key);
+                return false;
+            }
+            return true;
+        };
+        if (!readString(QStringLiteral("sourceGameKey"), out.sourceGameKey, true)
+            || !readString(QStringLiteral("sourceTargetProfileKey"), out.sourceTargetProfileKey, false)
+            || !readString(QStringLiteral("sourceProjectId"), out.sourceProjectId, false)
+            || !readString(QStringLiteral("sourceProjectInternalName"), out.sourceProjectInternalName, false)) {
+            return false;
+        }
+        const bool hasProjectId = !out.sourceProjectId.empty();
+        const bool hasProjectName = !out.sourceProjectInternalName.empty();
+        if (hasProjectId != hasProjectName) {
+            if (error) *error = QStringLiteral("origin must contain both sourceProjectId and sourceProjectInternalName");
+            return false;
+        }
+        if (hasProjectId && (!project::isValidProjectId(out.sourceProjectId)
+                || !project::isValidInternalName(out.sourceProjectInternalName))) {
+            if (error) *error = QStringLiteral("origin contains an invalid source project identity");
+            return false;
+        }
+        if (!out.sourceTargetProfileKey.empty()) {
+            if (const project::TargetProfile* sourceTarget = project::findTargetProfile(out.sourceTargetProfileKey);
+                sourceTarget != nullptr && sourceTarget->sourceGameKey != out.sourceGameKey) {
+                if (error) *error = QStringLiteral("origin source target profile does not match sourceGameKey");
+                return false;
+            }
+        }
+        return true;
     }
 
     QJsonObject variantToJson(const PatternVariant& variant) {
@@ -212,7 +283,10 @@ namespace {
 QByteArray PatternSerializer::serialize(const Pattern& pattern) {
     QJsonObject root;
     root["name"] = QString::fromStdString(pattern.name);
-    root["version"] = pattern.version;
+    root["version"] = pattern.origin ? std::max(pattern.version, Pattern::CURRENT_VERSION) : pattern.version;
+    if (pattern.origin) {
+        root["origin"] = originToJson(*pattern.origin);
+    }
     root["variants"] = arrayToJson(pattern.variants, variantToJson);
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
@@ -238,11 +312,18 @@ std::optional<Pattern> PatternSerializer::deserialize(const QByteArray& data, QS
     if (!readRequired(root, QStringLiteral("version"), INT32_LO, INT32_HI, version, error)) {
         return std::nullopt;
     }
-    if (version != Pattern::CURRENT_VERSION) {
+    if (version < 1 || version > Pattern::CURRENT_VERSION) {
         if (error) {
-            *error = QStringLiteral("unsupported pattern version %1 (expected %2)")
+            *error = QStringLiteral("unsupported pattern version %1 (supported versions are 1-%2)")
                          .arg(version)
                          .arg(Pattern::CURRENT_VERSION);
+        }
+        return std::nullopt;
+    }
+
+    if (version < 2 && root.contains(QStringLiteral("origin"))) {
+        if (error) {
+            *error = QStringLiteral("pattern origin metadata requires version 2 or newer");
         }
         return std::nullopt;
     }
@@ -273,6 +354,13 @@ std::optional<Pattern> PatternSerializer::deserialize(const QByteArray& data, QS
     Pattern pattern;
     pattern.version = static_cast<int>(version);
     pattern.name = nameValue.toString().toStdString();
+    if (version >= 2 && root.contains(QStringLiteral("origin"))) {
+        PatternOrigin origin;
+        if (!parseOrigin(root.value(QStringLiteral("origin")), origin, error)) {
+            return std::nullopt;
+        }
+        pattern.origin = std::move(origin);
+    }
     for (const QJsonValue& entry : variantsArray) {
         PatternVariant variant;
         if (!parseVariant(entry, variant, error)) {

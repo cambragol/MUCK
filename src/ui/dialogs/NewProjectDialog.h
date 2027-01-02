@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "project/Project.h"
+#include "project/TargetInstallation.h"
 #include "ui/widgets/ProjectDependenciesEditor.h"
 
 QT_BEGIN_NAMESPACE
@@ -12,6 +13,7 @@ class QComboBox;
 class QLineEdit;
 class QPlainTextEdit;
 class QLabel;
+class QPushButton;
 QT_END_NAMESPACE
 
 namespace geck {
@@ -29,6 +31,8 @@ private:
     void updateSuggestedWorkspace();
     void updateTargetDescription();
     void browseWorkspaceParent();
+    void chooseTargetInstallation();
+    void updateTargetInstallationLabel();
     void createProject();
 
     QLineEdit* _displayNameEdit = nullptr;
@@ -38,11 +42,15 @@ private:
     QPlainTextEdit* _descriptionEdit = nullptr;
     QComboBox* _targetCombo = nullptr;
     QLabel* _targetDescription = nullptr;
+    QLabel* _targetInstallationLabel = nullptr;
+    QPushButton* _targetInstallationButton = nullptr;
+    QPushButton* _createButton = nullptr;
     QWidget* _dependenciesContainer = nullptr;
     ProjectDependenciesEditor* _dependenciesEditor = nullptr;
     QLineEdit* _workspaceEdit = nullptr;
     bool _internalNameEdited = false;
     bool _workspaceEdited = false;
+    std::optional<project::TargetInstallation> _targetInstallation;
     std::optional<project::Project> _createdProject;
 };
 

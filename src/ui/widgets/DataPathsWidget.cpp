@@ -33,7 +33,7 @@ namespace {
 }
 
 DataPathsWidget::DataPathsWidget(std::shared_ptr<Settings> settings, QWidget* parent)
-    : QGroupBox("Fallout 2 Data Paths", parent)
+    : QGroupBox("Default Game Data Sources", parent)
     , _settings(std::move(settings)) {
 
     setupUI();
@@ -44,13 +44,16 @@ void DataPathsWidget::setupUI() {
     _layout = new QVBoxLayout(this);
 
     _helpLabel = new QLabel(
-        "Add a Fallout 2 folder (its master.dat and critter.dat are added as separate entries you can "
-        "reorder or remove) or a single .dat file. Every source is searched together; when the same "
-        "file is present in more than one, the higher-priority source wins.\n"
-        "The top entry has the highest priority and overrides the ones below it — use Move Up / Move "
-        "Down to reorder.\n"
-        "Map saves and name/variable edits are written to the folder marked as the Save Location; if "
-        "none is marked, the highest-priority folder is used.");
+        "These are the default resource sources for ordinary map editing when no MUCK Project is active. "
+        "An open Project uses its own selected Target Installation and workspace instead; these global "
+        "sources are not mixed into a Project.\n"
+        "Add a game folder (its master.dat and critter.dat are added as separate entries you can reorder "
+        "or remove), a loose data folder, or a single .dat file. Every source is searched together; when "
+        "the same file is present in more than one, the higher-priority source wins.\n"
+        "The top entry has the highest priority and overrides the ones below it — use Move Up / Move Down "
+        "to reorder. For standalone maps, saves and name/variable edits are written to the folder marked as "
+        "the Save Location; if none is marked, the highest-priority writable folder is used. Project maps are "
+        "saved inside their own workspace instead.");
     _helpLabel->setWordWrap(true);
     _helpLabel->setStyleSheet(ui::theme::styles::helpText());
     _layout->addWidget(_helpLabel);
@@ -334,7 +337,7 @@ void DataPathsWidget::validatePaths() {
     auto dataPaths = getDataPaths();
 
     if (dataPaths.empty()) {
-        setStatusMessage("Warning: No data paths configured. Game resources will not be available.", "warning");
+        setStatusMessage("No default game data sources configured. This is optional when working in a Project, which supplies its own Target Installation.", "warning");
         return;
     }
 
@@ -346,7 +349,7 @@ void DataPathsWidget::validatePaths() {
     }
 
     if (validPaths == 0) {
-        setStatusMessage("Warning: No valid data paths found. Check that paths exist and contain Fallout 2 data.", "error");
+        setStatusMessage("Warning: No valid default data sources found. Check that the selected paths exist and contain readable game resources.", "error");
     } else if (validPaths < static_cast<int>(dataPaths.size())) {
         setStatusMessage(QString("Found %1 valid paths out of %2 configured.").arg(validPaths).arg(dataPaths.size()), "warning");
     } else {
@@ -619,9 +622,9 @@ void DataPathsWidget::onAddFolder() {
 
 void DataPathsWidget::onAddDat() {
     const QString path = QFileDialog::getOpenFileName(this,
-        "Select Fallout 2 Data File",
+        "Select Game Data Archive",
         QStandardPaths::writableLocation(QStandardPaths::HomeLocation),
-        "Fallout 2 data (*.dat);;All files (*)");
+        "Game data archive (*.dat);;All files (*)");
     if (path.isEmpty()) {
         return;
     }
@@ -723,10 +726,10 @@ void DataPathsWidget::onCellDoubleClicked(int row, int /*column*/) {
     const QString currentPath = item->text();
     QString newPath;
     if (currentPath.endsWith(".dat", Qt::CaseInsensitive)) {
-        newPath = QFileDialog::getOpenFileName(this, "Select Fallout 2 Data File",
-            currentPath, "Fallout 2 data (*.dat);;All files (*)");
+        newPath = QFileDialog::getOpenFileName(this, "Select Game Data Archive",
+            currentPath, "Game data archive (*.dat);;All files (*)");
     } else {
-        newPath = QFileDialog::getExistingDirectory(this, "Select Fallout 2 Data Directory", currentPath);
+        newPath = QFileDialog::getExistingDirectory(this, "Select Game Data Directory", currentPath);
         if (!newPath.isEmpty() && refuseModProjectFolder(this, newPath)) {
             return; // the entry keeps its old path
         }

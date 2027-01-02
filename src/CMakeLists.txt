@@ -24,6 +24,7 @@ set(GECK_APP_SOURCES
     pattern/ThumbnailComposer.cpp
     pattern/PatternThumbnail.h
     pattern/PatternThumbnail.cpp
+    pattern/PatternProjectCompatibility.h
     # Area-fill editor side: the fill-script library locator (a peer of the pattern equivalents above).
     pattern/FillLibrary.h
     pattern/FillLibrary.cpp
@@ -32,6 +33,12 @@ set(GECK_APP_SOURCES
     ui/ExternalEditorLauncher.cpp
     ui/ScriptSourceService.h
     ui/ScriptSourceService.cpp
+    ui/FissionScriptCompiler.h
+    ui/FissionScriptCompiler.cpp
+    ui/FissionScriptDependencyImporter.h
+    ui/FissionScriptDependencyImporter.cpp
+    ui/FissionScriptDiagnosticsDialog.h
+    ui/FissionScriptDiagnosticsDialog.cpp
 
     ui/FrmThumbnailGenerator.h
     ui/FrmThumbnailGenerator.cpp
@@ -107,12 +114,22 @@ set(GECK_APP_SOURCES
     ui/dialogs/SettingsDialog.cpp
     ui/dialogs/NewProjectDialog.h
     ui/dialogs/NewProjectDialog.cpp
+    ui/dialogs/TargetInstallationDialog.h
+    ui/dialogs/TargetInstallationDialog.cpp
     ui/dialogs/NewFissionMapDialog.h
     ui/dialogs/NewFissionMapDialog.cpp
     ui/dialogs/FissionMapProjectDialog.h
     ui/dialogs/FissionMapProjectDialog.cpp
     ui/dialogs/FissionPrototypeProjectDialog.h
     ui/dialogs/FissionPrototypeProjectDialog.cpp
+    ui/dialogs/FissionAiPacketProjectDialog.h
+    ui/dialogs/FissionAiPacketProjectDialog.cpp
+    ui/dialogs/FissionGameContentProjectDialog.h
+    ui/dialogs/FissionGameContentProjectDialog.cpp
+    ui/dialogs/FissionScriptProjectDialog.h
+    ui/dialogs/FissionScriptProjectDialog.cpp
+    ui/dialogs/FissionScriptSourceEditorDialog.h
+    ui/dialogs/FissionScriptSourceEditorDialog.cpp
     ui/dialogs/ProjectPropertiesDialog.h
     ui/dialogs/ProjectPropertiesDialog.cpp
     ui/widgets/ProjectDependenciesEditor.h
@@ -177,8 +194,12 @@ set(GECK_APP_SOURCES
     ui/dialogs/SoundPlayback.cpp
     ui/dialogs/DialogueScreenWidget.h
     ui/dialogs/DialogueScreenWidget.cpp
+    ui/dialogs/FissionDialoguePreviewAssets.h
+    ui/dialogs/FissionDialoguePreviewAssets.cpp
     ui/dialogs/DialogueEditorDialog.h
     ui/dialogs/DialogueEditorDialog.cpp
+    ui/dialogs/FissionDialogueEditorDialog.h
+    ui/dialogs/FissionDialogueEditorDialog.cpp
     ui/dialogs/BodyViewWidget.h
     ui/dialogs/BodyViewWidget.cpp
     ui/dialogs/JointMarksWidget.h
@@ -246,6 +267,8 @@ set(GECK_APP_SOURCES
     ui/widgets/pro/ProAmmoWidget.cpp
     ui/widgets/pro/ProMiscItemWidget.h
     ui/widgets/pro/ProMiscItemWidget.cpp
+    ui/widgets/pro/ProMiscObjectWidget.h
+    ui/widgets/pro/ProMiscObjectWidget.cpp
 
     # Qt6 UI Constants
     ui/GameEnums.h
@@ -547,10 +570,16 @@ add_library(gecko_resource STATIC
     fission/FissionProtoLoader.cpp
     fission/FissionArtRegistry.h
     fission/FissionArtRegistry.cpp
+    fission/FissionHeadArtSet.h
+    fission/FissionHeadArtSet.cpp
     fission/FissionMessageRegistry.h
     fission/FissionMessageRegistry.cpp
     fission/FissionGvarRegistry.h
     fission/FissionGvarRegistry.cpp
+    fission/FissionGvarReferences.h
+    fission/FissionGvarReferences.cpp
+    fission/FissionVanillaGvarCatalog.h
+    fission/FissionVanillaGvarCatalog.cpp
     fission/FissionAiRegistry.h
     fission/FissionAiRegistry.cpp
     fission/FissionElevatorRegistry.h
@@ -563,6 +592,12 @@ add_library(gecko_resource STATIC
     fission/FissionWorldmapRegistry.cpp
     fission/FissionScriptRegistry.h
     fission/FissionScriptRegistry.cpp
+    fission/FissionScriptDependencyAnalyzer.h
+    fission/FissionScriptDependencyAnalyzer.cpp
+    fission/FissionScriptDependencyCompatibility.h
+    fission/FissionScriptDependencyCompatibility.cpp
+    fission/FissionScriptDependencyImportPlan.h
+    fission/FissionScriptDependencyImportPlan.cpp
 
     fission/FissionPipboyRegistry.h
     fission/FissionPipboyRegistry.cpp
@@ -592,6 +627,8 @@ add_library(gecko_resource STATIC
 
     resource/ResourceInitializer.h
     resource/ResourceInitializer.cpp
+    resource/TargetInstallationValidator.h
+    resource/TargetInstallationValidator.cpp
 
     resource/ConfigLoad.h
     resource/MapNameResolver.h
@@ -622,18 +659,32 @@ add_library(gecko_project STATIC
     project/FissionProtoProject.cpp
     project/FissionProtoProjectStore.h
     project/FissionProtoProjectStore.cpp
+    project/FissionAiProject.h
+    project/FissionAiProject.cpp
+    project/FissionAiProjectStore.h
+    project/FissionAiProjectStore.cpp
+    project/FissionGameContentProject.h
+    project/FissionGameContentProject.cpp
+    project/FissionGameContentProjectStore.h
+    project/FissionGameContentProjectStore.cpp
     project/FissionProjectResourcePolicy.h
     project/FissionProjectResourcePolicy.cpp
     project/FissionScriptProject.h
     project/FissionScriptProject.cpp
     project/FissionScriptProjectStore.h
     project/FissionScriptProjectStore.cpp
+    project/FissionDialogueProject.h
+    project/FissionDialogueProject.cpp
+    project/FissionDialogueProjectStore.h
+    project/FissionDialogueProjectStore.cpp
     project/ProjectDescriptor.h
     project/ProjectDescriptor.cpp
     project/ProjectDescriptorStore.h
     project/ProjectDescriptorStore.cpp
     project/ProjectTarget.h
     project/ProjectTarget.cpp
+    project/TargetInstallation.h
+    project/TargetInstallation.cpp
     project/ProjectWorkspace.h
     project/ProjectWorkspace.cpp
 )
@@ -641,7 +692,7 @@ add_library(gecko::project ALIAS gecko_project)
 target_include_directories(gecko_project PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
-target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json gecko_fission_ids)
+target_link_libraries(gecko_project PRIVATE nlohmann_json::nlohmann_json gecko_fission_ids vault)
 
 add_library(gecko::resource ALIAS gecko_resource)
 
@@ -872,7 +923,7 @@ if(GECK_BUILD_CLI)
         cli/GvarRefs.cpp
         cli/MapEditTools.h
         cli/MapEditTools.cpp)
-    target_link_libraries(gecko_cli PUBLIC gecko::editing nlohmann_json::nlohmann_json)
+    target_link_libraries(gecko_cli PUBLIC gecko::editing gecko::project nlohmann_json::nlohmann_json)
 
     add_executable(gecko-cli cli/main.cpp)
     target_link_libraries(gecko-cli PRIVATE gecko_cli)
@@ -900,6 +951,25 @@ target_include_directories(gecko_app PUBLIC
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE gecko_app)
+
+# Build and stage the bundled SSL compiler beside the application executable.
+add_dependencies(${PROJECT_NAME} sslc)
+if(APPLE)
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:sslc>"
+            "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>/Contents/MacOS"
+        COMMENT "Staging bundled SSL compiler inside the ${PROJECT_NAME} app bundle"
+        VERBATIM)
+else()
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:sslc>"
+            "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+        COMMENT "Staging bundled SSL compiler beside ${PROJECT_NAME}"
+        VERBATIM)
+endif()
+
 
 # Windows runtime DLLs are staged by the single copy_runtime_dlls target (top-level CMakeLists),
 # which copies the union of every executable's runtime DLLs once. Doing it per-target here raced

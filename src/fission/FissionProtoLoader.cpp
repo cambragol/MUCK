@@ -127,9 +127,7 @@ void applyScriptOverride(Pro& proto, int scriptOverride)
         proto.commonItemData.SID = static_cast<uint32_t>(scriptId);
         break;
     case Pro::OBJECT_TYPE::TILE:
-        // In MUCK's shared six-word PRO header, header.flags is the on-disk
-        // slot that FISSION names tile.sid.
-        proto.header.flags = static_cast<uint32_t>(scriptId);
+        proto.tileData.SID = static_cast<uint32_t>(scriptId);
         break;
     case Pro::OBJECT_TYPE::MISC:
         // FISSION deliberately ignores script overrides for MISC prototypes.
@@ -138,6 +136,42 @@ void applyScriptOverride(Pro& proto, int scriptOverride)
 }
 
 } // namespace
+
+void applyFissionProtoOverrides(
+    Pro& proto,
+    const FissionProtoOverrides& overrides,
+    const FissionProtoLoadOptions& options)
+{
+    if (overrides.fid) {
+        const uint32_t originalFid = static_cast<uint32_t>(proto.header.FID);
+        proto.header.FID = static_cast<int32_t>(buildOverriddenFid(*overrides.fid, originalFid, options));
+    }
+
+    if (overrides.inventoryFid && proto.type() == Pro::OBJECT_TYPE::ITEM) {
+        const int rawInventoryFid = *overrides.inventoryFid;
+        const uint32_t inventoryFid = rawInventoryFid < 0x01000000
+            ? buildInventoryFid(rawInventoryFid)
+            : static_cast<uint32_t>(rawInventoryFid);
+        proto.commonItemData.inventoryFID = static_cast<int32_t>(inventoryFid);
+    }
+
+    if (overrides.aiPacket && proto.type() == Pro::OBJECT_TYPE::CRITTER) {
+        proto.critterData.aiPacket = static_cast<uint32_t>(*overrides.aiPacket);
+    }
+
+    if (overrides.script) {
+        applyScriptOverride(proto, *overrides.script);
+    }
+
+    if (proto.type() == Pro::OBJECT_TYPE::ITEM && proto.itemType() == Pro::ITEM_TYPE::ARMOR) {
+        if (overrides.maleFid) {
+            proto.armorData.armorMaleFID = *overrides.maleFid;
+        }
+        if (overrides.femaleFid) {
+            proto.armorData.armorFemaleFID = *overrides.femaleFid;
+        }
+    }
+}
 
 std::unique_ptr<Pro> loadFissionProto(
     const FissionProtoEntry& entry,
@@ -174,35 +208,7 @@ std::unique_ptr<Pro> loadFissionProto(
         MessageBlockType::PROTO, entry.modName, protoMessageBlockKey(entry.type));
     proto->header.message_id = messageBase + (static_cast<uint32_t>(entry.messageOffset) * 2u);
 
-    if (entry.overrides.fid) {
-        const uint32_t originalFid = static_cast<uint32_t>(proto->header.FID);
-        proto->header.FID = static_cast<int32_t>(buildOverriddenFid(*entry.overrides.fid, originalFid, options));
-    }
-
-    if (entry.overrides.inventoryFid && entry.type == Pro::OBJECT_TYPE::ITEM) {
-        const int rawInventoryFid = *entry.overrides.inventoryFid;
-        const uint32_t inventoryFid = rawInventoryFid < 0x01000000
-            ? buildInventoryFid(rawInventoryFid)
-            : static_cast<uint32_t>(rawInventoryFid);
-        proto->commonItemData.inventoryFID = static_cast<int32_t>(inventoryFid);
-    }
-
-    if (entry.overrides.aiPacket && entry.type == Pro::OBJECT_TYPE::CRITTER) {
-        proto->critterData.aiPacket = static_cast<uint32_t>(*entry.overrides.aiPacket);
-    }
-
-    if (entry.overrides.script) {
-        applyScriptOverride(*proto, *entry.overrides.script);
-    }
-
-    if (entry.type == Pro::OBJECT_TYPE::ITEM && proto->itemType() == Pro::ITEM_TYPE::ARMOR) {
-        if (entry.overrides.maleFid) {
-            proto->armorData.armorMaleFID = *entry.overrides.maleFid;
-        }
-        if (entry.overrides.femaleFid) {
-            proto->armorData.armorFemaleFID = *entry.overrides.femaleFid;
-        }
-    }
+    applyFissionProtoOverrides(*proto, entry.overrides, options);
 
     return proto;
 }

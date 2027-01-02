@@ -19,7 +19,6 @@
 #include "resource/ResourcePaths.h"
 #include "ui/logging/LogModel.h"
 #include "ui/logging/LogModelSink.h"
-#include "state/loader/MapLoader.h"
 #include "util/GameDataPathResolver.h"
 #include "ui/Settings.h"
 #include "ui/QtDialogs.h"
@@ -29,6 +28,7 @@
 #include "ui/core/EditorWidget.h"
 #include "ui/widgets/LoadingWidget.h"
 #include "ui/dialogs/SettingsDialog.h"
+#include "project/ProjectWorkspace.h"
 #include "state/loader/DataPathLoader.h"
 #include "ui/panels/FileBrowserPanel.h"
 #include "ui/panels/ObjectPalettePanel.h"
@@ -81,9 +81,15 @@ Application::Application(int argc, char** argv)
 
     const std::string finalMapPath = processCommandLineArgs();
 
+    std::filesystem::path relativeStartupMap;
+    const bool startupMapBelongsToProject = !finalMapPath.empty()
+        && project::ProjectWorkspace::rootContainingMap(finalMapPath, relativeStartupMap).has_value();
+
     initUI();
 
-    checkDataConfiguration();
+    // A project map selects its own verified target installation. Do not block startup,
+    // mount global Fallout 2 Preferences paths, or run the standalone setup dialog first.
+    checkDataConfiguration(!startupMapBelongsToProject);
 
     loadMap(finalMapPath);
 }
@@ -94,25 +100,12 @@ void Application::loadMap(const std::filesystem::path& mapPath) {
         return;
     }
 
-    auto loadingWidget = std::make_unique<LoadingWidget>(_mainWindow.get());
-    loadingWidget->setWindowTitle("Loading Map");
-
-    // MapLoader is Qt-free; LoadingWidget owns it once added, so the callback uses
-    // a handle to read its error message and present it here on the main thread.
-    auto loaderHandle = std::make_shared<MapLoader*>(nullptr);
-    auto mapLoader = std::make_unique<MapLoader>(_resources, mapPath, -1, true, [this, loaderHandle](auto map) {
-        if (map) {
-            auto editorWidget = std::make_unique<EditorWidget>(*_resources, std::move(map));
-            _mainWindow->setEditorWidget(std::move(editorWidget));
-        } else if (*loaderHandle && (*loaderHandle)->hasError()) {
-            QtDialogs::showError(_mainWindow.get(), "Missing Game Files",
-                QString::fromStdString((*loaderHandle)->errorMessage()));
-        }
-    });
-    *loaderHandle = mapLoader.get();
-    loadingWidget->addLoader(std::move(mapLoader));
-
-    loadingWidget->exec();
+    // Route startup map paths through MainWindow's normal map-opening path. It detects
+    // whether the map belongs to a Project, verifies/relinks that Project's target
+    // installation, and only then loads the map against the Project resource stack.
+    if (_mainWindow) {
+        _mainWindow->openMapFile(mapPath);
+    }
 }
 
 std::string Application::processCommandLineArgs() {
@@ -124,7 +117,7 @@ std::string Application::processCommandLineArgs() {
     std::filesystem::path default_resources_path = getResourcesPath();
 
     QCommandLineOption dataOption(QStringList() << "d" << "data",
-        "Path to the Fallout 2 directory or individual data files, e.g. master.dat and critter.dat",
+        "Path to the standalone game data directory or individual resource archives, e.g. master.dat and critter.dat",
         "path", QString::fromStdString(default_resources_path.string()));
     parser.addOption(dataOption);
 
@@ -244,28 +237,44 @@ namespace {
 
 } // namespace
 
-void Application::checkDataConfiguration() {
+void Application::checkDataConfiguration(bool standaloneEnvironmentRelevant) {
     auto& settings = *_settings;
-    // The full download has every game beside MUCK.exe: nothing to ask.
-    if (!_cliDataPathOverride && bundled_setup::apply(settings, std::filesystem::path(QCoreApplication::applicationDirPath().toStdU16String()))) {
-        settings.save();
-    }
-    if (!settings.exists()) {
-        spdlog::info("First run detected, showing settings dialog");
-        showStartupSettingsDialog();
+    if (standaloneEnvironmentRelevant) {
+        // The full download has every game beside MUCK.exe: nothing to ask.
+        if (!_cliDataPathOverride && bundled_setup::apply(settings, std::filesystem::path(QCoreApplication::applicationDirPath().toStdU16String()))) {
+            settings.save();
+        }
+        if (!settings.exists()) {
+            spdlog::info("First run detected, showing standalone settings dialog");
+            showStartupSettingsDialog();
+        }
     }
 
-    loadDataPaths();
+    loadDataPaths(standaloneEnvironmentRelevant);
 
-    // The configured paths do not provide the files the editor can't run without: the first-run
-    // dialog was closed without a game, or the install moved or was deleted since the last run.
-    // Prompt once more with the same dialog, then remount whatever the user configured.
-    if (!hasEssentialGameData()) {
-        spdlog::warn("Configured data paths are missing essential game files, showing settings dialog");
+    if (!standaloneEnvironmentRelevant) {
+        spdlog::info("Startup map belongs to a MUCK Project; global standalone data paths are not loaded");
+        _mainWindow->showStatusMessage(QCoreApplication::translate("Application", "Opening a Project map. Its verified Target Installation supplies the game resources; global Default Game Data Sources are not used."));
+        return;
+    }
+
+    // Standalone data sources are optional: a user can create or open a Project and use
+    // that project's verified target installation without configuring a global Fallout 2
+    // installation first. Only prompt again when the user has actually configured standalone
+    // sources (or supplied --data) and those sources no longer provide essential game data.
+    const auto configuredPaths = settings.getDataPaths();
+    const bool hasStandaloneSources = _cliDataPathOverride.has_value()
+        || (!configuredPaths.empty() && !isPlaceholderOnlyDataPaths(configuredPaths));
+    if (!hasEssentialGameData() && hasStandaloneSources) {
+        spdlog::warn("Configured standalone data sources are missing essential game files, showing settings dialog");
         if (showStartupSettingsDialog()) {
             _resources->clearAllDataPaths();
             loadDataPaths();
         }
+    }
+    if (!hasStandaloneSources) {
+        spdlog::info("No standalone game data configured; Project target installations will supply game resources when a Project is opened");
+        _mainWindow->showStatusMessage(QCoreApplication::translate("Application", "No standalone game data configured. Create or open a Project to use its target installation, or add default sources in Preferences."));
     }
 
     _mainWindow->startThumbnailPrewarm();
@@ -304,105 +313,71 @@ bool Application::hasEssentialGameData() const {
     return files.exists(ResourcePaths::Pal::COLOR) && files.exists(ResourcePaths::Lst::TILES);
 }
 
-void Application::loadDataPaths() {
+void Application::loadDataPaths(bool includeStandaloneSources) {
     auto& settings = *_settings;
-    auto dataPaths = settings.getDataPaths();
+    auto dataPaths = includeStandaloneSources
+        ? settings.getDataPaths() : std::vector<std::filesystem::path>{};
 
-    // No data path gives gecko a game, but the Game Location names an install: read the game from
-    // there, listed as Add Path would list it. Filling in the Game Location (it sits right under the
-    // data paths in Preferences, and only drives the Play button) instead of adding a data path is
-    // the easiest first-run mistake there is. Kept in memory only, like the --data fallback below;
-    // the Preferences dialog saves it with everything else.
-    if (!_cliDataPathOverride && (dataPaths.empty() || isPlaceholderOnlyDataPaths(dataPaths))) {
-        const auto gamePaths = util::gameLocationDataPaths(settings.getGameLocation());
-        if (!gamePaths.empty()) {
-            spdlog::warn("loadDataPaths - no data path holds a game; reading the Game Location's install: {}",
-                QString::fromStdU16String(gamePaths.back().u16string()).toStdString());
-            dataPaths = util::withBaseGameDataPaths(dataPaths, gamePaths, getResourcesPath());
-            settings.setDataPaths(dataPaths);
+    // Preferences define only the default, non-project editing environment. The separate
+    // Game Location setting is reserved for the standalone launch workflow and must never be
+    // silently promoted into mounted editor resources.
+    if (includeStandaloneSources && (dataPaths.empty() || isPlaceholderOnlyDataPaths(dataPaths)) && _cliDataPathOverride) {
+        spdlog::warn("loadDataPaths - settings contain only bundled editor resources; using the explicit --data argument: {}",
+            _cliDataPathOverride->string());
+        dataPaths = util::expandDataPaths({ *_cliDataPathOverride });
+        // Preserve the historical --data convenience: sibling mod folders are included in
+        // standalone mode only. Project sessions never inherit these global Mod Tools paths.
+        std::error_code ec;
+        const auto modsDir = *_cliDataPathOverride / "mods";
+        if (std::filesystem::is_directory(modsDir, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(modsDir, ec)) {
+                if (!ec && entry.is_directory()) {
+                    spdlog::info("loadDataPaths - explicit --data source also mounts mod folder: {}",
+                        entry.path().string());
+                    dataPaths.push_back(entry.path());
+                }
+            }
         }
+        settings.setDataPaths(dataPaths);
     }
 
+    const bool requireEssentialLists = !dataPaths.empty() && !isPlaceholderOnlyDataPaths(dataPaths)
+        && util::providesGameData(dataPaths);
+
+    // No standalone installation is not an error: keep the bundled editor resources mounted
+    // so the application can open a Project and load that Project's own verified target stack.
+    // The application does not use the global Game Location as an implicit replacement.
+    if (isPlaceholderOnlyDataPaths(dataPaths)) {
+        spdlog::info("No standalone game sources configured; loading bundled editor resources only");
+    }
+
+    // Keep the bundled editor assets (blank tile, overlay art, ...) mounted at lowest priority.
+    util::ensureFallbackDataPath(dataPaths, getResourcesPath());
     if (dataPaths.empty()) {
-        spdlog::warn("No data paths configured, application may not function properly");
+        spdlog::warn("No standalone or bundled data paths are available; a Project can still be linked to a target installation later");
         return;
     }
 
-    // Sanity check BEFORE mounting anything: if every configured path resolves under the
-    // bundled resources folder, this is the exact shape of a known, still-unexplained bug
-    // where settings intermittently appear wrong to this process and gecko silently
-    // substitutes its own bundled (vanilla-only) master.dat/critter.dat for the real
-    // configured install - producing a plausible-looking but WRONG session with no visible
-    // error (confirmed to have happened repeatedly). Confirmed via forensic capture: this isn't
-    // a one-off flicker, it's this process reading a permanently-stuck stale snapshot of the
-    // settings file that no in-app retry or resave can correct - the file this process sees
-    // never changes no matter what gets written through any other path. Rather than just refuse,
-    // fall back to an explicit --data argument when one was given: it comes from the command
-    // line, not this unreliable file, so it sidesteps the problem entirely.
-    if (isPlaceholderOnlyDataPaths(dataPaths)) {
-        if (_cliDataPathOverride) {
-            spdlog::warn("loadDataPaths - settings are the known placeholder-only pattern; "
-                         "falling back to the --data argument instead of refusing: {}",
-                _cliDataPathOverride->string());
-            dataPaths = util::expandDataPaths({ *_cliDataPathOverride });
-            // expandDataPaths only turns a bare game folder into itself + its master.dat/
-            // critter.dat - it has no idea a mods/ subfolder (any mod, not just this one)
-            // exists or needs to be mounted with higher priority than the base game. A settings
-            // file built through the normal Settings dialog carries those separately; this
-            // fallback has to rediscover them itself or a mod's own content silently vanishes
-            // with no error at all, which is worse than the dialog this is trying to avoid.
-            std::error_code ec;
-            const auto modsDir = *_cliDataPathOverride / "mods";
-            if (std::filesystem::is_directory(modsDir, ec)) {
-                for (const auto& entry : std::filesystem::directory_iterator(modsDir, ec)) {
-                    if (entry.is_directory()) {
-                        spdlog::info("loadDataPaths - fallback also mounting mod folder: {}",
-                            entry.path().string());
-                        dataPaths.push_back(entry.path());
-                    }
-                }
-            }
-            settings.setDataPaths(dataPaths);
-        } else {
-            spdlog::error("Refusing to load: all {} configured data path(s) resolve under the "
-                          "bundled resources folder instead of a real game install, and no "
-                          "--data argument was given to fall back to - not mounting.",
-                dataPaths.size());
-            QtDialogs::showError(_mainWindow.get(), "No Game Data Yet",
-                "M.U.C.K. has no game to read: its only data path is its own resources folder.\n\n"
-                "In Preferences (it opens next, or File > Preferences), press Add Path..., then "
-                "Add Folder..., and choose your Fallout 2 folder, the one with master.dat in it. "
-                "Filling in the Game Location below the data paths works too.\n\n"
-                "Starting MUCK.exe with --data \"<your Fallout 2 folder>\" also works.");
-            return;
-        }
-    }
-
-    // The editor's own assets (blank tile, overlay art, ...) live in the bundled resources
-    // folder, not in the game data — keep it mounted (lowest priority) regardless of how the
-    // user configured the data paths, or every map load fails on art/tiles/blank.frm.
-    util::ensureFallbackDataPath(dataPaths, getResourcesPath());
-
-    // The mod the tools deployed, and their overlay of pieces not deployed yet, on top (in memory only).
+    // The global Mod Tools deployment is part of the standalone Preferences environment only.
     const auto configuredCount = dataPaths.size();
-    dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths), ModToolsRunner::resolveRoot(settings.getModToolsRoot()),
-        settings.isBrowsingAnotherGame());
+    if (includeStandaloneSources) {
+        dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths),
+            ModToolsRunner::resolveRoot(settings.getModToolsRoot()), settings.isBrowsingAnotherGame());
+    }
     for (auto i = configuredCount; i < dataPaths.size(); ++i) {
         spdlog::info("Mounting from the mod tools (not saved as a data path): {}",
             QString::fromStdU16String(dataPaths[i].u16string()).toStdString());
     }
 
-    spdlog::info("Loading {} data paths with progress dialog", dataPaths.size());
+    spdlog::info("Loading {} default data paths with progress dialog", dataPaths.size());
     for (const auto& path : dataPaths) {
         spdlog::info("  data path: {}", path.string());
     }
 
-    // Load game data even without a map: GameResources, the file browser, and new-map
-    // creation all need access to FRM/tile/object assets from the DAT files.
     auto loadingWidget = std::make_unique<LoadingWidget>(_mainWindow.get());
-    loadingWidget->setWindowTitle("Loading Game Data");
-    loadingWidget->addLoader(std::make_unique<DataPathLoader>(_resources, dataPaths));
-
+    loadingWidget->setWindowTitle(requireEssentialLists ? "Loading Default Game Data" : "Loading Editor Resources");
+    loadingWidget->addLoader(std::make_unique<DataPathLoader>(_resources, dataPaths,
+        std::vector<std::filesystem::path>{}, requireEssentialLists));
     loadingWidget->exec();
 
     if (_mainWindow) {
@@ -410,7 +385,7 @@ void Application::loadDataPaths() {
         _mainWindow->showFileBrowserPanel();
     }
 
-    spdlog::debug("Data paths loaded successfully");
+    spdlog::debug("Default data paths loaded");
 }
 
 std::filesystem::path Application::getResourcesPath() {

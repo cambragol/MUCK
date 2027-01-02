@@ -14,10 +14,10 @@ ProAmmoWidget::ProAmmoWidget(resource::GameResources& resources, QWidget* parent
     : ProTabWidget(resources, parent)
     , _caliberCombo(nullptr)
     , _quantityEdit(nullptr)
-    , _damageModifierEdit(nullptr)
+    , _armorClassModifierEdit(nullptr)
     , _damageResistModifierEdit(nullptr)
     , _damageMultiplierEdit(nullptr)
-    , _damageTypeModifierEdit(nullptr) {
+    , _damageDivisorEdit(nullptr) {
     setupUI();
 }
 
@@ -30,7 +30,7 @@ void ProAmmoWidget::setupUI() {
     _caliberCombo = createComboBox(game::enums::ammoCaliberTypes(_resources), "Ammo caliber or energy cell type");
     ammoLayout->addRow("Caliber:", _caliberCombo);
 
-    _quantityEdit = createSpinBox(0, INT_MAX, "Rounds or charges contained in the ammo item");
+    _quantityEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION ammo quantity field");
     ammoLayout->addRow("Quantity:", _quantityEdit);
 
     _mainLayout->addWidget(ammoGroup);
@@ -40,17 +40,17 @@ void ProAmmoWidget::setupUI() {
     QFormLayout* modifierLayout = createStandardFormLayout();
     addLayoutToGroupBox(modifierGroup, modifierLayout);
 
-    _damageModifierEdit = createSpinBox(INT_MIN, INT_MAX, "Signed damage modifier applied by this ammo");
-    modifierLayout->addRow("Damage Mod:", _damageModifierEdit);
+    _armorClassModifierEdit = createSpinBox(INT_MIN, INT_MAX, "FISSION armor-class adjustment (ac_adjust)");
+    modifierLayout->addRow("AC Adjust:", _armorClassModifierEdit);
 
-    _damageResistModifierEdit = createSpinBox(INT_MIN, INT_MAX, "Signed damage resistance modifier applied by this ammo");
-    modifierLayout->addRow("DR Mod:", _damageResistModifierEdit);
+    _damageResistModifierEdit = createSpinBox(INT_MIN, INT_MAX, "FISSION damage-resistance adjustment (dr_adjust)");
+    modifierLayout->addRow("DR Adjust:", _damageResistModifierEdit);
 
-    _damageMultiplierEdit = createSpinBox(INT_MIN, INT_MAX, "Signed damage multiplier value stored in the PRO");
-    modifierLayout->addRow("Damage Mult:", _damageMultiplierEdit);
+    _damageMultiplierEdit = createSpinBox(INT_MIN, INT_MAX, "FISSION damage multiplier (dam_mult)");
+    modifierLayout->addRow("Damage Multiplier:", _damageMultiplierEdit);
 
-    _damageTypeModifierEdit = createSpinBox(INT_MIN, INT_MAX, "Signed damage type modifier value stored in the PRO");
-    modifierLayout->addRow("Type Mod:", _damageTypeModifierEdit);
+    _damageDivisorEdit = createSpinBox(INT_MIN, INT_MAX, "Signed damage divisor (FISSION dam_div)");
+    modifierLayout->addRow("Damage Divisor:", _damageDivisorEdit);
 
     _mainLayout->addWidget(modifierGroup);
     _mainLayout->addStretch();
@@ -64,15 +64,15 @@ void ProAmmoWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
 
     setComboIndexSafe(_caliberCombo, _ammoData.caliber);
     if (_quantityEdit)
-        _quantityEdit->setValue(static_cast<int>(_ammoData.quantity));
-    if (_damageModifierEdit)
-        _damageModifierEdit->setValue(_ammoData.damageModifier);
+        _quantityEdit->setValue(static_cast<int32_t>(_ammoData.quantity));
+    if (_armorClassModifierEdit)
+        _armorClassModifierEdit->setValue(_ammoData.armorClassModifier);
     if (_damageResistModifierEdit)
         _damageResistModifierEdit->setValue(_ammoData.damageResistModifier);
     if (_damageMultiplierEdit)
         _damageMultiplierEdit->setValue(_ammoData.damageMultiplier);
-    if (_damageTypeModifierEdit)
-        _damageTypeModifierEdit->setValue(_ammoData.damageTypeModifier);
+    if (_damageDivisorEdit)
+        _damageDivisorEdit->setValue(_ammoData.damageDivisor);
 }
 
 void ProAmmoWidget::saveToPro(std::shared_ptr<Pro>& pro) {
@@ -82,14 +82,14 @@ void ProAmmoWidget::saveToPro(std::shared_ptr<Pro>& pro) {
     _ammoData.caliber = static_cast<uint32_t>(getComboIndex(_caliberCombo));
     if (_quantityEdit)
         _ammoData.quantity = static_cast<uint32_t>(_quantityEdit->value());
-    if (_damageModifierEdit)
-        _ammoData.damageModifier = _damageModifierEdit->value();
+    if (_armorClassModifierEdit)
+        _ammoData.armorClassModifier = _armorClassModifierEdit->value();
     if (_damageResistModifierEdit)
         _ammoData.damageResistModifier = _damageResistModifierEdit->value();
     if (_damageMultiplierEdit)
         _ammoData.damageMultiplier = _damageMultiplierEdit->value();
-    if (_damageTypeModifierEdit)
-        _ammoData.damageTypeModifier = _damageTypeModifierEdit->value();
+    if (_damageDivisorEdit)
+        _ammoData.damageDivisor = _damageDivisorEdit->value();
 
     pro->ammoData = _ammoData;
 }

@@ -12,6 +12,7 @@ namespace geck {
 ProMiscItemWidget::ProMiscItemWidget(resource::GameResources& resources, QWidget* parent)
     : ProTabWidget(resources, parent)
     , _powerTypeEdit(nullptr)
+    , _powerTypePidEdit(nullptr)
     , _chargesEdit(nullptr) {
     setupUI();
 }
@@ -22,10 +23,14 @@ void ProMiscItemWidget::setupUI() {
     QFormLayout* miscLayout = createStandardFormLayout();
     addLayoutToGroupBox(miscGroup, miscLayout);
 
-    _powerTypeEdit = createSpinBox(0, INT_MAX, "Raw power type value stored in the PRO");
+    _powerTypeEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION power type field");
     miscLayout->addRow("Power Type:", _powerTypeEdit);
 
-    _chargesEdit = createSpinBox(0, INT_MAX, "Number of charges available on this item");
+    _powerTypePidEdit = createSpinBox(INT_MIN, INT_MAX,
+        "FISSION signed prototype PID of the item that supplies power; -1 means no power source");
+    miscLayout->addRow("Power Source PID:", _powerTypePidEdit);
+
+    _chargesEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION charges field");
     miscLayout->addRow("Charges:", _chargesEdit);
 
     _mainLayout->addWidget(miscGroup);
@@ -39,9 +44,11 @@ void ProMiscItemWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
     _miscData = pro->miscData;
 
     if (_powerTypeEdit)
-        _powerTypeEdit->setValue(static_cast<int>(_miscData.powerType));
+        _powerTypeEdit->setValue(static_cast<int32_t>(_miscData.powerType));
+    if (_powerTypePidEdit)
+        _powerTypePidEdit->setValue(_miscData.powerTypePid);
     if (_chargesEdit)
-        _chargesEdit->setValue(static_cast<int>(_miscData.charges));
+        _chargesEdit->setValue(static_cast<int32_t>(_miscData.charges));
 }
 
 void ProMiscItemWidget::saveToPro(std::shared_ptr<Pro>& pro) {
@@ -50,6 +57,8 @@ void ProMiscItemWidget::saveToPro(std::shared_ptr<Pro>& pro) {
 
     if (_powerTypeEdit)
         _miscData.powerType = static_cast<uint32_t>(_powerTypeEdit->value());
+    if (_powerTypePidEdit)
+        _miscData.powerTypePid = _powerTypePidEdit->value();
     if (_chargesEdit)
         _miscData.charges = static_cast<uint32_t>(_chargesEdit->value());
 

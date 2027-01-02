@@ -15,6 +15,7 @@
 
 #include <QCheckBox>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QFileInfo>
 #include <QDir>
 #include <QHeaderView>
@@ -39,6 +40,7 @@
 #include <fstream>
 #include <filesystem>
 #include <unordered_map>
+#include <utility>
 #include <util/ProHelper.h>
 #include <util/GameDataPathResolver.h>
 
@@ -495,9 +497,14 @@ void FileBrowserPanel::setupFilterControls() {
     QHBoxLayout* sourceLayout = new QHBoxLayout();
     sourceLayout->addWidget(new QLabel("Sources:", this));
     _sourceScopeComboBox = new QComboBox(this);
+    _sourceScopeComboBox->setObjectName(QStringLiteral("fileBrowserSourceScope"));
     _sourceScopeComboBox->addItem("All Mounted Resources", "all");
     _sourceScopeComboBox->addItem("Project", "project");
     _sourceScopeComboBox->addItem("Target & Dependencies", "target");
+    _sourceScopeComboBox->addItem("Project + Target & Dependencies", "project-target");
+    _sourceScopeComboBox->setItemData(3,
+        "Shows active-project files together with the selected target installation and mounted dependencies, excluding independent reference sources.",
+        Qt::ToolTipRole);
     _sourceScopeComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     _sourceScopeComboBox->setMinimumContentsLength(10);
     _sourceScopeComboBox->setItemData(2,
@@ -708,6 +715,14 @@ void FileBrowserPanel::updateFileTypeComboBox() {
     }
 
     int index = _fileTypeComboBox->findText(currentSelection);
+    if (_resourcePickerMode) {
+        index = _fileTypeComboBox->findText(QStringLiteral(".frm"));
+        if (index < 0) {
+            _fileTypeComboBox->addItem(QStringLiteral(".frm"));
+            index = _fileTypeComboBox->count() - 1;
+        }
+        _fileTypeComboBox->setEnabled(false);
+    }
     if (index >= 0) {
         _fileTypeComboBox->setCurrentIndex(index);
     }
@@ -813,6 +828,42 @@ std::vector<FileBrowserEntry> FileBrowserPanel::filterEntriesForDisplay(
     std::unordered_map<std::string, std::string> firstSpellingByFoldedPath;
     firstSpellingByFoldedPath.reserve(entries.size());
     for (const auto& entry : entries) {
+        if (_resourcePickerMode) {
+            if (entry.extension != QLatin1String(".frm")) {
+                continue;
+            }
+            if (!_resourcePickerAllowsExternal && entry.external) {
+                continue;
+            }
+            // Import mode deliberately excludes project-owned files: these are already
+            // available to register directly through the Project + Target picker.
+            if (_resourcePickerAllowsImport && entry.fromProject) {
+                continue;
+            }
+            QString resourcePath = QDir::cleanPath(QDir::fromNativeSeparators(entry.resourcePath));
+            while (resourcePath.startsWith(QLatin1Char('/'))) {
+                resourcePath.remove(0, 1);
+            }
+            // FISSION's authored art paths are canonical lower-case directories with
+            // lower-case .frm extensions. Do not offer a path which would be copied
+            // verbatim but later fail to resolve on a case-sensitive runtime.
+            if (!resourcePath.startsWith(_resourcePickerDirectory, Qt::CaseSensitive)
+                || !resourcePath.endsWith(QStringLiteral(".frm"), Qt::CaseSensitive)) {
+                continue;
+            }
+            const QString remainder = resourcePath.mid(_resourcePickerDirectory.size());
+            if (remainder.isEmpty() || remainder.contains(QLatin1Char('/'))) {
+                continue; // FISSION art registries address direct children by basename.
+            }
+            const std::string basename = QFileInfo(remainder).completeBaseName().toLower().toStdString();
+            const bool validAssetName = !basename.empty() && basename.size() <= 31
+                && std::all_of(basename.begin(), basename.end(), [](unsigned char ch) {
+                    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+                });
+            if (!validAssetName || _resourcePickerExcludedNames.contains(basename)) {
+                continue;
+            }
+        }
         if (_currentFileTypeFilter != "All Files" && entry.extension != _currentFileTypeFilter) {
             continue;
         }
@@ -1032,6 +1083,9 @@ void FileBrowserPanel::onTreeItemClicked(const QModelIndex& index) {
 }
 
 void FileBrowserPanel::onTreeItemDoubleClicked(const QModelIndex& index) {
+    if (_resourcePickerMode) {
+        return;
+    }
     if (!index.isValid())
         return;
 
@@ -1670,16 +1724,127 @@ void FileBrowserPanel::applyDefaultColumnVisibility() {
     }
 }
 
-void FileBrowserPanel::setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies, bool fissionModProject) {
+void FileBrowserPanel::setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies,
+    bool fissionModProject, const std::vector<std::filesystem::path>& baseGameDataPaths) {
     _projectRoot = root;
+    _baseGameDataPaths = baseGameDataPaths;
     _projectDependencies = dependencies;
     _isFissionModProject = fissionModProject;
     _projectOnlyCheckBox->setEnabled(!_projectRoot.empty());
-    updateImportButton();
+
+    // Project context is assigned programmatically as windows open, close, and switch
+    // projects. Those transitions must not overwrite the user's persistent preference.
+    // A project-only filter is meaningful only while a project is active, so temporarily
+    // deactivate it for standalone browsing and restore the saved preference when a
+    // project context becomes available again.
+    const QSignalBlocker blocker(_projectOnlyCheckBox);
     if (_projectRoot.empty()) {
         _projectOnlyCheckBox->setChecked(false);
         _projectOnly = false;
+    } else {
+        const bool rememberedProjectOnly = QSettings().value("fileBrowser/projectOnly", false).toBool();
+        _projectOnlyCheckBox->setChecked(rememberedProjectOnly);
+        _projectOnly = rememberedProjectOnly;
     }
+    updateImportButton();
+}
+
+void FileBrowserPanel::setResourcePickerMode(
+    const QString& resourceDirectory, bool allowExternalSources, bool allowImport,
+    const std::vector<std::string>& excludedAssetNames)
+{
+    QString normalized = QDir::cleanPath(QDir::fromNativeSeparators(resourceDirectory));
+    while (normalized.startsWith(QLatin1Char('/'))) {
+        normalized.remove(0, 1);
+    }
+    if (!normalized.isEmpty() && !normalized.endsWith(QLatin1Char('/'))) {
+        normalized += QLatin1Char('/');
+    }
+    _resourcePickerMode = true;
+    _resourcePickerAllowsExternal = allowExternalSources;
+    _resourcePickerAllowsImport = allowImport;
+    _resourcePickerDirectory = normalized;
+    _resourcePickerExcludedNames.clear();
+    for (const std::string& name : excludedAssetNames) {
+        std::string folded = name;
+        std::transform(folded.begin(), folded.end(), folded.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        _resourcePickerExcludedNames.insert(std::move(folded));
+    }
+    _currentFileTypeFilter = QStringLiteral(".frm");
+    if (_searchLineEdit) {
+        _searchLineEdit->setPlaceholderText(tr("Search mounted FRM resources..."));
+    }
+
+    if (_mountExternalButton) {
+        _mountExternalButton->hide();
+    }
+    if (_projectOnlyCheckBox) {
+        // A user's saved "project only" preference must not silently narrow this
+        // purpose-built picker. Registration needs Project + Target & Dependencies;
+        // import needs All Mounted Resources.
+        _projectOnly = false;
+        {
+            const QSignalBlocker blocker(_projectOnlyCheckBox);
+            _projectOnlyCheckBox->setChecked(false);
+        }
+        _projectOnlyCheckBox->hide();
+    }
+    if (_sourceScopeComboBox) {
+        const QString scope = allowExternalSources ? QStringLiteral("all") : QStringLiteral("project-target");
+        const int scopeIndex = _sourceScopeComboBox->findData(scope);
+        if (scopeIndex >= 0) {
+            _sourceScopeComboBox->setCurrentIndex(scopeIndex);
+        }
+        _sourceScopeComboBox->setEnabled(false);
+    }
+    if (_importButton) {
+        _importButton->setObjectName(QStringLiteral("fileBrowserImportResourceButton"));
+        _importButton->setVisible(allowImport);
+        _importButton->setText(tr("Import selected FRM into Project"));
+        _importButton->setToolTip(tr("Copy the selected mounted FRM into this project's %1 folder.")
+            .arg(normalized));
+    }
+    if (_fileTypeComboBox) {
+        updateFileTypeComboBox();
+        _fileTypeComboBox->setEnabled(false);
+    }
+    if (_treeView) {
+        _treeView->setObjectName(QStringLiteral("fileBrowserResourcePickerTree"));
+    }
+    buildFileTreeProgressive(_allEntries);
+}
+
+void FileBrowserPanel::setResourcePickerDestinationValidator(
+    std::function<bool(const std::filesystem::path&)> validator)
+{
+    _resourcePickerDestinationValidator = std::move(validator);
+}
+
+std::optional<FileBrowserEntry> FileBrowserPanel::selectedResourceEntry() const
+{
+    if (_treeView == nullptr || _proxyModel == nullptr || _treeModel == nullptr) {
+        return std::nullopt;
+    }
+    const QModelIndex current = _treeView->currentIndex();
+    if (!current.isValid()) {
+        return std::nullopt;
+    }
+    const QModelIndex mapped = _proxyModel->mapToSource(current);
+    const QModelIndex sourceIndex = mapped.sibling(mapped.row(), 0);
+    const auto* item = dynamic_cast<const FileTreeItem*>(_treeModel->itemFromIndex(sourceIndex));
+    if (item == nullptr || item->getType() != FileTreeItem::File) {
+        return std::nullopt;
+    }
+    const QString path = item->getFilePath();
+    const auto found = std::find_if(_allEntries.begin(), _allEntries.end(), [&path](const FileBrowserEntry& entry) {
+        return entry.path == path;
+    });
+    if (found == _allEntries.end()) {
+        return std::nullopt;
+    }
+    return *found;
 }
 
 void FileBrowserPanel::setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager) {
@@ -1702,6 +1867,9 @@ bool FileBrowserPanel::entryMatchesScope(const FileBrowserEntry& entry) const {
     }
     if (scope == QLatin1String("target")) {
         return !entry.fromProject && !entry.external;
+    }
+    if (scope == QLatin1String("project-target")) {
+        return !entry.external;
     }
     // All Mounted Resources is the source-aware catalogue: project, target/dependencies,
     // and each independently mounted reference namespace are shown together.
@@ -1770,7 +1938,8 @@ void FileBrowserPanel::importSelectedResource() {
         return;
     }
     importExternalFile(item->getFilePath(), item->data(Qt::UserRole + 2).toString(),
-        item->data(Qt::UserRole + 1).toBool(), item->data(Qt::UserRole + 5).toString());
+        item->data(Qt::UserRole + 1).toBool(), item->data(Qt::UserRole + 5).toString(),
+        !_resourcePickerMode);
 }
 
 bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString& relativePath,
@@ -1795,6 +1964,13 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
     }
 
     const std::filesystem::path destination = _projectRoot / relative;
+    if (_resourcePickerMode && _resourcePickerDestinationValidator
+        && !_resourcePickerDestinationValidator(destination)) {
+        QMessageBox::warning(this, tr("Import Not Allowed"),
+            tr("The selected destination is outside the safe project workspace or passes through a symbolic link."));
+        return false;
+    }
+
     std::error_code ec;
     std::filesystem::create_directories(destination.parent_path(), ec);
     if (ec) {
@@ -1858,8 +2034,9 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
 std::vector<std::filesystem::path> FileBrowserPanel::getNativeDirectoryPaths() const {
     std::vector<std::filesystem::path> nativeDirectories;
 
-    auto& settings = *_settings;
-    auto dataPaths = settings.getDataPaths();
+    // An open Project supplies its own base installation. Do not expose global standalone
+    // Preferences paths as if they were part of this Project's native resource scope.
+    auto dataPaths = _projectRoot.empty() ? _settings->getDataPaths() : _baseGameDataPaths;
 
     for (const auto& path : dataPaths) {
         if (std::filesystem::exists(path) && std::filesystem::is_directory(path)) {

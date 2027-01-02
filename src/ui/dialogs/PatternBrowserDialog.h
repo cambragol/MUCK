@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <map>
+#include <filesystem>
 #include <memory>
 #include <optional>
 
@@ -17,9 +18,11 @@ class QListWidget;
 class QListWidgetItem;
 class QModelIndex;
 class QTreeView;
+class QVBoxLayout;
 
 namespace geck {
 
+namespace project { class Project; }
 class HexagonGrid;
 namespace resource {
     class GameResources;
@@ -37,13 +40,13 @@ public:
     ~PatternBrowserDialog() override;
 
     std::optional<pattern::Pattern> selectedPattern() const { return _selected; }
-    /// The picked stamp's file, and the game it is in the numbers of when that isn't the map's own
-    /// (a "Came with M.U.C.K." folder cut from another game): such a stamp is converted before it is used.
+    /// The picked stamp's file and, only in the legacy non-project workflow, the foreign source-game
+    /// key that requests the existing conversion step. Project mode never converts implicitly.
     QString selectedPath() const { return _selectedPath; }
     QString selectedGameId() const { return _selectedGame; }
 
-    /// The game a "Came with M.U.C.K." folder was cut from, as the mod tools say (gecko_assets.py
-    /// stamp-games). Folders in the map's own numbers are not listed.
+    /// The source game a "Came with M.U.C.K." folder was cut from, as the mod tools say
+    /// (gecko_assets.py stamp-games). Folders in Fallout 2's own numbers are not listed.
     struct StampGame {
         QString id;
         QString label;
@@ -52,9 +55,12 @@ public:
     };
     using StampGamesProvider = std::function<std::map<QString, StampGame>()>;
     using GameResourcesProvider = std::function<resource::GameResources*(const QString& id, const QString& label)>;
-    /// Without these, only the folders in the map's own numbers (Fallout 2, HogLord Props) are drawn;
-    /// the others list their stamps by name, as games that aren't set up here.
+    /// Without these, foreign bundled folders can be identified by their folder names but cannot be
+    /// previewed with an isolated source-game resource set.
     void setOtherGames(StampGamesProvider games, GameResourcesProvider resources);
+    /// Enable project-aware stamp browsing. Only stamps whose source game and source-mod
+    /// dependencies match this project can be placed; other games remain reference-only.
+    [[nodiscard]] bool setProjectContext(const project::Project& project);
 
     /// How many of @p pattern's pieces (objects' art, floor and roof tiles, every variant) @p resources can't
     /// draw: a stamp made with art this game lacks (the Restoration Project's, on plain Fallout 2).
@@ -63,15 +69,19 @@ public:
 private slots:
     void onFolderSelected(const QModelIndex& index);
     void onBundledFolderSelected(const QModelIndex& index);
+    void onProjectFolderSelected(const QModelIndex& index);
     void onPatternActivated(QListWidgetItem* item);
     void onImport();
 
 private:
     /// The folder's subfolders as tiles, then its stamps. `resources` draws the stamps' thumbnails;
     /// null draws none (a game that isn't set up here).
-    void populateGrid(const QString& folder, resource::GameResources* resources);
+    void populateGrid(const QString& folder, resource::GameResources* resources,
+        const QString& sourceGameKey = {}, bool referenceOnly = false);
     /// Select `path` in whichever tree holds it (the grid follows), its parent opened.
     void openFolder(const QString& path);
+    /// Project pattern navigation and writes must stay beneath the canonical private patterns root.
+    [[nodiscard]] bool isSafeProjectPatternPath(const std::filesystem::path& path) const;
     /// The game a bundled folder is in the numbers of, or nullopt for the map's own. When the mod
     /// tools can't say (none, or they don't run), every top folder but the map's own is another
     /// game that isn't set up here.
@@ -79,6 +89,12 @@ private:
 
     resource::GameResources& _resources;
     std::unique_ptr<HexagonGrid> _hexgrid;
+    const project::Project* _project = nullptr;
+    std::filesystem::path _projectPatternsRoot; ///< canonical .muck/patterns directory
+    QVBoxLayout* _foldersLayout = nullptr;
+    QFileSystemModel* _projectModel = nullptr;
+    QSortFilterProxyModel* _projectOrder = nullptr;
+    QTreeView* _projectTree = nullptr;
     QFileSystemModel* _folderModel = nullptr;
     QSortFilterProxyModel* _folderOrder = nullptr; ///< numbers sorted as numbers (see LibraryOrder)
     QTreeView* _folderTree = nullptr;
@@ -94,6 +110,8 @@ private:
     QString _selectedGame;
     QListWidget* _grid = nullptr;
     QString _currentFolder;
+    QString _currentSourceGameKey;
+    bool _currentReferenceOnly = false;
     std::optional<pattern::Pattern> _selected;
 };
 

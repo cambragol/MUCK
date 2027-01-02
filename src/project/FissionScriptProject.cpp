@@ -74,6 +74,14 @@ std::optional<int> fissionScriptIndex(
     }
 }
 
+std::optional<int> fissionScriptProgramIndexFromProtoSid(std::uint32_t sid) noexcept
+{
+    if (sid == 0xFFFFFFFFu || sid >= static_cast<std::uint32_t>(fission::MOD_SCRIPT_MAX)) {
+        return std::nullopt;
+    }
+    return static_cast<int>(sid);
+}
+
 std::optional<std::string> fissionScriptSourceRelativePath(std::string_view scriptName)
 {
     if (!validScriptName(scriptName)) {
@@ -172,6 +180,16 @@ std::vector<FissionScriptProjectIssue> validateFissionScriptProject(
         }
         if (script.localVarsCount < 0) {
             addIssue(issues, field + ".localVarsCount", "Local variable count cannot be negative");
+        }
+
+        const bool validSourceKey = script.sourceKey.size() == 16
+            && std::all_of(script.sourceKey.begin(), script.sourceKey.end(), [](unsigned char c) {
+                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            });
+        if (script.sourceAvailable && !script.sourceKey.empty()) {
+            addIssue(issues, field + ".sourceKey", "Editable SSL scripts cannot have an imported source identity");
+        } else if (!script.sourceAvailable && !validSourceKey) {
+            addIssue(issues, field + ".sourceKey", "Compiled-only scripts require a 16-character lowercase hexadecimal source identity");
         }
     }
 

@@ -32,7 +32,7 @@ namespace geck {
  * @brief Settings configuration dialog
  *
  * Provides UI for managing application settings using modular widgets:
- * - DataPathsWidget for Fallout 2 data path management
+ * - DataPathsWidget for default standalone game data sources
  * - GameLocationWidget for game installation configuration
  * - TextEditorWidget for text editor preferences
  */

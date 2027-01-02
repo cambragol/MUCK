@@ -83,6 +83,39 @@ TEST_CASE("FISSION GVAR registry preserves vanilla globalVarsRead indices and de
     fs::remove_all(root, ec);
 }
 
+TEST_CASE("FISSION GVAR registry finds vault13.gam under a DAT data directory", "[fission][gvar][dat-layout]")
+{
+    const fs::path root = testRoot("fission_gvars_dat_layout");
+    const fs::path masterArchive = root / "master.dat";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    // Mounting this archive-shaped directory exposes the same VFS path as a
+    // DAT entry: data/vault13.gam, rather than a root-level vault13.gam.
+    writeFile(masterArchive / "data/vault13.gam",
+        "GAME_GLOBAL_VARS:\n"
+        "FIRST=10;\n"
+        "SECOND=20;\n");
+
+    DataFileSystem files;
+    files.addDataPath(masterArchive);
+
+    FissionGvarRegistry registry;
+    const auto report = registry.rebuild(files);
+
+    CHECK(report.vanillaFileFound);
+    CHECK(report.vanillaSectionFound);
+    CHECK(report.vanillaCount == 2);
+    CHECK(report.entriesLoaded == 2);
+
+    const auto* first = registry.findByIndex(0);
+    REQUIRE(first != nullptr);
+    CHECK(first->defaultValue == 10);
+    CHECK(first->sourcePath == fs::path("data/vault13.gam"));
+
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE("FISSION GVAR registry parses mod definitions and uses the engine hash", "[fission][gvar][mod]")
 {
     const fs::path root = testRoot("fission_gvars_mod");

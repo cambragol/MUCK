@@ -2,6 +2,7 @@
 add_executable(general_tests
     general/test_ammo_caliber_names.cpp
     general/test_project_model.cpp
+    general/test_target_installation_store.cpp
     general/test_utf8_path.cpp
     general/test_project_descriptor_store.cpp
     general/test_external_resource_source_manager.cpp
@@ -12,17 +13,23 @@ add_executable(general_tests
     general/test_fission_proto_project_store.cpp
     general/test_fission_script_project.cpp
     general/test_fission_script_project_store.cpp
+    general/test_fission_dialogue_project.cpp
+    general/test_fission_dialogue_project_store.cpp
     general/test_fallout_engine_enums.cpp
     general/test_fission_ids.cpp
     general/test_fission_art_registry.cpp
+    general/test_fission_head_art_set.cpp
     general/test_fission_message_registry.cpp
     general/test_fission_gvar_registry.cpp
     general/test_fission_ai_registry.cpp
+    general/test_fission_ai_project.cpp
+    general/test_fission_game_content_project.cpp
     general/test_fission_elevator_registry.cpp
     general/test_fission_map_registry.cpp
     general/test_fission_city_registry.cpp
     general/test_fission_worldmap_registry.cpp
     general/test_fission_script_registry.cpp
+    general/test_fission_script_dependency_analyzer.cpp
     general/test_fission_proto_registry.cpp
     general/test_fission_proto_loader.cpp
     general/test_fission_proto_resolution.cpp
@@ -143,6 +150,9 @@ add_executable(qt_tests
     qt/test_fission_map_creation_dialog.cpp
     qt/test_fission_map_project_dialog.cpp
     qt/test_fission_prototype_project_dialog.cpp
+    qt/test_fission_script_project_dialog.cpp
+    qt/test_fission_game_content_project_dialog.cpp
+    qt/test_fission_script_source_editor.cpp
     qt/test_critter_art_set_selector.cpp
     qt/test_dat_archive.cpp
     # GameLauncher is an app-layer Qt class, so its ddraw.ini test links gecko::app.
@@ -151,6 +161,8 @@ add_executable(qt_tests
     # Preferences: a macOS .app fixes the game root, so the data-directory field follows it.
     qt/test_game_location_widget.cpp
     qt/test_settings_first_run.cpp
+    qt/test_target_installation_dialog.cpp
+    qt/test_target_installation_validator.cpp
     qt/test_other_games.cpp
     qt/test_town_label_dialog.cpp
     qt/test_readme_shots.cpp
@@ -176,6 +188,7 @@ add_executable(qt_tests
     qt/test_head_move.cpp
     qt/test_head_teeth.cpp
     qt/test_dialogue_editor.cpp
+    qt/test_fission_dialogue_editor.cpp
     qt/test_guarded_application.cpp
     qt/test_plugin_ui_registration.cpp
     # hintForContext is the pure status-bar key-hint provider (lives in gecko_app).
@@ -289,4 +302,17 @@ else()
         COMMAND ${CMAKE_COMMAND} -E rm -rf $<TARGET_FILE_DIR:qt_tests>/resources/stamps
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/resources $<TARGET_FILE_DIR:qt_tests>/resources
     )
+endif()
+
+
+# Keep the bundled SSL compiler beside the Qt test executable as well, so
+# compiler-service tests exercise the same runtime discovery path as the app.
+if(TARGET qt_tests)
+    add_dependencies(qt_tests sslc)
+    add_custom_command(TARGET qt_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:sslc>"
+            "$<TARGET_FILE_DIR:qt_tests>"
+        COMMENT "Staging bundled SSL compiler beside qt_tests"
+        VERBATIM)
 endif()

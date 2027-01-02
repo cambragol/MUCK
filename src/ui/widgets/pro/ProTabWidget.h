@@ -153,11 +153,13 @@ protected:
      * @brief Load integer array data into spin box widgets
      */
     void loadIntArrayToWidgets(QSpinBox** widgets, const uint32_t* values, int count);
+    void loadIntArrayToWidgets(QSpinBox** widgets, const int32_t* values, int count);
 
     /**
      * @brief Save spin box widget values to integer array
      */
     void saveWidgetsToIntArray(QSpinBox** widgets, uint32_t* values, int count);
+    void saveWidgetsToIntArray(QSpinBox** widgets, int32_t* values, int count);
 
     /**
      * @brief Set combo box index with null check
@@ -167,7 +169,7 @@ protected:
     /**
      * @brief Get combo box index with null check
      */
-    int getComboIndex(QComboBox* combo, int defaultValue = 0);
+    int64_t getComboIndex(QComboBox* combo, int64_t defaultValue = 0);
 
     /**
      * @brief Set combo box index with bounds checking
@@ -182,7 +184,7 @@ protected:
     /**
      * @brief Get combo box item data value
      */
-    int getComboValue(QComboBox* combo, int defaultValue = 0);
+    int getComboValue(const QComboBox* combo, int defaultValue = 0) const;
 
     /**
      * @brief Get material type names

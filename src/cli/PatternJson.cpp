@@ -1,7 +1,11 @@
 #include "cli/PatternJson.h"
 
+#include "project/ProjectDescriptor.h"
+#include "project/ProjectTarget.h"
+
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <fstream>
@@ -47,7 +51,21 @@ namespace {
 std::string serializePattern(const pattern::Pattern& pattern) {
     ordered_json root;
     root["name"] = pattern.name;
-    root["version"] = pattern.version;
+    root["version"] = pattern.origin ? std::max(pattern.version, pattern::Pattern::CURRENT_VERSION) : pattern.version;
+    if (pattern.origin) {
+        ordered_json origin;
+        origin["sourceGameKey"] = pattern.origin->sourceGameKey;
+        if (!pattern.origin->sourceTargetProfileKey.empty()) {
+            origin["sourceTargetProfileKey"] = pattern.origin->sourceTargetProfileKey;
+        }
+        if (!pattern.origin->sourceProjectId.empty()) {
+            origin["sourceProjectId"] = pattern.origin->sourceProjectId;
+        }
+        if (!pattern.origin->sourceProjectInternalName.empty()) {
+            origin["sourceProjectInternalName"] = pattern.origin->sourceProjectInternalName;
+        }
+        root["origin"] = std::move(origin);
+    }
     auto variants = ordered_json::array();
     for (const auto& variant : pattern.variants) {
         ordered_json entry;
@@ -203,9 +221,67 @@ std::optional<pattern::Pattern> loadPattern(const std::string& path, std::string
         return std::nullopt;
     }
 
+    if (!root.contains("version") || !root["version"].is_number_integer()) {
+        if (error != nullptr) *error = "stamp JSON is missing an integer 'version'";
+        return std::nullopt;
+    }
+    const std::int64_t version = root["version"].get<std::int64_t>();
+    if (version < 1 || version > pattern::Pattern::CURRENT_VERSION) {
+        if (error != nullptr) *error = "stamp JSON has an unsupported pattern version";
+        return std::nullopt;
+    }
+    if (version < 2 && root.contains("origin")) {
+        if (error != nullptr) *error = "pattern origin metadata requires version 2 or newer";
+        return std::nullopt;
+    }
+
     pattern::Pattern pattern;
     pattern.name = root.value("name", std::string());
-    pattern.version = root.value("version", pattern::Pattern::CURRENT_VERSION);
+    pattern.version = static_cast<int>(version);
+    if (root.contains("origin")) {
+        if (!root["origin"].is_object()
+            || !root["origin"].contains("sourceGameKey")
+            || !root["origin"]["sourceGameKey"].is_string()
+            || root["origin"]["sourceGameKey"].get<std::string>().empty()) {
+            if (error != nullptr) *error = "invalid pattern origin: sourceGameKey is required";
+            return std::nullopt;
+        }
+        pattern::PatternOrigin origin;
+        origin.sourceGameKey = root["origin"]["sourceGameKey"].get<std::string>();
+        const auto optionalString = [&root, &origin, error](const char* key, std::string& target) {
+            if (!root["origin"].contains(key)) return true;
+            if (!root["origin"][key].is_string()) {
+                if (error != nullptr) *error = std::string("invalid pattern origin field '") + key + "'";
+                return false;
+            }
+            target = root["origin"][key].get<std::string>();
+            return true;
+        };
+        if (!optionalString("sourceTargetProfileKey", origin.sourceTargetProfileKey)
+            || !optionalString("sourceProjectId", origin.sourceProjectId)
+            || !optionalString("sourceProjectInternalName", origin.sourceProjectInternalName)) {
+            return std::nullopt;
+        }
+        const bool hasProjectId = !origin.sourceProjectId.empty();
+        const bool hasProjectName = !origin.sourceProjectInternalName.empty();
+        if (hasProjectId != hasProjectName) {
+            if (error != nullptr) *error = "pattern origin must contain both sourceProjectId and sourceProjectInternalName";
+            return std::nullopt;
+        }
+        if (hasProjectId && (!project::isValidProjectId(origin.sourceProjectId)
+                || !project::isValidInternalName(origin.sourceProjectInternalName))) {
+            if (error != nullptr) *error = "pattern origin contains an invalid source project identity";
+            return std::nullopt;
+        }
+        if (!origin.sourceTargetProfileKey.empty()) {
+            if (const project::TargetProfile* sourceTarget = project::findTargetProfile(origin.sourceTargetProfileKey);
+                sourceTarget != nullptr && sourceTarget->sourceGameKey != origin.sourceGameKey) {
+                if (error != nullptr) *error = "pattern origin source target profile does not match sourceGameKey";
+                return std::nullopt;
+            }
+        }
+        pattern.origin = std::move(origin);
+    }
     for (const auto& variant : root["variants"]) {
         pattern::PatternVariant parsed;
         if (!parseVariant(variant, parsed, error)) {

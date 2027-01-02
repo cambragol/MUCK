@@ -69,6 +69,15 @@ TEST_CASE("FISSION script project derives indices from the runtime's base-36 alg
     CHECK_FALSE(fissionScriptIndex("valid", fission::MOD_SCRIPT_MAX).has_value());
 }
 
+TEST_CASE("FISSION Critter PRO script SID resolves to a zero-based program index", "[project][fission][script][proto-sid]")
+{
+    CHECK(fissionScriptProgramIndexFromProtoSid(0) == 0);
+    CHECK(fissionScriptProgramIndexFromProtoSid(127) == 127);
+    CHECK(fissionScriptProgramIndexFromProtoSid(fission::MOD_SCRIPT_MAX - 1) == fission::MOD_SCRIPT_MAX - 1);
+    CHECK_FALSE(fissionScriptProgramIndexFromProtoSid(0xFFFFFFFFu).has_value());
+    CHECK_FALSE(fissionScriptProgramIndexFromProtoSid(fission::MOD_SCRIPT_MAX).has_value());
+}
+
 TEST_CASE("FISSION script project validation rejects unsafe fields and duplicate names", "[project][fission][script][validation]")
 {
     const auto descriptor = makeDescriptor();

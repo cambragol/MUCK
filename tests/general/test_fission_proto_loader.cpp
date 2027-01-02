@@ -11,6 +11,7 @@
 #include "fission/FissionProtoLoader.h"
 #include "fission/FissionProtoRegistry.h"
 #include "format/pro/Pro.h"
+#include "format/map/MapScript.h"
 #include "resource/DataFileSystem.h"
 #include "writer/pro/ProWriter.h"
 
@@ -164,7 +165,7 @@ TEST_CASE("FISSION loader applies critter AI and script overrides and uses art a
         CHECK(((checkedFids[0] & 0x70000000u) >> 28) == 2u);
         CHECK(((checkedFids[1] & 0x70000000u) >> 28) == 1u);
         CHECK(loaded->critterData.teamNumber == 7u);
-        CHECK(loaded->critterData.maxHitPoints == 45u);
+        CHECK(loaded->critterData.maxHitPoints == 45);
 
         // FISSION needs artExists for this conditional rotation fallback. The
         // loader refuses to guess when the caller cannot supply that resource check.
@@ -185,11 +186,9 @@ TEST_CASE("FISSION tile script override is applied to the tile SID field", "[fis
     source.header.PID = static_cast<int32_t>(Pro::makePid(Pro::OBJECT_TYPE::TILE, 1));
     source.header.message_id = 123;
     source.header.FID = 0x04000001;
-    // In a TILE PRO these three words occupy the generic header's corresponding
-    // slots: flags, extendedFlags and SID. The final word is tile materialId.
-    source.header.light_distance = 0x11;
-    source.header.light_intensity = 0x22;
-    source.header.flags = 0x33;
+    source.tileData.flags = 0x11;
+    source.tileData.extendedFlags = 0x22;
+    source.tileData.SID = 0x33;
     source.tileData.materialId = 0x44;
     writePro(source, protoPath);
 
@@ -208,11 +207,22 @@ TEST_CASE("FISSION tile script override is applied to the tile SID field", "[fis
         auto loaded = loadFissionProto(*entry, files);
         REQUIRE(loaded != nullptr);
         CHECK(loaded->type() == Pro::OBJECT_TYPE::TILE);
-        CHECK(loaded->header.light_distance == 0x11u);
-        CHECK(loaded->header.light_intensity == 0x22u);
-        CHECK(loaded->header.flags == 11u);
+        CHECK(loaded->tileData.flags == 0x11u);
+        CHECK(loaded->tileData.extendedFlags == 0x22u);
+        CHECK(loaded->tileData.SID == 11u);
         CHECK(loaded->tileData.materialId == 0x44u);
     }
 
     fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION PRO script index accepts packed SIDs and normalized proto-list overrides", "[fission][proto][loader]")
+{
+    const uint32_t packedSid = geck::MapScript::makeSid(geck::MapScript::ScriptType::ITEM, 20);
+    CHECK(packedSid == 0x03000014u);
+    CHECK(geck::MapScript::sidIndex(packedSid) == 20u);
+
+    // FissionProtoLoader converts an explicit proto-list script override to a
+    // plain zero-based script index before it reaches the adoption workflow.
+    CHECK(geck::MapScript::sidIndex(20u) == 20u);
 }

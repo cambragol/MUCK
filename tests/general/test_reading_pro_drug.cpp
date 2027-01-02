@@ -20,7 +20,7 @@ TEST_CASE("Parse .pro drug file", "[pro]") {
     REQUIRE(pro_file->commonItemData.basePrice == 300);
     REQUIRE(pro_file->commonItemData.SID == 0xffffffff);
     REQUIRE(pro_file->commonItemData.materialId == 1);
-    REQUIRE(pro_file->commonItemData.containerSize == 0);
+    REQUIRE(pro_file->commonItemData.itemSize == 0);
     REQUIRE(pro_file->commonItemData.inventoryFID == 0x700002b);
     REQUIRE(pro_file->commonItemData.soundId == 48); // ASCII '0'
 

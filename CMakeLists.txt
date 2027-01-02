@@ -110,6 +110,19 @@ endfunction()
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/dependencies.cmake)
 
 ##################################################
+# Bundled FISSION SSL compiler
+##################################################
+# Keep the upstream C compiler in its own subdirectory and add it before MUCK's
+# warning/sanitizer directory options. This prevents the application's C++
+# compiler policy from leaking into the vendored C project.
+cmake_policy(PUSH)
+cmake_policy(SET CMP0077 NEW)
+set(USE_MUSL OFF)
+set(SSLC_FORCE_32BIT OFF)
+add_subdirectory(vendor/sslc EXCLUDE_FROM_ALL)
+cmake_policy(POP)
+
+##################################################
 # Compiler settings
 ##################################################
 
@@ -187,6 +200,14 @@ install(TARGETS ${PROJECT_NAME}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
         BUNDLE DESTINATION .
 )
+
+# On macOS the compiler must live beside the executable inside the app bundle;
+# on other platforms it is installed beside the application in bindir.
+if(APPLE)
+    install(TARGETS sslc RUNTIME DESTINATION "${PROJECT_NAME}.app/Contents/MacOS")
+else()
+    install(TARGETS sslc RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 
 install(DIRECTORY resources/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/resources

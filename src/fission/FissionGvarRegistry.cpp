@@ -1,6 +1,7 @@
 #include "FissionGvarRegistry.h"
 
 #include "FissionIds.h"
+#include "FissionVanillaGvarCatalog.h"
 #include "FissionRegistryUtils.h"
 #include "resource/DataFileSystem.h"
 
@@ -185,11 +186,18 @@ FissionGvarRegistryReport FissionGvarRegistry::rebuild(const resource::DataFileS
     clear();
     FissionGvarRegistryReport report;
 
-    // MUCK's DataFileSystem mounts the loose data directory as its VFS root.
-    constexpr std::string_view vanillaPath = "vault13.gam";
-    const auto vanillaBytes = files.readRawBytes(vanillaPath);
-    if (!vanillaBytes) {
+    // Resolve the logical FISSION data path across both loose data roots and
+    // archive entries, which commonly retain their leading data/ directory.
+    const auto vanillaPath = findDataFileInMountOrder(files, "vault13.gam");
+    if (!vanillaPath) {
         report.error = "FISSION vault13.gam was not found in the mounted data files";
+        return report;
+    }
+
+    const auto vanillaBytes = files.readRawBytes(*vanillaPath);
+    if (!vanillaBytes) {
+        report.error = "FISSION vault13.gam was found at '" + vanillaPath->generic_string()
+            + "' but could not be read";
         return report;
     }
     report.vanillaFileFound = true;
@@ -223,11 +231,21 @@ FissionGvarRegistryReport FissionGvarRegistry::rebuild(const resource::DataFileS
         entry.index = report.vanillaCount++;
         entry.defaultValue = parseVanillaDefault(line);
         entry.vanilla = true;
-        entry.sourcePath = vanillaPath;
+        entry.sourcePath = *vanillaPath;
         _entries.push_back(std::move(entry));
     }
 
     _vanillaCount = report.vanillaCount;
+    // Attach source-defined vanilla symbols only when the complete positional
+    // count matches a known FISSION game_vars.h enum. Never guess for custom data.
+    for (FissionGvarEntry& entry : _entries) {
+        if (!entry.vanilla) {
+            continue;
+        }
+        if (const auto symbol = fissionVanillaGvarName(entry.index, _vanillaCount)) {
+            entry.symbol = std::string(*symbol);
+        }
+    }
 
     std::unordered_map<int, std::size_t> occupied;
     const auto listFiles = modGvarFiles(files);

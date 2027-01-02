@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -41,6 +42,9 @@ public:
     ~MapInfoPanel() override; // out-of-line for the unique_ptr<MapNameResolver> member
 
     void setMap(Map* map);
+    /// Bind map metadata writes to the active project workspace instead of global Preferences paths.
+    /// FISSION projects store map GAM files under MAPS/; standalone and total-conversion maps use maps/.
+    void setProjectWorkspace(std::filesystem::path projectRoot, bool fissionMod);
     void setPlayerPosition(int hexPosition, int elevation);
 
     /// Refresh the "Map Edges" group from the editor's current edge state (driven by MainWindow, which
@@ -120,7 +124,9 @@ private:
     void updateGlobalVarButtons(); // enable Remove only for a real variable row; gate Add on a loaded .gam
     void clearMapInfo();
     void updateMapNameDisplay();
-    void updateOverlayHint(); // show/hide the "extracted to <path>" hint based on the writable copy
+    void updateOverlayHint(); // explain whether metadata edits go to the project workspace or standalone data path
+    [[nodiscard]] std::optional<std::filesystem::path> writableRoot() const;
+    [[nodiscard]] bool isSafeProjectDestination(std::string_view relativePath) const;
     // Write the gathered name edits to `writableRoot` (a writable Data Path) via resource::saveMapNames,
     // then re-mount + rebuild the resolver + refresh. Split out of persistMapNames for the complexity budget.
     void writeNameEdits(const std::filesystem::path& writableRoot, int index, int elevation,
@@ -183,7 +189,9 @@ private:
     bool _suppressEdgeEdit = false;
 
     resource::GameResources& _resources;
-    std::shared_ptr<Settings> _settings;                  // for the writable data root used when editing names
+    std::shared_ptr<Settings> _settings;                  // standalone writable data root; never used for project writes
+    std::filesystem::path _projectRoot;                    // non-empty while editing a project
+    bool _projectFissionMod = false;                        // FISSION project GAM files live under MAPS/
     std::unique_ptr<resource::MapNameResolver> _mapNames; // built lazily; reads maps.txt/map.msg once
     Map* _map;
     std::string _mapScriptName;

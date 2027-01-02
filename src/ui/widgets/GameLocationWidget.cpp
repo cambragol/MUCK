@@ -41,8 +41,9 @@ namespace {
 
     /// The data-directory field's own explanation, restored whenever a bundle stops driving it.
     const char* dataDirectoryHelp() {
-        return "The game folder itself - the one that contains data/, master.dat and the executable.\n"
-               "Not the data folder inside it.";
+        return "The standalone game folder itself - the one that contains data/, master.dat and the executable.\n"
+               "Not the data folder inside it. This location is separate from Default Game Data Sources and "
+               "is never used as a Project's target installation.";
     }
 
     bool directoryHasFalloutExecutable(const std::filesystem::path& dir) {
@@ -52,7 +53,7 @@ namespace {
 } // namespace
 
 GameLocationWidget::GameLocationWidget(QWidget* parent)
-    : QGroupBox("Fallout 2 Game Location", parent)
+    : QGroupBox("Standalone Game Location", parent)
     , _layout(nullptr)
     , _helpLabel(nullptr)
     , _executableLabel(nullptr)
@@ -75,7 +76,9 @@ void GameLocationWidget::setupUI() {
     _layout = new QVBoxLayout(this);
 
     _helpLabel = new QLabel(
-        "Select the Fallout 2 game installation. This is used for the Play feature to launch the game with your current map.");
+        "This is the standalone game location used by Play and standalone Mod Tools working-copy discovery. "
+        "It does not supply editor resource paths and does not affect the base installation selected by an "
+        "active MUCK Project.");
     _helpLabel->setWordWrap(true);
     _helpLabel->setStyleSheet(ui::theme::styles::helpText());
     _layout->addWidget(_helpLabel);
@@ -98,12 +101,12 @@ void GameLocationWidget::setupUI() {
     _executableLayout->setSpacing(ui::theme::spacing::NORMAL);
     _executableLocationEdit = new QLineEdit();
     _executableLocationEdit->setObjectName("executableLocationEdit");
-    _executableLocationEdit->setPlaceholderText("Path to the Fallout 2 executable (e.g. fallout2.exe)...");
+    _executableLocationEdit->setPlaceholderText("Path to the standalone game executable (e.g. fallout2.exe)...");
     _executableLayout->addWidget(_executableLocationEdit);
 
     _browseExecutableButton = new QPushButton("Browse...");
     _browseExecutableButton->setIcon(createIcon(":/icons/actions/open.svg"));
-    _browseExecutableButton->setToolTip("Browse for Fallout 2 executable file");
+    _browseExecutableButton->setToolTip("Browse for the standalone game executable");
     _executableLayout->addWidget(_browseExecutableButton);
     pathForm->addRow(_executableLabel, _executableLayout);
 
@@ -115,13 +118,13 @@ void GameLocationWidget::setupUI() {
     _dataDirectoryLayout->setSpacing(ui::theme::spacing::NORMAL);
     _dataDirectoryEdit = new QLineEdit();
     _dataDirectoryEdit->setObjectName("dataDirectoryEdit"); // found by name in tests
-    _dataDirectoryEdit->setPlaceholderText("Folder containing data/ (e.g. .../GOG.com/Fallout 2)...");
+    _dataDirectoryEdit->setPlaceholderText("Standalone game folder containing data/ and master.dat...");
     _dataDirectoryEdit->setToolTip(dataDirectoryHelp());
     _dataDirectoryLayout->addWidget(_dataDirectoryEdit);
 
     _browseDataDirectoryButton = new QPushButton("Browse...");
     _browseDataDirectoryButton->setIcon(createIcon(":/icons/actions/open.svg"));
-    _browseDataDirectoryButton->setToolTip("Browse for the Fallout 2 game folder");
+    _browseDataDirectoryButton->setToolTip("Browse for the standalone game folder");
     _dataDirectoryLayout->addWidget(_browseDataDirectoryButton);
     pathForm->addRow(_dataDirectoryLabel, _dataDirectoryLayout);
 
@@ -133,7 +136,7 @@ void GameLocationWidget::setupUI() {
 
     _autoDetectButton = new QPushButton("Auto-Detect");
     _autoDetectButton->setIcon(createIcon(":/icons/ui/auto-detect.svg"));
-    _autoDetectButton->setToolTip("Automatically detect Fallout 2 game installations");
+    _autoDetectButton->setToolTip("Automatically detect supported Fallout 2 game installations for standalone launching");
     _controlLayout->addWidget(_autoDetectButton);
 
     // Consistent icon size + minimum height so the buttons don't shrink and clip their icons on resize.

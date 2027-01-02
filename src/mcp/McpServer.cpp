@@ -470,7 +470,7 @@ namespace {
             std::string name;
             bool flat = false;
             if (const Pro* pro = resources.loadPro(pid); pro != nullptr) {
-                flat = Pro::hasFlag(pro->header.flags, Pro::ObjectFlags::OBJECT_FLAT);
+                flat = Pro::hasFlag(pro->protoFlags(), Pro::ObjectFlags::OBJECT_FLAT);
                 if (Msg* msg = ProHelper::msgFile(resources, pro->type()); msg != nullptr) {
                     name = msg->message(pro->header.message_id).text;
                 }
@@ -761,7 +761,7 @@ namespace {
             "material, size, weight, cost, inventoryFid, soundId, and one object named after the item "
             "type: weapon {animationCode,damage{min,max},damageType,range{primary,secondary},"
             "projectilePid,minStrength,apCost{primary,secondary},criticalFail,perk,burstRounds,caliber,"
-            "ammoPid,ammoCapacity,soundId,weaponFlags}; ammo {caliber,quantity,acModifier,drModifier,"
+            "ammoPid,ammoCapacity,soundId}; ammo {caliber,quantity,acModifier,drModifier,"
             "damageMultiplier,damageDivisor}; armor {ac,dr,dt (keyed normal/laser/fire/plasma/"
             "electrical/emp/explosion),perk,maleFid,femaleFid}; drug; container; misc; key. Critters "
             "add headFid, aiPacket, team, critterFlags, base and bonus stat blocks (special, derived "

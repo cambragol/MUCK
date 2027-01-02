@@ -198,14 +198,14 @@ TEST_CASE("exportProtos decodes a weapon the way the engine reads it", "[proto][
     CHECK(w["ammoPid"] == 3);
     CHECK(w["ammoCapacity"] == 30);
     CHECK(w["soundId"] == 65);    // 'A'
-    CHECK(w["weaponFlags"] == 0); // a 122-byte engine record has no trailing word
+    CHECK_FALSE(w.contains("weaponFlags"));
 }
 
 TEST_CASE("exportProtos names ammo, armour and misc fields for what the engine does with them", "[proto][export]") {
     ProtoFixture fixture;
     const json out = fixture.run();
 
-    // Pro::AmmoData calls these damageModifier/damageResistModifier/damageTypeModifier; the engine
+    // Pro::AmmoData calls these armorClassModifier/damageResistModifier/damageDivisor; FISSION
     // reads AC adjust, DR adjust, damage multiplier and divisor.
     CHECK(protoByPid(out, 3)["ammo"]
         == json({ { "caliber", { { "id", 8 }, { "name", "10mm" } } }, { "quantity", 24 }, { "acModifier", -10 },

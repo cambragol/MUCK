@@ -34,10 +34,10 @@ public:
 private:
     void initUI();
     std::string processCommandLineArgs();
-    void checkDataConfiguration();
+    void checkDataConfiguration(bool standaloneEnvironmentRelevant = true);
     bool showStartupSettingsDialog();
     bool hasEssentialGameData() const;
-    void loadDataPaths();
+    void loadDataPaths(bool includeStandaloneSources = true);
 
     std::unique_ptr<QApplication> _qtApp;
     std::shared_ptr<Settings> _settings;

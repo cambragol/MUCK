@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kFormatId = "muck-fission-proto-project";
-constexpr unsigned kSchemaVersion = 2;
+constexpr unsigned kSchemaVersion = 4;
 
 struct ProtoTypePath {
     FissionProtoType type;
@@ -49,6 +49,38 @@ bool readString(const Json& object, const char* key, std::string& value)
         return false;
     }
     value = it->get<std::string>();
+    return true;
+}
+
+bool readBool(const Json& object, const char* key, bool& value)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_boolean()) {
+        return false;
+    }
+    value = it->get<bool>();
+    return true;
+}
+
+bool readUInt32(const Json& object, const char* key, std::uint32_t& value)
+{
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number_integer()) {
+        return false;
+    }
+    if (it->is_number_unsigned()) {
+        const auto raw = it->get<std::uint64_t>();
+        if (raw > std::numeric_limits<std::uint32_t>::max()) {
+            return false;
+        }
+        value = static_cast<std::uint32_t>(raw);
+        return true;
+    }
+    const auto raw = it->get<std::int64_t>();
+    if (raw < 0 || static_cast<std::uint64_t>(raw) > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
+    value = static_cast<std::uint32_t>(raw);
     return true;
 }
 
@@ -97,14 +129,14 @@ Json serializeProtoProject(const FissionProtoProject& protoProject)
         if (!proto.sourceKey.empty()) {
             item["sourceKey"] = proto.sourceKey;
         }
-        Json overrides = Json::object();
-        overrides["fid"] = proto.overrides.fid ? Json(*proto.overrides.fid) : Json(nullptr);
-        overrides["inventoryFid"] = proto.overrides.inventoryFid ? Json(*proto.overrides.inventoryFid) : Json(nullptr);
-        overrides["aiPacket"] = proto.overrides.aiPacket ? Json(*proto.overrides.aiPacket) : Json(nullptr);
-        overrides["script"] = proto.overrides.script ? Json(*proto.overrides.script) : Json(nullptr);
-        overrides["maleFid"] = proto.overrides.maleFid ? Json(*proto.overrides.maleFid) : Json(nullptr);
-        overrides["femaleFid"] = proto.overrides.femaleFid ? Json(*proto.overrides.femaleFid) : Json(nullptr);
-        item["overrides"] = std::move(overrides);
+        if (proto.omittedScript) {
+            Json omitted = Json::object();
+            omitted["sourceIndex"] = proto.omittedScript->sourceIndex;
+            omitted["sourceName"] = proto.omittedScript->sourceName;
+            omitted["sourceAvailable"] = proto.omittedScript->sourceAvailable;
+            omitted["reason"] = proto.omittedScript->reason;
+            item["omittedScript"] = std::move(omitted);
+        }
         root["prototypes"].push_back(std::move(item));
     }
     return root;
@@ -120,13 +152,16 @@ bool deserializeProtoProject(const Json& root, FissionProtoProject& result, std:
     const auto version = root.find("schemaVersion");
     const auto prototypes = root.find("prototypes");
     bool supportedVersion = false;
+    unsigned schemaVersion = 0;
     if (version != root.end() && version->is_number_integer()) {
         if (version->is_number_unsigned()) {
             const std::uint64_t value = version->get<std::uint64_t>();
-            supportedVersion = value == 1 || value == kSchemaVersion;
+            supportedVersion = value >= 1 && value <= kSchemaVersion;
+            if (supportedVersion) schemaVersion = static_cast<unsigned>(value);
         } else {
             const std::int64_t value = version->get<std::int64_t>();
-            supportedVersion = value == 1 || value == kSchemaVersion;
+            supportedVersion = value >= 1 && value <= kSchemaVersion;
+            if (supportedVersion) schemaVersion = static_cast<unsigned>(value);
         }
     }
     if (format == root.end() || !format->is_string() || format->get<std::string>() != kFormatId
@@ -136,6 +171,7 @@ bool deserializeProtoProject(const Json& root, FissionProtoProject& result, std:
     }
 
     FissionProtoProject parsed;
+    parsed.needsLegacyMigration = schemaVersion <= 3;
     for (const Json& item : *prototypes) {
         if (!item.is_object()) {
             setError(error, "Invalid prototype definition in FISSION prototype metadata");
@@ -178,16 +214,44 @@ bool deserializeProtoProject(const Json& root, FissionProtoProject& result, std:
             }
         }
 
-        const auto overrides = item.find("overrides");
-        if (overrides == item.end() || !overrides->is_object()
-            || !readInt(*overrides, "fid", proto.overrides.fid)
-            || !readInt(*overrides, "inventoryFid", proto.overrides.inventoryFid)
-            || !readInt(*overrides, "aiPacket", proto.overrides.aiPacket)
-            || !readInt(*overrides, "script", proto.overrides.script)
-            || !readInt(*overrides, "maleFid", proto.overrides.maleFid)
-            || !readInt(*overrides, "femaleFid", proto.overrides.femaleFid)) {
-            setError(error, "Invalid prototype overrides in FISSION prototype metadata");
+        if (schemaVersion >= 3) {
+            const auto omitted = item.find("omittedScript");
+            if (omitted != item.end()) {
+                if (!omitted->is_object()) {
+                    setError(error, "Invalid omitted script dependency in FISSION prototype metadata");
+                    return false;
+                }
+                FissionProtoScriptOmission omission;
+                if (!readUInt32(*omitted, "sourceIndex", omission.sourceIndex)
+                    || !readString(*omitted, "sourceName", omission.sourceName)
+                    || !readBool(*omitted, "sourceAvailable", omission.sourceAvailable)
+                    || !readString(*omitted, "reason", omission.reason)) {
+                    setError(error, "Invalid omitted script dependency details in FISSION prototype metadata");
+                    return false;
+                }
+                proto.omittedScript = std::move(omission);
+            }
+        }
+
+        // Schema versions 1-3 stored authoring values as FISSION list overrides.
+        // Keep them only long enough for the project dialog to materialize them
+        // into the prototype's native .pro fields. Schema v4 has no such data.
+        if (schemaVersion >= 4 && item.contains("overrides")) {
+            setError(error, "Schema v4 FISSION prototype metadata cannot contain list overrides");
             return false;
+        }
+        if (schemaVersion <= 3) {
+            const auto overrides = item.find("overrides");
+            if (overrides == item.end() || !overrides->is_object()
+                || !readInt(*overrides, "fid", proto.legacyProperties.fid)
+                || !readInt(*overrides, "inventoryFid", proto.legacyProperties.inventoryFid)
+                || !readInt(*overrides, "aiPacket", proto.legacyProperties.aiPacket)
+                || !readInt(*overrides, "script", proto.legacyProperties.script)
+                || !readInt(*overrides, "maleFid", proto.legacyProperties.maleFid)
+                || !readInt(*overrides, "femaleFid", proto.legacyProperties.femaleFid)) {
+                setError(error, "Invalid legacy prototype overrides in FISSION prototype metadata");
+                return false;
+            }
         }
         parsed.prototypes.push_back(std::move(proto));
     }
@@ -381,7 +445,14 @@ std::optional<FissionProtoProject> FissionProtoProjectStore::load(const Project&
     if (!deserializeProtoProject(json, result, error)) {
         return std::nullopt;
     }
-    const auto issues = validateFissionProtoProject(project.descriptor(), result);
+    // Legacy properties are intentionally retained during load so the object
+    // manager can materialize them into native .pro fields. Validate the normal
+    // project model without treating those migration-only values as authored data.
+    FissionProtoProject validationProject = result;
+    for (FissionProtoDefinition& definition : validationProject.prototypes) {
+        definition.legacyProperties = {};
+    }
+    const auto issues = validateFissionProtoProject(project.descriptor(), validationProject);
     if (!issues.empty()) {
         setError(error, issues.front().field + ": " + issues.front().message);
         return std::nullopt;

@@ -10,7 +10,7 @@ namespace geck {
  * Handles weapon-specific fields including:
  * - Animation, damage (min/max), damage type
  * - AP costs and ranges for primary/secondary attacks
- * - Minimum strength, critical fail chance
+ * - Minimum strength and critical-failure table index
  * - Perk, burst rounds, ammo information
  * - AI Priority calculation
  */
@@ -52,7 +52,6 @@ private:
     QSpinBox* _weaponAmmoPIDEdit;
     QSpinBox* _weaponAmmoCapacityEdit;
     QSpinBox* _weaponSoundIdEdit;
-    QCheckBox* _weaponEnergyWeaponCheck;
     QLabel* _weaponAIPriorityLabel;
 
     // Data

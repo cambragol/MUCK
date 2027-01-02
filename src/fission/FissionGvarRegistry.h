@@ -16,7 +16,7 @@ namespace geck::fission {
 struct FissionGvarEntry {
     int index = -1;
     std::string modName;
-    std::string symbol; // Empty for vanilla entries: FISSION loads only their values and positions.
+    std::string symbol; // Vanilla symbols are populated only when the source enum count is known.
     int defaultValue = 0;
     bool vanilla = false;
     std::filesystem::path sourcePath;

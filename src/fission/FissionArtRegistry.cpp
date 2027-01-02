@@ -4,6 +4,8 @@
 #include "resource/DataFileSystem.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdlib>
 #include <cctype>
 #include <limits>
 #include <sstream>
@@ -85,6 +87,84 @@ std::string trim(std::string_view value)
     }
     const auto last = value.find_last_not_of(" \t\r\n\f\v");
     return std::string(value.substr(first, last - first + 1));
+}
+
+bool parseInt(std::string_view text, int& value)
+{
+    const std::string trimmed = trim(text);
+    if (trimmed.empty()) {
+        return false;
+    }
+    const char* begin = trimmed.data();
+    char* end = nullptr;
+    errno = 0;
+    const long parsed = std::strtol(begin, &end, 10);
+    if (errno != 0 || end == begin || *end != '\0'
+        || parsed < std::numeric_limits<int>::min() || parsed > std::numeric_limits<int>::max()) {
+        return false;
+    }
+    value = static_cast<int>(parsed);
+    return true;
+}
+
+void parseHeadMetadata(std::string_view line, FissionArtEntry& entry)
+{
+    const std::size_t comma1 = line.find(',');
+    if (comma1 == std::string_view::npos) {
+        return;
+    }
+    const std::size_t comma2 = line.find(',', comma1 + 1);
+    const std::size_t comma3 = comma2 == std::string_view::npos
+        ? std::string_view::npos : line.find(',', comma2 + 1);
+    if (comma2 == std::string_view::npos || comma3 == std::string_view::npos) {
+        return;
+    }
+
+    (void)parseInt(line.substr(comma1 + 1, comma2 - comma1 - 1), entry.goodFidgetCount);
+    (void)parseInt(line.substr(comma2 + 1, comma3 - comma2 - 1), entry.neutralFidgetCount);
+
+    const std::string_view afterBad = line.substr(comma3 + 1);
+    const std::size_t tokenStart = afterBad.find_first_of(" \t\r\n\f\v");
+    if (tokenStart == std::string_view::npos) {
+        (void)parseInt(afterBad, entry.badFidgetCount);
+        return;
+    }
+    (void)parseInt(afterBad.substr(0, tokenStart), entry.badFidgetCount);
+
+    std::string_view rest = afterBad.substr(tokenStart);
+    bool haveScript = false;
+    while (!rest.empty()) {
+        const std::size_t first = rest.find_first_not_of(" \t\r\n\f\v");
+        if (first == std::string_view::npos) {
+            break;
+        }
+        rest.remove_prefix(first);
+        const std::size_t end = rest.find_first_of(" \t\r\n\f\v");
+        const std::string_view token = rest.substr(0, end);
+        const std::size_t equals = token.find('=');
+        if (equals != std::string_view::npos) {
+            const std::string_view key = token.substr(0, equals);
+            const std::string_view value = token.substr(equals + 1);
+            if (key == "npc_script") {
+                entry.npcScript = std::string(value);
+                haveScript = !entry.npcScript.empty();
+            } else if (haveScript && key == "bg_gvar") {
+                int parsed = 0;
+                if (parseInt(value, parsed)) {
+                    entry.backgroundGvarIndex = parsed;
+                }
+            } else if (haveScript && key == "background") {
+                int parsed = 0;
+                if (parseInt(value, parsed)) {
+                    entry.staticBackgroundIndex = parsed;
+                }
+            }
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        rest.remove_prefix(end);
+    }
 }
 
 const ArtCategoryInfo* categoryForPath(const std::filesystem::path& path)
@@ -319,10 +399,14 @@ FissionArtRegistryReport FissionArtRegistry::rebuild(const resource::DataFileSys
             entry.listPath = listFile.path;
             entry.sourceMount = listFile.sourceMount;
             entry.sourceLabel = listFile.sourceLabel;
+            if (entry.type == ArtType::HEAD) {
+                parseHeadMetadata(line, entry);
+            }
 
             CategoryEntries& categoryEntries = rebuiltEntries[categoryIndex(entry.type)];
             const auto existing = categoryEntries.find(index);
-            if (existing != categoryEntries.end()) {
+            if (existing != categoryEntries.end()
+                && lowerAscii(existing->second.assetBaseName) != lowerAscii(entry.assetBaseName)) {
                 FissionArtCollision collision;
                 collision.type = entry.type;
                 collision.index = index;

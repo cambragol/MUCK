@@ -1,10 +1,12 @@
 #include "ProArmorWidget.h"
 #include <algorithm>
+#include <limits>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QFont>
+#include <climits>
 #include "resource/GameResources.h"
 #include "ui/dialogs/FrmSelectorDialog.h"
 #include "ui/theme/ThemeManager.h"
@@ -49,7 +51,7 @@ void ProArmorWidget::setupUI() {
     acGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
     QFormLayout* acLayout = createStandardFormLayout();
 
-    _armorClassEdit = createSpinBox(0, 999, "Armor Class - higher values provide better protection");
+    _armorClassEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION armor-class field");
     connect(_armorClassEdit, QOverload<int>::of(&QSpinBox::valueChanged),
         this, &ProArmorWidget::updateAIPriority);
     acLayout->addRow("Armor Class:", _armorClassEdit);
@@ -83,8 +85,8 @@ void ProArmorWidget::setupUI() {
         typeLabel->setFixedSize(ui::constants::sizes::WIDTH_TYPE_LABEL, ui::constants::sizes::HEIGHT_TYPE_LABEL);
         defenceLayout->addWidget(typeLabel, i + 1, 0);
 
-        _damageThresholdEdits[i] = createSpinBox(0, 999,
-            QString("Damage threshold against %1 damage").arg(damageTypes[i]));
+        _damageThresholdEdits[i] = createSpinBox(INT_MIN, INT_MAX,
+            QString("Raw FISSION damage threshold against %1 damage").arg(damageTypes[i]));
         _damageThresholdEdits[i]->setFixedWidth(ui::constants::sizes::WIDTH_INPUT_SMALL);
         connect(_damageThresholdEdits[i], QOverload<int>::of(&QSpinBox::valueChanged),
             this, &ProArmorWidget::updateAIPriority);
@@ -95,8 +97,8 @@ void ProArmorWidget::setupUI() {
         separator->setEnabled(false);
         defenceLayout->addWidget(separator, i + 1, 2);
 
-        _damageResistEdits[i] = createSpinBox(0, 100,
-            QString("Damage resistance against %1 damage").arg(damageTypes[i]));
+        _damageResistEdits[i] = createSpinBox(INT_MIN, INT_MAX,
+            QString("Raw FISSION damage resistance against %1 damage").arg(damageTypes[i]));
         _damageResistEdits[i]->setFixedWidth(ui::constants::sizes::WIDTH_INPUT_SMALL);
         connect(_damageResistEdits[i], QOverload<int>::of(&QSpinBox::valueChanged),
             this, &ProArmorWidget::updateAIPriority);
@@ -171,17 +173,13 @@ void ProArmorWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
     _armorFemaleFID = _armorData.armorFemaleFID;
 
     if (_armorClassEdit) {
-        _armorClassEdit->setValue(static_cast<int>(_armorData.armorClass));
+        _armorClassEdit->setValue(static_cast<int32_t>(_armorData.armorClass));
     }
 
     loadIntArrayToWidgets(_damageThresholdEdits, _armorData.damageThreshold, DAMAGE_TYPES_COUNT);
     loadIntArrayToWidgets(_damageResistEdits, _armorData.damageResist, DAMAGE_TYPES_COUNT);
 
-    if (_armorData.perk == UINT32_MAX) {
-        setComboValue(_armorPerkCombo, fallout::NO_ITEM_PERK);
-    } else {
-        setComboValue(_armorPerkCombo, static_cast<int>(_armorData.perk));
-    }
+    setComboValue(_armorPerkCombo, static_cast<int32_t>(_armorData.perk));
 
     updateAIPriority();
     updateArmorPreviews();
@@ -199,7 +197,7 @@ void ProArmorWidget::saveToPro(std::shared_ptr<Pro>& pro) {
     saveWidgetsToIntArray(_damageResistEdits, _armorData.damageResist, DAMAGE_TYPES_COUNT);
 
     int armorPerk = getComboValue(_armorPerkCombo, fallout::NO_ITEM_PERK);
-    _armorData.perk = armorPerk < 0 ? UINT32_MAX : static_cast<uint32_t>(armorPerk);
+    _armorData.perk = static_cast<uint32_t>(armorPerk);
 
     _armorData.armorMaleFID = _armorMaleFID;
     _armorData.armorFemaleFID = _armorFemaleFID;
@@ -262,25 +260,24 @@ void ProArmorWidget::updateArmorPreviews() {
 }
 
 int ProArmorWidget::calculateAIPriority() const {
-    int priority = 0;
+    int64_t priority = 0;
 
-    if (_armorClassEdit) {
+    if (_armorClassEdit)
         priority += _armorClassEdit->value();
-    }
 
     for (int i = 0; i < DAMAGE_TYPES_COUNT; ++i) {
-        if (_damageThresholdEdits[i]) {
+        if (_damageThresholdEdits[i])
             priority += _damageThresholdEdits[i]->value();
-        }
     }
 
     for (int i = 0; i < DAMAGE_TYPES_COUNT; ++i) {
-        if (_damageResistEdits[i]) {
+        if (_damageResistEdits[i])
             priority += _damageResistEdits[i]->value();
-        }
     }
 
-    return priority;
+    return static_cast<int>(std::clamp(priority,
+        static_cast<int64_t>(std::numeric_limits<int>::min()),
+        static_cast<int64_t>(std::numeric_limits<int>::max())));
 }
 
 void ProArmorWidget::onArmorMaleFidChangeRequested() {

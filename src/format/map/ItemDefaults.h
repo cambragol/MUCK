@@ -26,7 +26,7 @@ inline void applyItemDefaults(MapObject& object, const Pro& pro) {
             object.ammo = pro.miscData.charges;
             break;
         case Pro::ITEM_TYPE::KEY:
-            object.keycode = pro.keyData.keyId;
+            object.keycode = pro.keyData.keyCode;
             break;
         default:
             break;

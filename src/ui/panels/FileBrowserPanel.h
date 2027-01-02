@@ -16,6 +16,8 @@
 #include <QTimer>
 #include <QStandardItem>
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 #include <QMenu>
@@ -93,6 +95,7 @@ private:
     std::shared_ptr<resource::GameResources> _resources;
     std::vector<std::filesystem::path> _nativeDirectories;
     std::filesystem::path _projectRoot;
+    std::vector<std::filesystem::path> _baseGameDataPaths;
     std::vector<std::string> _projectDependencies;
 };
 
@@ -165,9 +168,18 @@ public:
     // Search and filtering
     void setSearchFilter(const QString& filter);
     void setFileTypeFilter(const QString& fileType);
-    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies, bool fissionModProject = false);
+    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies,
+        bool fissionModProject = false,
+        const std::vector<std::filesystem::path>& baseGameDataPaths = {});
     /// Use the same project-scoped external sources as the Object Palette.
     void setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager);
+    /// Restrict this VFB instance to direct-child FRMs in one FISSION art directory.
+    /// Registration mode uses Project + Target & Dependencies; import mode uses All Mounted Resources.
+    void setResourcePickerMode(const QString& resourceDirectory, bool allowExternalSources, bool allowImport,
+        const std::vector<std::string>& excludedAssetNames = {});
+    [[nodiscard]] std::optional<FileBrowserEntry> selectedResourceEntry() const;
+    /// Optional project-workspace boundary check used before a resource-picker import writes a file.
+    void setResourcePickerDestinationValidator(std::function<bool(const std::filesystem::path&)> validator);
 
 signals:
     void fileSelected(const QString& filePath);
@@ -263,8 +275,15 @@ private:
     QPushButton* _mountExternalButton = nullptr;
     QPushButton* _importButton = nullptr;
     bool _projectOnly = false;
+    bool _resourcePickerMode = false;
+    bool _resourcePickerAllowsExternal = false;
+    bool _resourcePickerAllowsImport = false;
+    QString _resourcePickerDirectory;
+    std::unordered_set<std::string> _resourcePickerExcludedNames;
+    std::function<bool(const std::filesystem::path&)> _resourcePickerDestinationValidator;
     resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
     std::filesystem::path _projectRoot;
+    std::vector<std::filesystem::path> _baseGameDataPaths;
     std::vector<std::string> _projectDependencies;
     bool _isFissionModProject = false;
 

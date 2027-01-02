@@ -3,6 +3,8 @@
 #include <QContextMenuEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QFont>
+#include <QFontMetrics>
 
 #include <algorithm>
 
@@ -20,13 +22,13 @@ namespace {
     constexpr int REPLY_TOP = 10;
     constexpr int REPLY_RIGHT = 374;
     constexpr int REPLY_BOTTOM = 58;
-    // the option box (GAME_DIALOG_OPTIONS_WINDOW_*): its text from 5 to 388 across, 5 to 112 down
+    // the option box (GAME_DIALOG_OPTIONS_WINDOW_*): its text from 5 to 388 across, 15 to 112 down
     // (_gdProcessUpdate), each option "N. " numbered (sfall's NumbersInDialogue) and 2 pixels apart
     constexpr int OPTIONS_X = 127;
-    constexpr int OPTIONS_Y = 335;
+    constexpr int OPTIONS_Y = 325;
     constexpr int OPTION_LEFT = 5;
     constexpr int OPTION_RIGHT = 388;
-    constexpr int OPTION_TOP = 5;
+    constexpr int OPTION_TOP = 15;
     constexpr int OPTION_BOTTOM = 112;
 
 } // namespace
@@ -42,7 +44,28 @@ void DialogueScreenWidget::setArt(const QImage& screen, const Font& font, const 
     _font = font;
     _font.sheet = font.sheet.convertToFormat(QImage::Format_ARGB32);
     _colors = colors;
+    _fallbackPreview = screen.isNull();
     _tinted.clear();
+    layoutOptions();
+    update();
+}
+
+void DialogueScreenWidget::setFallbackPreview() {
+    _fallbackPreview = true;
+    _font.maxHeight = 14;
+    _font.lineSpacing = 3;
+    _font.cellWidth = 0;
+    _font.letterSpacing = 0;
+    _font.wordSpacing = 8;
+    _font.widths.clear();
+    _colors = {
+        { "text", QColor(192, 205, 174) },
+        { "hover", QColor(255, 234, 160) },
+        { "good", QColor(130, 178, 245) },
+        { "good_hover", QColor(220, 190, 255) },
+        { "bad", QColor(224, 132, 116) },
+        { "bad_hover", QColor(255, 190, 170) },
+    };
     layoutOptions();
     update();
 }
@@ -78,6 +101,10 @@ void DialogueScreenWidget::setOptions(const QList<Option>& options) {
 }
 
 int DialogueScreenWidget::textWidth(const QString& text) const {
+    if (_font.sheet.isNull()) {
+        QFont font(QStringLiteral("Courier New"), 10, QFont::Bold);
+        return QFontMetrics(font).horizontalAdvance(text);
+    }
     int width = 0;
     const QByteArray bytes = text.toLatin1();
     for (const char c : bytes) {
@@ -159,6 +186,11 @@ const QImage& DialogueScreenWidget::tinted(const QColor& colour) const {
 
 void DialogueScreenWidget::drawText(QImage& image, int x, int y, const QString& text, const QColor& colour) const {
     if (_font.sheet.isNull()) {
+        QPainter painter(&image);
+        QFont font(QStringLiteral("Courier New"), 10, QFont::Bold);
+        painter.setFont(font);
+        painter.setPen(colour);
+        painter.drawText(x, y + QFontMetrics(font).ascent(), text);
         return;
     }
     const QImage& sheet = tinted(colour);
@@ -181,15 +213,25 @@ void DialogueScreenWidget::drawText(QImage& image, int x, int y, const QString& 
 
 QImage DialogueScreenWidget::render() const {
     QImage image(SCREEN_W, SCREEN_H, QImage::Format_ARGB32);
-    image.fill(Qt::black);
+    image.fill(_fallbackPreview ? QColor(12, 16, 15) : Qt::black);
     QPainter painter(&image);
+    if (_fallbackPreview) {
+        painter.fillRect(QRect(12, 12, 616, 456), QColor(30, 35, 31));
+        painter.setPen(QPen(QColor(115, 126, 101), 2));
+        painter.drawRect(QRect(18, 18, 604, 444));
+        painter.setPen(QPen(QColor(66, 79, 65), 1));
+        painter.drawRect(QRect(HEAD_RECT.left() - 5, HEAD_RECT.top() - 5, HEAD_RECT.width() + 10, HEAD_RECT.height() + 10));
+        painter.drawRect(QRect(REPLY_X - 8, REPLY_Y - 7, 395, 75));
+        painter.drawRect(QRect(OPTIONS_X - 8, OPTIONS_Y - 7, 405, 135));
+        painter.setPen(QColor(135, 154, 119));
+        painter.setFont(QFont(QStringLiteral("Courier New"), 9, QFont::Bold));
+        painter.drawText(QRect(28, 26, 584, 22), Qt::AlignCenter, QStringLiteral("FISSION DIALOGUE PREVIEW"));
+    }
     if (!_screen.isNull()) {
         painter.drawImage(0, 0, _screen);
     }
     if (!_backdrop.isNull()) {
         painter.drawImage(HEAD_RECT.topLeft(), _backdrop);
-    } else {
-        painter.fillRect(HEAD_RECT, QColor(24, 22, 18));
     }
     if (!_head.isNull()) {
         painter.drawImage(HEAD_RECT.topLeft(), _head);
@@ -197,6 +239,10 @@ QImage DialogueScreenWidget::render() const {
         // no head: the game shows the speaker on the map; here, the critter itself, standing in the middle
         const QImage big = _critter.scaled(_critter.size() * 2, Qt::KeepAspectRatio, Qt::FastTransformation);
         painter.drawImage(HEAD_RECT.center().x() - big.width() / 2, HEAD_RECT.bottom() - big.height() - 20, big);
+    } else if (_fallbackPreview) {
+        painter.setPen(QColor(91, 107, 86));
+        painter.setFont(QFont(QStringLiteral("Courier New"), 12, QFont::Bold));
+        painter.drawText(HEAD_RECT, Qt::AlignCenter, QStringLiteral("TALKING HEAD / BACKGROUND"));
     }
     painter.end();
     const int lineHeight = _font.maxHeight + _font.lineSpacing;
@@ -206,7 +252,7 @@ QImage DialogueScreenWidget::render() const {
             if (y + lineHeight > REPLY_Y + REPLY_BOTTOM) {
                 break;
             }
-            drawText(image, REPLY_X + REPLY_LEFT, y, line, _colors.value("text", Qt::green));
+            drawText(image, REPLY_X + REPLY_LEFT, y, line, _colors.value("reply", _colors.value("text", Qt::green)));
             y += lineHeight;
         }
     }

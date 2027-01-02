@@ -24,6 +24,7 @@ class QTimer;
 
 namespace geck {
 
+namespace project { class Project; }
 class EditorWidget;
 
 /// "Fill Selection…": a one-shot procedural area fill over the current selection (no EditorMode).
@@ -37,7 +38,7 @@ class FillDialog : public QDialog {
     Q_OBJECT
 
 public:
-    explicit FillDialog(EditorWidget& editor, QWidget* parent = nullptr);
+    explicit FillDialog(EditorWidget& editor, QWidget* parent = nullptr, const project::Project* projectContext = nullptr);
     ~FillDialog() override;
 
     /// The selected script's controls as the script receives them (key -> value).
@@ -60,6 +61,7 @@ private:
     // deleteLater()'d while this dialog's nested event loop runs; QPointer auto-nulls on its
     // destruction, so every use is guarded rather than dangling.
     QPointer<EditorWidget> _editor;
+    const project::Project* _projectContext = nullptr;
     EditArea _area; ///< the fill target, snapshotted from the selection at construction
 
     QListWidget* _browser = nullptr;

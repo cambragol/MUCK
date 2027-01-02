@@ -310,8 +310,8 @@ void MapWriter::writeObject(const MapObject& object) {
 
             uint32_t subtype_id = pro->objectSubtypeId();
             switch (static_cast<Pro::SCENERY_TYPE>(subtype_id)) {
-                case Pro::SCENERY_TYPE::LADDER_TOP:
-                case Pro::SCENERY_TYPE::LADDER_BOTTOM:
+                case Pro::SCENERY_TYPE::LADDER_DOWN:
+                case Pro::SCENERY_TYPE::LADDER_UP:
                     if (_mapVersion == 19) {
                         utils.writeBE32(object.elevhex); // Fallout 1: destination only
                         break;

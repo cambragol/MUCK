@@ -152,6 +152,23 @@ QStringList critterBodyTypes(resource::GameResources& resources) {
     return requireProtoEnumNames(resources, fallout::BodyType::Biped, "proto.msg body type");
 }
 
+QVector<EnumOption> critterKillTypes(resource::GameResources& resources) {
+    std::vector<MessageEnumSpec> specs;
+    specs.reserve(19);
+    for (int value = 0; value < 19; ++value) {
+        specs.push_back({ value, 1450 + value });
+    }
+
+    QVector<EnumOption> options;
+    options.append({ -1, QStringLiteral("None") });
+    const auto values = requireMessageOptions(ProHelper::protoMsgFile(resources), specs, "proto.msg critter kill type");
+    const auto named = toEnumOptions(values);
+    for (const auto& value : named) {
+        options.append(value);
+    }
+    return options;
+}
+
 QStringList sceneryTypes(resource::GameResources& resources) {
     return requireProtoEnumNames(resources, fallout::SceneryType::Door, "proto.msg scenery");
 }

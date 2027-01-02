@@ -8,7 +8,7 @@ namespace geck {
  * @brief Widget for editing Container and Key type PRO files
  *
  * Handles both:
- * - Container-specific fields: max size, flags (Use, UseOn, Look, Talk, Pickup)
+ * - Container-specific fields: max size and ground-level magic-hands animation
  * - Key-specific fields: key ID
  *
  * Uses two-column layout for containers, single field for keys
@@ -33,10 +33,10 @@ private:
 
     // UI controls - Container
     QSpinBox* _containerMaxSizeEdit;
-    QCheckBox* _containerFlagChecks[5]; // Use, UseOn, Look, Talk, Pickup
+    QCheckBox* _groundMagicHandsCheck;
 
     // UI controls - Key
-    QSpinBox* _keyIdEdit;
+    QSpinBox* _keyCodeEdit;
 
     // Data
     ProContainerData _containerData;
@@ -46,8 +46,6 @@ private:
     bool _isContainer;
     bool _isKey;
 
-    // Constants
-    static constexpr int NUM_CONTAINER_FLAGS = 5;
 };
 
 } // namespace geck

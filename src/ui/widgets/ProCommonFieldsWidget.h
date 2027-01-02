@@ -27,14 +27,8 @@ namespace resource {
 /**
  * @brief Reusable widget for editing PRO file common fields
  *
- * This widget handles the 56-byte common header that appears in all PRO file types:
- * - ObjectType & ObjectID (PID) - 4 bytes
- * - TextID (Message ID) - 4 bytes
- * - FrmType & FrmID (FID) - 4 bytes
- * - Light Radius - 4 bytes
- * - Light Intensity - 4 bytes
- * - Flags - 4 bytes (+ extended flags)
- * - Additional common item fields (when applicable)
+ * This widget edits shared FISSION PRO header fields plus ITEM-only common fields.
+ * Type-specific fields are handled by the corresponding ProTabWidget.
  *
  */
 class ProCommonFieldsWidget : public QWidget {
@@ -72,13 +66,7 @@ public:
      */
     void setItemFieldsVisible(bool isItem);
 
-    // UI Constants (Data Type Limits and Documented Game Limits Only)
-    static constexpr int MAX_PID_VALUE = 0x5FFFFFF;    // 24-bit object ID
-    static constexpr int MAX_FID_VALUE = 0xFFFFFF;     // 24-bit frame ID
-    static constexpr int MAX_LIGHT_RADIUS = 8;         // Wiki: "0..8 (hexes)"
-    static constexpr int MAX_LIGHT_INTENSITY = 65536;  // Wiki: "0..65536 (0x0000FFFF)"
-    static constexpr int MAX_FLAGS_VALUE = 0xFFFFFFFF; // 32-bit flags
-    static constexpr int MAX_SOUND_ID = 255;           // 8-bit sound ID
+    static constexpr int MAX_SOUND_ID = 255; // 8-bit sound ID
 
 signals:
     /**
@@ -118,13 +106,14 @@ private:
     // Basic Fields (PID moved to main dialog)
 
     // Lighting Fields
+    QLabel* _lightRadiusLabel;
     QSpinBox* _lightRadiusEdit;
+    QLabel* _lightIntensityLabel;
     QSpinBox* _lightIntensityEdit;
 
     // Object Flags (core engine flags)
     QCheckBox* _flatCheck;        // 0x00000008 - Flat (rendered with tiles)
     QCheckBox* _noBlockCheck;     // 0x00000010 - NoBlock (doesn't block movement)
-    QCheckBox* _lightingCheck;    // 0x00000020 - Has lighting
     QCheckBox* _multiHexCheck;    // 0x00000800 - MultiHex (occupies multiple hexes)
     QCheckBox* _noHighlightCheck; // 0x00001000 - No Highlight
     QCheckBox* _transRedCheck;    // 0x00004000 - Red transparency
@@ -133,23 +122,33 @@ private:
     QCheckBox* _transGlassCheck;  // 0x00020000 - Glass transparency
     QCheckBox* _transSteamCheck;  // 0x00040000 - Steam transparency
     QCheckBox* _transEnergyCheck; // 0x00080000 - Energy transparency
+    QCheckBox* _wallTransEndCheck; // 0x10000000 - End wall transparency
     QCheckBox* _lightThruCheck;   // 0x20000000 - Light passes through
     QCheckBox* _shootThruCheck;   // 0x80000000 - Can shoot through
 
-    // Extended Flags (modding/extended features)
+    // Item extended flags and attack-mode animation nibbles.
     QSpinBox* _animationPrimaryEdit;   // Primary attack animation (bits 0-3)
     QSpinBox* _animationSecondaryEdit; // Secondary attack animation (bits 4-7)
+    QCheckBox* _bigGunCheck;
+    QCheckBox* _twoHandedCheck;
+    QCheckBox* _canUseCheck;
+    QCheckBox* _canUseOnCheck;
+    QCheckBox* _canTalkToCheck;
+    QCheckBox* _canPickUpCheck;
+    QCheckBox* _hiddenItemCheck;
 
     // Item-specific Common Fields (only for item types)
     QSpinBox* _sidEdit;           // Script ID
     QComboBox* _materialCombo;    // Material type
-    QSpinBox* _containerSizeEdit; // Container/inventory size
+    QSpinBox* _itemSizeEdit;      // FISSION common item size field
     QSpinBox* _weightEdit;        // Weight (pounds * 16)
     QSpinBox* _basePriceEdit;     // Base price in caps
     QSpinBox* _soundIdEdit;       // Sound effect ID
 
     // Data storage
     std::shared_ptr<Pro> _pro;
+    uint32_t _originalObjectFlags = 0;
+    uint32_t _originalExtendedFlags = 0;
     resource::GameResources& _resources;
 };
 

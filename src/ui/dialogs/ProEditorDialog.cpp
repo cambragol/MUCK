@@ -7,6 +7,7 @@
 #include "ui/widgets/pro/ProCritterWidget.h"
 #include "ui/widgets/pro/ProDrugWidget.h"
 #include "ui/widgets/pro/ProMiscItemWidget.h"
+#include "ui/widgets/pro/ProMiscObjectWidget.h"
 #include "ui/widgets/pro/ProSceneryWidget.h"
 #include "ui/widgets/pro/ProTabWidget.h"
 #include "ui/widgets/pro/ProTileWidget.h"
@@ -14,6 +15,7 @@
 #include "ui/widgets/pro/ProWeaponWidget.h"
 
 #include <QMessageBox>
+#include <QTimer>
 #include <QFileDialog>
 #include <filesystem>
 #include <algorithm>
@@ -38,6 +40,7 @@ struct ProjectProContext {
     QString displayName;
     QString description;
     bool registeredProjectObject = false;
+    bool legacyPropertiesNeedMigration = false;
 };
 
 std::optional<ProjectProContext> resolveProjectProContext(
@@ -140,6 +143,13 @@ std::optional<ProjectProContext> resolveProjectProContext(
         context.displayName = QString::fromStdString(definition.displayName);
         context.description = QString::fromStdString(definition.description);
         context.registeredProjectObject = true;
+        context.legacyPropertiesNeedMigration = protoProject->needsLegacyMigration
+            && (definition.legacyProperties.fid.has_value()
+                || definition.legacyProperties.inventoryFid.has_value()
+                || definition.legacyProperties.aiPacket.has_value()
+                || definition.legacyProperties.script.has_value()
+                || definition.legacyProperties.maleFid.has_value()
+                || definition.legacyProperties.femaleFid.has_value());
         break;
     }
 
@@ -161,6 +171,14 @@ ProEditorDialog::ProEditorDialog(resource::GameResources& resources, std::shared
     _projectSavePath = projectContext->savePath;
     spdlog::debug("ProEditorDialog: Project-owned PRO will save directly to '{}'",
         _projectSavePath.string());
+    if (projectContext->legacyPropertiesNeedMigration) {
+        QMessageBox::warning(this, tr("Project Migration Required"),
+            tr("This prototype has properties stored in an older MUCK project format. "
+               "Open Project > Objects first so MUCK can move those values into the .pro file, "
+               "then reopen this editor."));
+        QTimer::singleShot(0, this, [this] { reject(); });
+        return;
+    }
     if (projectContext->registeredProjectObject) {
         _projectObjectMode = true;
         _projectDisplayName = projectContext->displayName;
@@ -190,7 +208,6 @@ ProEditorDialog::ProEditorDialog(
     , _infoPanelWidget(nullptr)
     , _previewPanelWidget(nullptr)
     , _commonTab(nullptr)
-    , _miscTab(nullptr)
     , _commonFieldsWidget(nullptr)
     , _typeSpecificWidget(nullptr)
     , _pro(std::move(pro))
@@ -304,13 +321,9 @@ void ProEditorDialog::setupMiscTab() {
     if (!_pro || _pro->type() != Pro::OBJECT_TYPE::MISC)
         return;
 
-    _miscTab = new QWidget();
-    QVBoxLayout* layout = new QVBoxLayout(_miscTab);
-    layout->setContentsMargins(ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN);
-    layout->setSpacing(ui::constants::SPACING_FORM);
-    layout->addStretch();
-
-    _tabWidget->addTab(_miscTab, "Misc");
+    _typeSpecificWidget = new ProMiscObjectWidget(_resources, this);
+    registerTypeSpecificWidget(_typeSpecificWidget);
+    _tabWidget->addTab(_typeSpecificWidget, _typeSpecificWidget->getTabLabel());
 }
 
 ProTabWidget* ProEditorDialog::createTypeSpecificWidget() {
@@ -475,6 +488,46 @@ bool ProEditorDialog::saveProjectProFile() {
 }
 
 void ProEditorDialog::onAccept() {
+    if (auto* miscWidget = qobject_cast<ProMiscObjectWidget*>(_typeSpecificWidget);
+        miscWidget != nullptr && !miscWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(miscWidget);
+        QMessageBox::warning(this, tr("Invalid Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the MISC extended-flags field."));
+        return;
+    }
+
+    if (auto* critterWidget = qobject_cast<ProCritterWidget*>(_typeSpecificWidget);
+        critterWidget != nullptr && !critterWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(critterWidget);
+        QMessageBox::warning(this, tr("Invalid Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the CRITTER extended-flags field."));
+        return;
+    }
+
+    if (auto* sceneryWidget = qobject_cast<ProSceneryWidget*>(_typeSpecificWidget);
+        sceneryWidget != nullptr && !sceneryWidget->hasValidFlags()) {
+        _tabWidget->setCurrentWidget(sceneryWidget);
+        QMessageBox::warning(this, tr("Invalid Scenery Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the Scenery extended-flags and generic-flags fields."));
+        return;
+    }
+
+    if (auto* wallWidget = qobject_cast<ProWallWidget*>(_typeSpecificWidget);
+        wallWidget != nullptr && !wallWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(wallWidget);
+        QMessageBox::warning(this, tr("Invalid Wall Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the WALL extended-flags field."));
+        return;
+    }
+
+    if (auto* tileWidget = qobject_cast<ProTileWidget*>(_typeSpecificWidget);
+        tileWidget != nullptr && !tileWidget->hasValidExtendedFlags()) {
+        _tabWidget->setCurrentWidget(tileWidget);
+        QMessageBox::warning(this, tr("Invalid Tile Extended Flags"),
+            tr("Enter a hexadecimal value using one to eight digits for the TILE extended-flags field."));
+        return;
+    }
+
     saveProData();
 
     if (!_projectSavePath.empty()) {

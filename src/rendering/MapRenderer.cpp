@@ -271,7 +271,7 @@ namespace {
         bool flat = false;
         try {
             if (const Pro* pro = resources.loadPro(pid); pro != nullptr) {
-                flat = Pro::hasFlag(pro->header.flags, Pro::ObjectFlags::OBJECT_FLAT);
+                flat = Pro::hasFlag(pro->protoFlags(), Pro::ObjectFlags::OBJECT_FLAT);
             }
         } catch (const std::exception&) {
             // unknown proto -> treat as not flat, so it still shows

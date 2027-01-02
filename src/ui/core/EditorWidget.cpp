@@ -8,9 +8,12 @@
 #include "Application.h"
 #include "pattern/PatternLibrary.h"
 #include "pattern/PatternSerializer.h"
+#include "pattern/PatternProjectCompatibility.h"
+#include "project/Project.h"
 #include "scripting/MapScriptApi.h"
 #include <QAction>
 #include <QCursor>
+#include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
@@ -797,12 +800,63 @@ void EditorWidget::init() {
 }
 
 namespace {
-    // Load every *.json stamp under `dir`, keyed by pattern name. A file that fails to open or
-    // deserialize adds a diagnostic line rather than being silently skipped.
-    void loadStampsFromDir(const QString& dir, MapScriptApi& api, QStringList& notes) {
+    bool isSafeProjectPatternRoot(const project::Project& project) {
+        const std::filesystem::path editorRoot = project.workspace().editorDataPath();
+        const std::filesystem::path patternsRoot = editorRoot / "patterns";
+        if (!project.workspace().isSafeContentPath(patternsRoot)) {
+            return false;
+        }
+        std::error_code ec;
+        const auto canonicalEditorRoot = std::filesystem::canonical(editorRoot, ec);
+        if (ec) return false;
+        ec.clear();
+        const auto canonicalPatternsRoot = std::filesystem::weakly_canonical(patternsRoot, ec);
+        if (ec) return false;
+        const auto relative = canonicalPatternsRoot.lexically_relative(canonicalEditorRoot);
+        return relative.generic_string() == "patterns";
+    }
+
+    bool isSafeProjectPatternFile(const std::filesystem::path& path, const project::Project& project) {
+        if (!isSafeProjectPatternRoot(project)) return false;
+        const std::filesystem::path patternsRoot = project.workspace().editorDataPath() / "patterns";
+        std::error_code ec;
+        const auto canonicalPatternsRoot = std::filesystem::weakly_canonical(patternsRoot, ec);
+        if (ec) return false;
+        ec.clear();
+        const auto canonicalFile = std::filesystem::canonical(path, ec);
+        if (ec) return false;
+        const auto relative = canonicalFile.lexically_relative(canonicalPatternsRoot);
+        if (relative.empty() || relative.is_absolute()) return false;
+        for (const auto& part : relative) {
+            if (part == ".." || part == ".") return false;
+        }
+        return project.workspace().isSafeContentPath(canonicalFile);
+    }
+
+    QString stampSourceGameForFolder(const QString& folderName) {
+        const QString key = folderName.trimmed().toLower();
+        if (key == QStringLiteral("fallout 1") || key == QStringLiteral("fallout1")) return QStringLiteral("fallout1");
+        if (key == QStringLiteral("fallout 2") || key == QStringLiteral("fallout2")
+            || key == QStringLiteral("hoglord props")) return QStringLiteral("fallout2");
+        if (key == QStringLiteral("fallout sonora") || key == QStringLiteral("sonora")
+            || key == QStringLiteral("falloutsonora")) return QStringLiteral("sonora");
+        if (key == QStringLiteral("fallout nevada") || key == QStringLiteral("nevada")
+            || key == QStringLiteral("falloutnevada")) return QStringLiteral("nevada");
+        return {};
+    }
+
+    void loadStampsFromDir(const QString& dir, MapScriptApi& api, QStringList& notes,
+        const project::Project* projectContext = nullptr, resource::GameResources* projectResources = nullptr,
+        const QString& inferredSourceGame = {}, bool privateProjectLibrary = false) {
         QDirIterator it(dir, QStringList{ "*.json" }, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             const QString path = it.next();
+            if (privateProjectLibrary && projectContext != nullptr
+                && !isSafeProjectPatternFile(std::filesystem::path(path.toStdString()), *projectContext)) {
+                notes << QStringLiteral("project stamp library: skipped %1 because it resolves outside the private pattern folder")
+                    .arg(QFileInfo(path).fileName());
+                continue;
+            }
             QFile file(path);
             const QString shown = QFileInfo(path).fileName();
             if (!file.open(QIODevice::ReadOnly)) {
@@ -810,34 +864,81 @@ namespace {
                 continue;
             }
             QString error;
-            if (const auto loaded = pattern::PatternSerializer::deserialize(file.readAll(), &error)) {
-                const std::string name = loaded->name.empty() ? QFileInfo(file).baseName().toStdString() : loaded->name;
-                api.addStamp(name, *loaded);
-            } else {
+            auto loaded = pattern::PatternSerializer::deserialize(file.readAll(), &error);
+            if (!loaded) {
                 notes << QStringLiteral("stamp library: skipped %1 — %2").arg(shown, error);
+                continue;
             }
+
+            if (projectContext != nullptr) {
+                if (!loaded->origin && !inferredSourceGame.isEmpty()) {
+                    loaded->origin = pattern::PatternOrigin{ inferredSourceGame.toStdString(), {}, {}, {} };
+                }
+                const auto compatibility = pattern::checkProjectPatternCompatibility(
+                    *loaded, projectContext->descriptor());
+                if (!compatibility.compatible()) {
+                    notes << QStringLiteral("stamp library: skipped %1 for this project - %2")
+                        .arg(shown, QString::fromStdString(compatibility.message));
+                    continue;
+                }
+                const std::size_t missing = pattern::unavailableProjectPatternReferences(*loaded, *projectResources);
+                if (missing > 0) {
+                    notes << QStringLiteral("stamp library: skipped %1 - %2 resource reference(s) are unavailable in Project + Target & Dependencies")
+                        .arg(shown).arg(static_cast<qulonglong>(missing));
+                    continue;
+                }
+            }
+
+            const std::string name = loaded->name.empty() ? QFileInfo(file).baseName().toStdString() : loaded->name;
+            api.addStamp(name, std::move(*loaded));
         }
     }
 
-    // Two sources so bundled examples and a user's own captures both work: the library is scanned
-    // last, so a saved pattern overrides a bundled example of the same name.
-    std::string registerLibraryStamps(MapScriptApi& api) {
+    // Outside a project, preserve the legacy global library. In a project, only load stamps that
+    // prove their source namespace and project/dependency provenance, and whose every referenced
+    // prototype, art and tile exists in the project's effective resources. The project-private
+    // collection wins by name over global and bundled examples.
+    std::string registerLibraryStamps(MapScriptApi& api, resource::GameResources& resources,
+        const project::Project* projectContext) {
         QStringList notes;
         const QString bundled = QString::fromStdString((Application::getResourcesPath() / "scripts" / "stamps").string());
-        loadStampsFromDir(bundled, api, notes);
-        loadStampsFromDir(pattern::PatternLibrary::rootDir(), api, notes);
+        if (projectContext == nullptr) {
+            loadStampsFromDir(bundled, api, notes);
+            loadStampsFromDir(pattern::PatternLibrary::rootDir(), api, notes);
+        } else {
+            const QString targetSource = QString::fromUtf8(projectContext->targetProfile().sourceGameKey.data(),
+                static_cast<qsizetype>(projectContext->targetProfile().sourceGameKey.size())).toLower();
+            QDir bundledDirectory(bundled);
+            const QStringList sourceFolders = bundledDirectory.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+            for (const QString& folder : sourceFolders) {
+                const QString sourceGame = stampSourceGameForFolder(folder);
+                if (sourceGame.isEmpty() || sourceGame != targetSource) {
+                    continue;
+                }
+                loadStampsFromDir(bundledDirectory.filePath(folder), api, notes,
+                    projectContext, &resources, sourceGame);
+            }
+            loadStampsFromDir(pattern::PatternLibrary::rootDir(), api, notes, projectContext, &resources);
+            const QString projectPatterns = QString::fromStdString(
+                (projectContext->workspace().editorDataPath() / "patterns").string());
+            if (isSafeProjectPatternRoot(*projectContext)) {
+                loadStampsFromDir(projectPatterns, api, notes, projectContext, &resources, {}, true);
+            } else {
+                notes << QStringLiteral("project stamp library: private pattern path is not safe; project stamps were not loaded");
+            }
+        }
         return notes.join(QLatin1Char('\n')).toStdString();
     }
 } // namespace
 
 #ifdef GECK_SCRIPTING_ENABLED
-ScriptResult EditorWidget::runScript(const std::string& source) {
+ScriptResult EditorWidget::runScript(const std::string& source, const project::Project* projectContext) {
     if (!_session.map()) {
         return { false, "No map loaded", "" };
     }
     MapScriptApi api(_resources, _session.hexgrid(), _controller.commandController(), *_session.map(), _session.currentElevation());
     // so api:placeStamp(name, ...) finds the user's saved patterns; any unloadable file is reported.
-    const std::string stampNotes = registerLibraryStamps(api);
+    const std::string stampNotes = registerLibraryStamps(api, _resources, projectContext);
     LuaScriptRuntime runtime;
     // The console runs on the UI thread, so a runaway script would hang the editor: the fill
     // preview's safepoint watchdog, with a far more generous budget.
@@ -932,7 +1033,7 @@ bool EditorWidget::writeMapTo(const std::string& destination) {
 }
 
 void EditorWidget::openMap() {
-    QString mapPathQString = QtDialogs::openMapFile(this, "Choose Fallout 2 map to load");
+    QString mapPathQString = QtDialogs::openMapFile(this, "Choose map to load");
 
     if (mapPathQString.isEmpty()) {
         spdlog::debug("No map file selected");
@@ -2244,7 +2345,7 @@ void EditorWidget::reorderSelectedObjects(object_order::Step step) {
                 if (const Pro* pro = _resources.loadPro(o.pro_pid); pro != nullptr) {
                     const auto type = static_cast<Pro::SCENERY_TYPE>(pro->objectSubtypeId());
                     if (type == Pro::SCENERY_TYPE::DOOR || type == Pro::SCENERY_TYPE::STAIRS
-                        || type == Pro::SCENERY_TYPE::LADDER_BOTTOM || type == Pro::SCENERY_TYPE::LADDER_TOP) {
+                        || type == Pro::SCENERY_TYPE::LADDER_UP || type == Pro::SCENERY_TYPE::LADDER_DOWN) {
                         passages.insert(static_cast<int>(o.position));
                     }
                 }
@@ -2384,7 +2485,7 @@ void EditorWidget::reorderSelectedObjects(object_order::Step step) {
     try {
         if (const Pro* pro = _resources.loadPro(kBlockHexPid); pro != nullptr) {
             blockFid = static_cast<uint32_t>(pro->header.FID);
-            blockFlags = pro->header.flags;
+            blockFlags = pro->protoFlags();
         }
     } catch (const std::exception&) {
     }
@@ -3216,7 +3317,7 @@ bool EditorWidget::hasFillableSelection() const {
 
 #ifdef GECK_SCRIPTING_ENABLED
 ScriptResult EditorWidget::previewLuaFill(const EditArea& area, const std::string& source, uint32_t seed,
-    const std::map<std::string, std::string>& params) {
+    const std::map<std::string, std::string>& params, const project::Project* projectContext) {
     // A generous wall-clock cap for a live preview: long enough for a real procedural fill over a
     // large selection, short enough that an accidental infinite loop aborts instead of hanging the UI.
     constexpr unsigned FILL_SCRIPT_BUDGET_MS = 3000;
@@ -3228,7 +3329,7 @@ ScriptResult EditorWidget::previewLuaFill(const EditArea& area, const std::strin
     // Record into the plan sink instead of committing, so the script previews as a ghost and applies
     // as one undo entry; setArea/setSeed expose the selection and make api:rng reproducible.
     MapScriptApi api(_resources, _session.hexgrid(), _controller.commandController(), *_session.map(), _session.currentElevation());
-    registerLibraryStamps(api);
+    registerLibraryStamps(api, _resources, projectContext);
     api.setArea(&area);
     api.setPlanSink(&_fillPlan);
     api.setSeed(seed);

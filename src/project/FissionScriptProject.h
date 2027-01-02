@@ -2,6 +2,7 @@
 
 #include "project/ProjectDescriptor.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -9,12 +10,18 @@
 
 namespace geck::project {
 
-/// One project-owned FISSION script registration. The script source is stored
-/// at scripts/<name>.ssl; FISSION loads the compiled scripts/<name>.int file.
+/// One project-owned FISSION script registration. Editable scripts have
+/// scripts/<name>.ssl source; imported compiled-only entries have only the
+/// opaque scripts/<name>.int program that FISSION loads.
 struct FissionScriptDefinition {
     std::string name;
     std::string description;
     int localVarsCount = 0;
+    // Imported compiled-only dependencies have no editable SSL source. They are
+    // still registered with FISSION through their opaque .int program.
+    bool sourceAvailable = true;
+    // Stable identity of the external compiled program, used to deduplicate imports.
+    std::string sourceKey;
 };
 
 /// Ordered scripts authored by one FISSION mod. Order is preserved in the
@@ -57,6 +64,11 @@ struct FissionScriptProjectFiles {
 [[nodiscard]] std::optional<int> fissionScriptIndex(
     std::string_view scriptName,
     int vanillaScriptCount) noexcept;
+
+/// Resolve the raw native PRO SID field used by FISSION for Critter dialogue.
+/// PRO SIDs contain the zero-based program index directly (not a packed map SID);
+/// 0xFFFFFFFF is the no-script sentinel and values outside FISSION's 4096 slots are invalid.
+[[nodiscard]] std::optional<int> fissionScriptProgramIndexFromProtoSid(std::uint32_t sid) noexcept;
 
 /// Generate the mod's scripts/scripts_<internalName>.lst registration file.
 /// Source and compiled program files are intentionally not generated here.

@@ -16,6 +16,7 @@ using namespace geck;
 TEST_CASE("headless-serialized pattern round-trips through the editor's PatternSerializer", "[pattern]") {
     pattern::Pattern source;
     source.name = "desert_tent";
+    source.origin = pattern::PatternOrigin{ "sonora", "fission-sonora", {}, {} };
     pattern::PatternVariant variant;
     variant.label = "default";
     variant.anchorHex = 18098;
@@ -33,6 +34,9 @@ TEST_CASE("headless-serialized pattern round-trips through the editor's PatternS
     REQUIRE(loaded.has_value()); // the editor accepts the headless JSON
     CHECK(loaded->name == "desert_tent");
     CHECK(loaded->version == pattern::Pattern::CURRENT_VERSION);
+    REQUIRE(loaded->origin.has_value());
+    CHECK(loaded->origin->sourceGameKey == "sonora");
+    CHECK(loaded->origin->sourceTargetProfileKey == "fission-sonora");
     REQUIRE(loaded->variants.size() == 1);
 
     const pattern::PatternVariant& result = loaded->variants.front();

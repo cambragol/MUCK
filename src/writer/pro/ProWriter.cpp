@@ -92,7 +92,7 @@ void ProWriter::writeItemData(const Pro& pro) {
     utils.writeBE32(pro.objectSubtypeId());
 
     utils.writeBE32(pro.commonItemData.materialId);
-    utils.writeBE32(pro.commonItemData.containerSize);
+    utils.writeBE32(pro.commonItemData.itemSize);
     utils.writeBE32(pro.commonItemData.weight);
     utils.writeBE32(pro.commonItemData.basePrice);
     utils.writeBE32Signed(pro.commonItemData.inventoryFID);
@@ -154,7 +154,7 @@ void ProWriter::writeContainerData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
     utils.writeBE32(pro.containerData.maxSize);
-    utils.writeBE32(pro.containerData.flags);
+    utils.writeBE32(pro.containerData.openFlags);
 
     spdlog::trace("ProWriter: Wrote container data (max size: {})", pro.containerData.maxSize);
 }
@@ -196,6 +196,7 @@ void ProWriter::writeWeaponData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
     utils.writeBE32(pro.weaponData.animationCode);
+    // Match FISSION's protoItemDataRead order so the runtime loads authored files correctly.
     utils.writeBE32(pro.weaponData.damageMin);
     utils.writeBE32(pro.weaponData.damageMax);
     utils.writeBE32(pro.weaponData.damageType);
@@ -205,7 +206,7 @@ void ProWriter::writeWeaponData(const Pro& pro) {
     utils.writeBE32(pro.weaponData.minimumStrength);
     utils.writeBE32(pro.weaponData.actionCostPrimary);
     utils.writeBE32(pro.weaponData.actionCostSecondary);
-    utils.writeBE32(pro.weaponData.criticalFail);
+    utils.writeBE32Signed(pro.weaponData.criticalFailureType);
     utils.writeBE32(pro.weaponData.perk);
     utils.writeBE32(pro.weaponData.burstRounds);
     utils.writeBE32(pro.weaponData.ammoType);
@@ -213,11 +214,8 @@ void ProWriter::writeWeaponData(const Pro& pro) {
     utils.writeBE32(pro.weaponData.ammoCapacity);
     utils.writeU8(pro.weaponData.soundId);
 
-    // gecko's trailing weaponFlags word. The engine reads a fixed record and ignores it.
-    utils.writeBE32(pro.weaponData.weaponFlags);
-
-    spdlog::trace("ProWriter: Wrote weapon data (damage: {}-{}, flags: 0x{:X})",
-        pro.weaponData.damageMin, pro.weaponData.damageMax, pro.weaponData.weaponFlags);
+    spdlog::trace("ProWriter: Wrote weapon data (damage: {}-{})",
+        pro.weaponData.damageMin, pro.weaponData.damageMax);
 }
 
 void ProWriter::writeAmmoData(const Pro& pro) {
@@ -225,10 +223,10 @@ void ProWriter::writeAmmoData(const Pro& pro) {
 
     utils.writeBE32(pro.ammoData.caliber);
     utils.writeBE32(pro.ammoData.quantity);
-    utils.writeBE32Signed(pro.ammoData.damageModifier);
+    utils.writeBE32Signed(pro.ammoData.armorClassModifier);
     utils.writeBE32Signed(pro.ammoData.damageResistModifier);
     utils.writeBE32Signed(pro.ammoData.damageMultiplier);
-    utils.writeBE32Signed(pro.ammoData.damageTypeModifier);
+    utils.writeBE32Signed(pro.ammoData.damageDivisor);
 
     spdlog::trace("ProWriter: Wrote ammo data (caliber: {}, quantity: {})",
         pro.ammoData.caliber, pro.ammoData.quantity);
@@ -249,9 +247,9 @@ void ProWriter::writeMiscItemData(const Pro& pro) {
 void ProWriter::writeKeyData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
-    utils.writeBE32(pro.keyData.keyId);
+    utils.writeBE32Signed(pro.keyData.keyCode);
 
-    spdlog::trace("ProWriter: Wrote key data (key ID: {})", pro.keyData.keyId);
+    spdlog::trace("ProWriter: Wrote key data (key ID: {})", pro.keyData.keyCode);
 }
 
 void ProWriter::writeCritterData(const Pro& pro) {
@@ -265,71 +263,71 @@ void ProWriter::writeCritterData(const Pro& pro) {
 
     // S P E C I A L stats (7 base stats)
     for (int i = 0; i < Pro::SPECIAL_STATS_COUNT; ++i) {
-        utils.writeBE32(critterData.specialStats[i]);
+        utils.writeBE32Signed(critterData.specialStats[i]);
     }
 
-    utils.writeBE32(critterData.maxHitPoints);
-    utils.writeBE32(critterData.actionPoints);
-    utils.writeBE32(critterData.armorClass);
-    utils.writeBE32(critterData.unused);
-    utils.writeBE32(critterData.meleeDamage);
-    utils.writeBE32(critterData.carryWeightMax);
-    utils.writeBE32(critterData.sequence);
-    utils.writeBE32(critterData.healingRate);
-    utils.writeBE32(critterData.criticalChance);
-    utils.writeBE32(critterData.betterCriticals);
+    utils.writeBE32Signed(critterData.maxHitPoints);
+    utils.writeBE32Signed(critterData.actionPoints);
+    utils.writeBE32Signed(critterData.armorClass);
+    utils.writeBE32Signed(critterData.unarmedDamage);
+    utils.writeBE32Signed(critterData.meleeDamage);
+    utils.writeBE32Signed(critterData.carryWeightMax);
+    utils.writeBE32Signed(critterData.sequence);
+    utils.writeBE32Signed(critterData.healingRate);
+    utils.writeBE32Signed(critterData.criticalChance);
+    utils.writeBE32Signed(critterData.betterCriticals);
 
     // Damage threshold (7 damage types)
     for (int i = 0; i < Pro::DAMAGE_TYPES_ARMOR; ++i) {
-        utils.writeBE32(critterData.damageThreshold[i]);
+        utils.writeBE32Signed(critterData.damageThreshold[i]);
     }
 
     // Damage resist (9 damage types)
     for (int i = 0; i < Pro::DAMAGE_TYPES_CRITTER; ++i) {
-        utils.writeBE32(critterData.damageResist[i]);
+        utils.writeBE32Signed(critterData.damageResist[i]);
     }
 
-    utils.writeBE32(critterData.age);
-    utils.writeBE32(critterData.gender);
+    utils.writeBE32Signed(critterData.age);
+    utils.writeBE32Signed(critterData.gender);
 
     // Bonus SPECIAL stats (7 stats)
     for (int i = 0; i < Pro::SPECIAL_STATS_COUNT; ++i) {
-        utils.writeBE32(critterData.bonusSpecialStats[i]);
+        utils.writeBE32Signed(critterData.bonusSpecialStats[i]);
     }
 
-    utils.writeBE32(critterData.bonusHealthPoints);
-    utils.writeBE32(critterData.bonusActionPoints);
-    utils.writeBE32(critterData.bonusArmorClass);
-    utils.writeBE32(critterData.bonusUnused);
-    utils.writeBE32(critterData.bonusMeleeDamage);
-    utils.writeBE32(critterData.bonusCarryWeight);
-    utils.writeBE32(critterData.bonusSequence);
-    utils.writeBE32(critterData.bonusHealingRate);
-    utils.writeBE32(critterData.bonusCriticalChance);
-    utils.writeBE32(critterData.bonusBetterCriticals);
+    utils.writeBE32Signed(critterData.bonusHealthPoints);
+    utils.writeBE32Signed(critterData.bonusActionPoints);
+    utils.writeBE32Signed(critterData.bonusArmorClass);
+    utils.writeBE32Signed(critterData.bonusUnarmedDamage);
+    utils.writeBE32Signed(critterData.bonusMeleeDamage);
+    utils.writeBE32Signed(critterData.bonusCarryWeight);
+    utils.writeBE32Signed(critterData.bonusSequence);
+    utils.writeBE32Signed(critterData.bonusHealingRate);
+    utils.writeBE32Signed(critterData.bonusCriticalChance);
+    utils.writeBE32Signed(critterData.bonusBetterCriticals);
 
-    // Bonus Damage threshold (8 values)
-    for (int i = 0; i < Pro::BONUS_DAMAGE_ARRAYS; ++i) {
-        utils.writeBE32(critterData.bonusDamageThreshold[i]);
+    // Bonus damage threshold stats (7 values).
+    for (int i = 0; i < Pro::BONUS_DAMAGE_THRESHOLD_COUNT; ++i) {
+        utils.writeBE32Signed(critterData.bonusDamageThreshold[i]);
     }
 
-    // Bonus Damage resistance (8 values)
-    for (int i = 0; i < Pro::BONUS_DAMAGE_ARRAYS; ++i) {
-        utils.writeBE32(critterData.bonusDamageResistance[i]);
+    // Bonus damage resistance stats, including radiation and poison (9 values).
+    for (int i = 0; i < Pro::BONUS_DAMAGE_RESISTANCE_COUNT; ++i) {
+        utils.writeBE32Signed(critterData.bonusDamageResistance[i]);
     }
 
-    utils.writeBE32(critterData.bonusAge);
-    utils.writeBE32(critterData.bonusGender);
+    utils.writeBE32Signed(critterData.bonusAge);
+    utils.writeBE32Signed(critterData.bonusGender);
 
     // Skills (18 different skills)
     for (int i = 0; i < Pro::SKILLS_COUNT; ++i) {
-        utils.writeBE32(critterData.skills[i]);
+        utils.writeBE32Signed(critterData.skills[i]);
     }
 
-    utils.writeBE32(critterData.bodyType);
-    utils.writeBE32(critterData.experienceForKill);
-    utils.writeBE32(critterData.killType);
-    utils.writeBE32(critterData.damageType);
+    utils.writeBE32Signed(critterData.bodyType);
+    utils.writeBE32Signed(critterData.experienceForKill);
+    utils.writeBE32Signed(critterData.killType);
+    utils.writeBE32Signed(critterData.damageType);
 
     spdlog::debug("ProWriter: Critter data written - headFID: {}, aiPacket: {}, teamNumber: {}",
         critterData.headFID, critterData.aiPacket, critterData.teamNumber);
@@ -350,23 +348,23 @@ void ProWriter::writeSceneryData(const Pro& pro) {
 
     switch (sceneryType) {
         case Pro::SCENERY_TYPE::DOOR:
-            utils.writeBE32(sceneryData.doorData.walkThroughFlag);
-            utils.writeBE32(sceneryData.doorData.unknownField);
+            utils.writeBE32(sceneryData.doorData.openFlags);
+            utils.writeBE32(sceneryData.doorData.keyCode);
             break;
         case Pro::SCENERY_TYPE::STAIRS:
-            utils.writeBE32(sceneryData.stairsData.destTile);
-            utils.writeBE32(sceneryData.stairsData.destElevation);
+            utils.writeBE32(sceneryData.stairsData.destinationBuiltTile);
+            utils.writeBE32(sceneryData.stairsData.destinationMap);
             break;
         case Pro::SCENERY_TYPE::ELEVATOR:
-            utils.writeBE32(sceneryData.elevatorData.elevatorType);
-            utils.writeBE32(sceneryData.elevatorData.elevatorLevel);
+            utils.writeBE32(sceneryData.elevatorData.type);
+            utils.writeBE32(sceneryData.elevatorData.level);
             break;
-        case Pro::SCENERY_TYPE::LADDER_BOTTOM:
-        case Pro::SCENERY_TYPE::LADDER_TOP:
-            utils.writeBE32(sceneryData.ladderData.destTileAndElevation);
+        case Pro::SCENERY_TYPE::LADDER_UP:
+        case Pro::SCENERY_TYPE::LADDER_DOWN:
+            utils.writeBE32(sceneryData.ladderData.destinationBuiltTile);
             break;
         case Pro::SCENERY_TYPE::GENERIC:
-            utils.writeBE32(sceneryData.genericData.unknownField);
+            utils.writeBE32(sceneryData.genericData.genericFlags);
             break;
     }
 
@@ -394,13 +392,11 @@ void ProWriter::writeTileData(const Pro& pro) {
 void ProWriter::writeMiscData(const Pro& pro) {
     auto& utils = getBinaryUtils();
 
-    // MISC's only type-specific field is its extended flags: the common prefix in
-    // write() skips flagsExt for MISC, so the proto's final field is its
-    // extendedFlags (matching Fallout 2 CE's OBJ_TYPE_MISC layout). Write the real
-    // value instead of zero so a read->write round-trip preserves it.
-    utils.writeBE32(pro.commonItemData.flagsExt);
+    // FISSION MiscProto ends with its type-specific extendedFlags word.
+    utils.writeBE32(pro.miscObjectData.extendedFlags);
 
-    spdlog::debug("ProWriter: Misc data written - flagsExt: {}", pro.commonItemData.flagsExt);
+    spdlog::debug("ProWriter: Misc data written - extendedFlags: {}",
+        pro.miscObjectData.extendedFlags);
 }
 
 } // namespace geck

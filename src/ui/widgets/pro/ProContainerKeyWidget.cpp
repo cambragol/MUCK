@@ -1,23 +1,20 @@
 #include "ProContainerKeyWidget.h"
 #include "ui/theme/ThemeManager.h"
-#include "ui/GameEnums.h"
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
+#include <climits>
 
 namespace geck {
 
 ProContainerKeyWidget::ProContainerKeyWidget(resource::GameResources& resources, QWidget* parent)
     : ProTabWidget(resources, parent)
     , _containerMaxSizeEdit(nullptr)
-    , _keyIdEdit(nullptr)
+    , _groundMagicHandsCheck(nullptr)
+    , _keyCodeEdit(nullptr)
     , _isContainer(false)
     , _isKey(false) {
-
-    for (int i = 0; i < NUM_CONTAINER_FLAGS; ++i) {
-        _containerFlagChecks[i] = nullptr;
-    }
 
     setupUI();
 }
@@ -44,7 +41,7 @@ void ProContainerKeyWidget::setupContainerUI() {
     QFormLayout* containerLayout = createStandardFormLayout();
     addLayoutToGroupBox(containerGroup, containerLayout);
 
-    _containerMaxSizeEdit = createSpinBox(0, 999999, "Maximum size in volume units that this container can hold");
+    _containerMaxSizeEdit = createSpinBox(INT_MIN, INT_MAX, "Raw FISSION maximum container size field");
     containerLayout->addRow("Max Size:", _containerMaxSizeEdit);
 
     leftLayout->addWidget(containerGroup);
@@ -55,19 +52,17 @@ void ProContainerKeyWidget::setupContainerUI() {
     rightLayout->setContentsMargins(0, 0, 0, 0);
     rightLayout->setSpacing(ui::constants::SPACING_NORMAL);
 
-    QGroupBox* flagsGroup = new QGroupBox("Container Flags");
+    QGroupBox* flagsGroup = new QGroupBox("Container Animation");
     flagsGroup->setStyleSheet(ui::theme::styles::boldGroupBox());
     QVBoxLayout* flagsLayout = new QVBoxLayout(flagsGroup);
     flagsLayout->setContentsMargins(ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN_VERTICAL, ui::constants::GROUP_MARGIN, ui::constants::GROUP_MARGIN);
     flagsLayout->setSpacing(ui::constants::SPACING_TIGHT);
 
-    const QStringList flagNames = game::enums::containerFlags();
-    for (int i = 0; i < NUM_CONTAINER_FLAGS; ++i) {
-        _containerFlagChecks[i] = new QCheckBox(flagNames[i]);
-        _containerFlagChecks[i]->setToolTip(QString("Container flag: %1").arg(flagNames[i]));
-        connectCheckBox(_containerFlagChecks[i]);
-        flagsLayout->addWidget(_containerFlagChecks[i]);
-    }
+    _groundMagicHandsCheck = new QCheckBox("Use ground-level magic-hands animation");
+    _groundMagicHandsCheck->setObjectName("containerGroundMagicHandsCheck");
+    _groundMagicHandsCheck->setToolTip("FISSION container openFlags bit 0x01 selects the ground-level animation instead of the middle animation");
+    connectCheckBox(_groundMagicHandsCheck);
+    flagsLayout->addWidget(_groundMagicHandsCheck);
 
     rightLayout->addWidget(flagsGroup);
     rightLayout->addStretch();
@@ -88,8 +83,8 @@ void ProContainerKeyWidget::setupKeyUI() {
     QFormLayout* keyLayout = createStandardFormLayout();
     addLayoutToGroupBox(keyGroup, keyLayout);
 
-    _keyIdEdit = createSpinBox(0, 999999, "Unique key identifier");
-    keyLayout->addRow("Key ID:", _keyIdEdit);
+    _keyCodeEdit = createSpinBox(INT_MIN, INT_MAX, "FISSION signed key code; -1 is the no-key-code sentinel");
+    keyLayout->addRow("Key Code:", _keyCodeEdit);
 
     _mainLayout->addWidget(keyGroup);
     _mainLayout->addStretch();
@@ -108,23 +103,19 @@ void ProContainerKeyWidget::loadFromPro(const std::shared_ptr<Pro>& pro) {
         _containerData = pro->containerData;
 
         if (_containerMaxSizeEdit) {
-            _containerMaxSizeEdit->setValue(static_cast<int>(_containerData.maxSize));
+            _containerMaxSizeEdit->setValue(static_cast<int32_t>(_containerData.maxSize));
         }
 
-        for (int i = 0; i < NUM_CONTAINER_FLAGS; ++i) {
-            if (_containerFlagChecks[i]) {
-                bool flagSet = (_containerData.flags & (1 << i)) != 0;
-                _containerFlagChecks[i]->setChecked(flagSet);
-            }
-        }
+        if (_groundMagicHandsCheck)
+            _groundMagicHandsCheck->setChecked((_containerData.openFlags & 0x01u) != 0);
 
     } else if (_isKey) {
         setupKeyUI();
 
         _keyData = pro->keyData;
 
-        if (_keyIdEdit) {
-            _keyIdEdit->setValue(static_cast<int>(_keyData.keyId));
+        if (_keyCodeEdit) {
+            _keyCodeEdit->setValue(_keyData.keyCode);
         }
     }
 }
@@ -138,19 +129,15 @@ void ProContainerKeyWidget::saveToPro(std::shared_ptr<Pro>& pro) {
             _containerData.maxSize = static_cast<uint32_t>(_containerMaxSizeEdit->value());
         }
 
-        uint32_t flags = 0;
-        for (int i = 0; i < NUM_CONTAINER_FLAGS; ++i) {
-            if (_containerFlagChecks[i] && _containerFlagChecks[i]->isChecked()) {
-                flags |= (1 << i);
-            }
-        }
-        _containerData.flags = flags;
+        _containerData.openFlags &= ~0x01u;
+        if (_groundMagicHandsCheck && _groundMagicHandsCheck->isChecked())
+            _containerData.openFlags |= 0x01u;
 
         pro->containerData = _containerData;
 
     } else if (_isKey) {
-        if (_keyIdEdit) {
-            _keyData.keyId = static_cast<uint32_t>(_keyIdEdit->value());
+        if (_keyCodeEdit) {
+            _keyData.keyCode = static_cast<int32_t>(_keyCodeEdit->value());
         }
 
         pro->keyData = _keyData;

@@ -20,6 +20,12 @@ public:
     [[nodiscard]] std::filesystem::path descriptorPath() const;
     [[nodiscard]] std::filesystem::path editorDataPath() const;
 
+    /// Find the owning project for an existing map file under its `maps/` or `MAPS/` folder.
+    /// Returns the workspace root and the map path relative to it.
+    [[nodiscard]] static std::optional<std::filesystem::path> rootContainingMap(
+        const std::filesystem::path& mapPath,
+        std::filesystem::path& relativeMapPath);
+
     /// Resolve a relative game-content path inside this workspace.
     /// Absolute paths, parent traversal and editor-only paths are rejected.
     [[nodiscard]] std::optional<std::filesystem::path> resolveContentPath(

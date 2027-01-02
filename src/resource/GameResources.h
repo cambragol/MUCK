@@ -79,6 +79,7 @@ public:
     /// Resolve a message in one of FISSION's separate runtime message lists.
     [[nodiscard]] std::optional<fission::FissionMessageEntry> fissionMessage(
         fission::FissionMessageList list, int id);
+    [[nodiscard]] std::vector<fission::FissionMessageCollision> fissionMessageCollisions();
 
     /// Convenience lookup for the message list belonging to a prototype type.
     [[nodiscard]] std::optional<fission::FissionMessageEntry> fissionProtoMessage(
@@ -91,6 +92,8 @@ public:
     [[nodiscard]] std::optional<fission::FissionGvarEntry> fissionGvar(int index);
     [[nodiscard]] std::optional<fission::FissionGvarEntry> fissionGvarByName(
         std::string_view modName, std::string_view symbol);
+    [[nodiscard]] std::vector<fission::FissionGvarEntry> fissionGvars();
+    [[nodiscard]] std::vector<fission::FissionGvarCollision> fissionGvarCollisions();
 
     /// Rebuild FISSION vanilla and mod combat AI packets after changing mounted data paths.
     [[nodiscard]] fission::FissionAiRegistryReport rebuildFissionAiRegistry();
@@ -160,6 +163,7 @@ public:
     /// .int resource path. The MapScript SID type is separate from this index.
     [[nodiscard]] std::optional<fission::FissionScriptEntry> fissionScript(int programIndex);
     [[nodiscard]] std::optional<fission::FissionScriptEntry> fissionScriptByName(std::string_view name);
+    [[nodiscard]] std::vector<fission::FissionScriptEntry> fissionScripts();
 
     /// FISSION tile art entries as (hashed index, list name), sorted by index.
     [[nodiscard]] std::vector<std::pair<int, std::string>> fissionTileEntries();
@@ -177,6 +181,7 @@ public:
         std::string_view language = "english");
     [[nodiscard]] std::optional<fission::FissionQuestEntry> fissionQuest(int slot);
     [[nodiscard]] std::vector<fission::FissionQuestEntry> fissionQuests();
+    [[nodiscard]] std::vector<fission::FissionQuestCollision> fissionQuestCollisions();
     [[nodiscard]] std::vector<fission::FissionHolodiskEntry> fissionHolodisks();
 
     /// Rebuild and query the read-only FISSION party companion definitions.
@@ -224,7 +229,9 @@ private:
     ResourceRepository _repository;
     fission::FissionArtRegistry _fissionArtRegistry;
     fission::FissionMessageRegistry _fissionMessageRegistry;
+    std::vector<fission::FissionMessageCollision> _fissionMessageCollisions;
     fission::FissionGvarRegistry _fissionGvarRegistry;
+    std::vector<fission::FissionGvarCollision> _fissionGvarCollisions;
     fission::FissionScriptRegistry _fissionScriptRegistry;
     fission::FissionAiRegistry _fissionAiRegistry;
     fission::FissionMapRegistry _fissionMapRegistry;
@@ -262,6 +269,7 @@ private:
 
     void ensureFissionPipboyRegistry();
     fission::FissionPipboyRegistry _fissionPipboyRegistry;
+    std::vector<fission::FissionQuestCollision> _fissionQuestCollisions;
     mutable std::mutex _fissionPipboyRegistryMutex;
     bool _fissionPipboyRegistryBuilt = false;
     std::string _fissionPipboyLanguage = "english";

@@ -24,6 +24,9 @@ TEST_CASE("loadPattern reads back what serializePattern writes", "[pattern]") {
     variant.objects.push_back(pattern::PatternObject{ 0, 0, 50332270U, 50332615U, 0U, 8U });
     variant.floor.push_back(pattern::PatternTile{ 1, 0, 191 });
     source.variants.push_back(variant);
+    source.origin = pattern::PatternOrigin{
+        "fallout2", "fission-fallout2", "c2a1b3d4-e5f6-4789-8abc-def012345678", "ExampleMod"
+    };
 
     const std::filesystem::path path = std::filesystem::path(GECK_TEST_TMP_DIR) / "stamp_roundtrip.json";
     std::filesystem::create_directories(path.parent_path());
@@ -36,6 +39,10 @@ TEST_CASE("loadPattern reads back what serializePattern writes", "[pattern]") {
     const std::optional<pattern::Pattern> loaded = cli::loadPattern(path.string(), &error);
     REQUIRE(loaded.has_value());
     CHECK(loaded->name == "tent");
+    REQUIRE(loaded->origin.has_value());
+    CHECK(loaded->origin->sourceGameKey == "fallout2");
+    CHECK(loaded->origin->sourceTargetProfileKey == "fission-fallout2");
+    CHECK(loaded->origin->sourceProjectInternalName == "ExampleMod");
     REQUIRE(loaded->variants.size() == 1);
     const pattern::PatternVariant& result = loaded->variants.front();
     CHECK(result.anchorHex == 18901);
@@ -72,4 +79,21 @@ TEST_CASE("loadPattern rejects a stamp object missing a required field", "[patte
     CHECK_FALSE(loaded.has_value());
     INFO("error: " << error);
     CHECK(error.find("proPid") != std::string::npos);
+}
+
+
+TEST_CASE("loadPattern rejects malformed project provenance", "[pattern][provenance]") {
+    const std::filesystem::path path = std::filesystem::path(GECK_TEST_TMP_DIR) / "stamp_bad_origin.json";
+    std::filesystem::create_directories(path.parent_path());
+    {
+        std::ofstream file(path, std::ios::binary);
+        file << R"({"name":"bad-origin","version":2,"origin":{"sourceGameKey":"fallout2",)"
+             << R"("sourceTargetProfileKey":"fission-sonora","sourceProjectId":"not-a-uuid",)"
+             << R"("sourceProjectInternalName":"ExampleMod"},"variants":[{"anchorHex":0,)"
+             << R"("objects":[],"floor":[],"roof":[]}]})";
+    }
+
+    std::string error;
+    CHECK_FALSE(cli::loadPattern(path.string(), &error).has_value());
+    CHECK_FALSE(error.empty());
 }

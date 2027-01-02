@@ -18,12 +18,33 @@ namespace {
         COL_FILENAME = 1,
         COL_NAME = 2,
         COL_COMMENT = 3,
-        COL_COUNT = 4,
+        COL_STATUS = 4,
+        COL_COUNT = 5,
     };
 } // namespace
 
 std::vector<ScriptSelectorDialog::Entry> ScriptSelectorDialog::buildEntries(resource::GameResources& resources) {
     std::vector<Entry> entries;
+
+    // Classic Fallout data has only scripts.lst. When a supplementary FISSION list is mounted,
+    // use the FISSION registry for both vanilla and mod scripts so every selected index matches
+    // the runtime's hashed script table rather than the physical row in a mod list.
+    const auto fissionReport = resources.rebuildFissionScriptRegistry();
+    if (fissionReport.vanillaListValid && fissionReport.modListFilesScanned > 0) {
+        const auto& registered = resources.fissionScripts();
+        entries.reserve(registered.size());
+        for (const auto& script : registered) {
+            std::string comment;
+            if (!script.vanilla) {
+                comment = "FISSION mod: " + script.modName;
+            }
+            const std::string status = script.programAvailable ? "Compiled .int available" : "Missing compiled .int";
+            entries.push_back({ script.index, script.name + ".int",
+                resource::scriptDisplayName(resources, script.index), std::move(comment), status });
+        }
+        return entries;
+    }
+
     const Lst* lst = resources.repository().load<Lst>(ResourcePaths::Lst::SCRIPTS);
     if (lst == nullptr) {
         return entries;
@@ -34,7 +55,7 @@ std::vector<ScriptSelectorDialog::Entry> ScriptSelectorDialog::buildEntries(reso
     for (std::size_t i = 0; i < names.size(); ++i) {
         std::string comment = i < comments.size() ? comments[i] : std::string{};
         entries.push_back({ static_cast<int>(i), names[i],
-            resource::scriptDisplayName(resources, static_cast<int>(i)), std::move(comment) });
+            resource::scriptDisplayName(resources, static_cast<int>(i)), std::move(comment), {} });
     }
     return entries;
 }
@@ -51,7 +72,7 @@ ScriptSelectorDialog::ScriptSelectorDialog(const std::vector<Entry>& scripts, in
     mainLayout->addWidget(_filterEdit);
 
     _table = new QTableWidget(static_cast<int>(scripts.size()), COL_COUNT, this);
-    _table->setHorizontalHeaderLabels({ "Index", "Filename", "Name", "Comment" });
+    _table->setHorizontalHeaderLabels({ "Index", "Filename", "Name", "Comment", "Program" });
     _table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     _table->setSelectionBehavior(QAbstractItemView::SelectRows);
     _table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -61,6 +82,7 @@ ScriptSelectorDialog::ScriptSelectorDialog(const std::vector<Entry>& scripts, in
     // Name (scrname.msg) and Comment (scripts.lst) are the two descriptive columns; let them share width.
     _table->horizontalHeader()->setSectionResizeMode(COL_NAME, QHeaderView::Stretch);
     _table->horizontalHeader()->setSectionResizeMode(COL_COMMENT, QHeaderView::Stretch);
+    _table->horizontalHeader()->setSectionResizeMode(COL_STATUS, QHeaderView::ResizeToContents);
 
     for (int row = 0; row < static_cast<int>(scripts.size()); ++row) {
         const Entry& entry = scripts[static_cast<size_t>(row)];
@@ -73,6 +95,7 @@ ScriptSelectorDialog::ScriptSelectorDialog(const std::vector<Entry>& scripts, in
         _table->setItem(row, COL_FILENAME, new QTableWidgetItem(QString::fromStdString(entry.filename)));
         _table->setItem(row, COL_NAME, new QTableWidgetItem(QString::fromStdString(entry.name)));
         _table->setItem(row, COL_COMMENT, new QTableWidgetItem(QString::fromStdString(entry.comment)));
+        _table->setItem(row, COL_STATUS, new QTableWidgetItem(QString::fromStdString(entry.status)));
     }
     _table->setSortingEnabled(true);
     _table->sortByColumn(COL_INDEX, Qt::AscendingOrder); // sensible default; the user can re-sort by any column

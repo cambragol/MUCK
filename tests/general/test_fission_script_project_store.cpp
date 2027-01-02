@@ -94,6 +94,66 @@ TEST_CASE("FISSION script project store saves and reloads project data and gener
     fs::remove_all(root, ec);
 }
 
+
+TEST_CASE("FISSION script project store persists compiled-only dependencies without SSL source", "[project][fission][script][store][binary-only]")
+{
+    const fs::path root = testRoot("fission_script_project_binary_only");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    Project project = Project::create(makeDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+    writeFile(root / "scripts/importeddep.int", std::string("\x01\x02\0\xFE", 4));
+
+    FissionScriptProject scriptProject;
+    FissionScriptDefinition imported;
+    imported.name = "importeddep";
+    imported.description = "Imported compiled dependency";
+    imported.localVarsCount = 6;
+    imported.sourceAvailable = false;
+    imported.sourceKey = "0123456789abcdef";
+    scriptProject.scripts.push_back(imported);
+
+    REQUIRE(FissionScriptProjectStore::save(project, scriptProject, &error));
+    CHECK(error.empty());
+    CHECK_FALSE(fs::exists(root / "scripts/importeddep.ssl"));
+    CHECK(readFile(root / "scripts/scripts_script_store_test.lst")
+        == "importeddep.int # Imported compiled dependency # local_vars=6\n");
+
+    const auto loaded = FissionScriptProjectStore::load(project, &error);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->scripts.size() == 1);
+    CHECK_FALSE(loaded->scripts.front().sourceAvailable);
+    CHECK(loaded->scripts.front().sourceKey == "0123456789abcdef");
+    CHECK(loaded->scripts.front().localVarsCount == 6);
+
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("FISSION script project store still loads schema one metadata", "[project][fission][script][store][migration]")
+{
+    const fs::path root = testRoot("fission_script_project_schema_one");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    Project project = Project::create(makeDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+    writeFile(root / ".muck/fission_script_project.json",
+        "{\"format\":\"muck-fission-script-project\",\"schemaVersion\":1,"
+        "\"scripts\":[{\"name\":\"legacy_script\","
+        "\"description\":\"Existing editable script\",\"localVarsCount\":2}]}\n");
+
+    const auto loaded = FissionScriptProjectStore::load(project, &error);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->scripts.size() == 1);
+    CHECK(loaded->scripts.front().sourceAvailable);
+    CHECK(loaded->scripts.front().sourceKey.empty());
+
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE("FISSION script project store refuses unmanaged existing registration lists", "[project][fission][script][store]")
 {
     const fs::path root = testRoot("fission_script_project_existing_list");

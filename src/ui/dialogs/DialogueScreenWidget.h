@@ -14,9 +14,9 @@ namespace geck {
  * Fallout 2's dialogue screen as the engine draws it (fallout2-ce game_dialog.cc), for the dialogue editor: the
  * screen's own art (alltlk.frm, di_talk.frm along its foot), the talking head in its 388 x 200 window at (126, 14)
  * over its backdrop, the NPC's reply in the reply box at (135, 225), and the player's options, numbered, in the
- * option box at (127, 335), in the dialogue font (font1.aaf) and its colours. An option's colour is its mood, as the
- * Empathy perk shows it: blue good, green neutral, red bad, the one under the pointer light yellow (magenta, light
- * red). It is drawn at 640 x 480 and scaled to the widget, pixels kept square.
+ * option box at (127, 325), in the dialogue font (font1.aaf) and its colours. An option's colour is its mood, as the
+ * Empathy perk shows it: bright blue good, lime green neutral, pure red bad, with magenta/light-red reaction hover
+ * colours. It is drawn at 640 x 480 and scaled to the widget, pixels kept square.
  */
 class DialogueScreenWidget : public QWidget {
     Q_OBJECT
@@ -40,6 +40,8 @@ public:
     explicit DialogueScreenWidget(QWidget* parent = nullptr);
 
     void setArt(const QImage& screen, const Font& font, const QHash<QString, QColor>& colors);
+    /// Use a stylized built-in dialogue frame when target-specific screen art is unavailable.
+    void setFallbackPreview();
     void setBackdrop(const QImage& backdrop);
     /// The head's picture now (388 x 200, see-through around it), or none: then the critter's own picture.
     void setHeadFrame(const QImage& frame);
@@ -94,6 +96,7 @@ private:
     QList<QStringList> _optionLines;
     int _shown = 0;
     bool _replyOverflow = false;
+    bool _fallbackPreview = false;
     int _hover = -1;
 };
 
