@@ -1,20 +1,26 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "project/FissionDialogueProjectStore.h"
+#include "project/FissionGameContentProject.h"
 #include "project/Project.h"
+#include "resource/GameResources.h"
 #include "ui/dialogs/FissionDialogueEditorDialog.h"
+#include "ui/dialogs/FissionDialoguePreviewAssets.h"
 
 #include <QApplication>
+#include <QByteArray>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSize>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QSpinBox>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -38,7 +44,133 @@ std::string readFile(const std::filesystem::path& path)
     return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
 }
 
+void writeBe16(QByteArray& bytes, qsizetype offset, uint16_t value)
+{
+    bytes[offset] = static_cast<char>((value >> 8) & 0xFF);
+    bytes[offset + 1] = static_cast<char>(value & 0xFF);
+}
+
+void writeBe32(QByteArray& bytes, qsizetype offset, uint32_t value)
+{
+    bytes[offset] = static_cast<char>((value >> 24) & 0xFF);
+    bytes[offset + 1] = static_cast<char>((value >> 16) & 0xFF);
+    bytes[offset + 2] = static_cast<char>((value >> 8) & 0xFF);
+    bytes[offset + 3] = static_cast<char>(value & 0xFF);
+}
+
+QByteArray makeTestFontAaf()
+{
+    QByteArray bytes(2064, '\0');
+    bytes.replace(0, 4, QByteArrayLiteral("AAFF"));
+    writeBe16(bytes, 4, 4);
+    writeBe16(bytes, 6, 1);
+    writeBe16(bytes, 8, 2);
+    writeBe16(bytes, 10, 1);
+    constexpr qsizetype glyphA = 12 + 65 * 8;
+    writeBe16(bytes, glyphA, 2);
+    writeBe16(bytes, glyphA + 2, 2);
+    writeBe32(bytes, glyphA + 4, 0);
+    bytes[2060] = 0;
+    bytes[2061] = 3;
+    bytes[2062] = 7;
+    bytes[2063] = 1;
+    return bytes;
+}
+
 } // namespace
+
+TEST_CASE("FISSION dialogue preview parses the native AAF font atlas", "[qt][project][fission][dialogue][preview]")
+{
+    QByteArray bytes = makeTestFontAaf();
+
+    QString error;
+    const auto font = geck::parseFissionDialogueFontAaf(bytes, &error);
+    REQUIRE(font.has_value());
+    CHECK(font->maxHeight == 4);
+    CHECK(font->cellWidth == 2);
+    CHECK(font->letterSpacing == 1);
+    CHECK(font->wordSpacing == 2);
+    CHECK(font->lineSpacing == 1);
+    CHECK(font->widths[65] == 2);
+    CHECK(font->sheet.size() == QSize(32, 64));
+    CHECK(font->sheet.pixelColor(2, 18).alpha() == 0);
+    CHECK(font->sheet.pixelColor(3, 18).alpha() > 0);
+    CHECK(font->sheet.pixelColor(2, 19).alpha() == 255);
+
+    bytes[0] = 'X';
+    CHECK_FALSE(geck::parseFissionDialogueFontAaf(bytes).has_value());
+}
+
+TEST_CASE("FISSION dialogue preview loads Fallout interface, head and background art from project resources",
+    "[qt][project][fission][dialogue][preview]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root(temporary.path().toStdString());
+    const std::filesystem::path fixture(GECK_TEST_DATA_DIR);
+
+    auto copyFixture = [&](const std::filesystem::path& target) {
+        std::filesystem::create_directories(target.parent_path());
+        std::filesystem::copy_file(fixture / "flower.frm", target, std::filesystem::copy_options::overwrite_existing);
+    };
+    copyFixture(root / "art/intrface/hr_alltlk.frm");
+    copyFixture(root / "art/intrface/di_talk2.frm");
+    copyFixture(root / "art/heads/test_guardnf0.frm");
+    copyFixture(root / "art/heads/test_guardgf0.frm");
+    copyFixture(root / "art/heads/test_guardbf0.frm");
+    copyFixture(root / "art/backgrnd/test_background.frm");
+    std::filesystem::create_directories(root / "art/intrface");
+    {
+        std::ofstream list(root / "art/intrface/intrface.lst", std::ios::binary);
+        for (int index = 0; index < 103; ++index) list << "unused" << index << ".frm\n";
+        list << "hr_alltlk.frm\n";
+    }
+    std::filesystem::create_directories(root / "text/english");
+    {
+        const QByteArray font = makeTestFontAaf();
+        std::ofstream output(root / "text/english/font1.aaf", std::ios::binary);
+        output.write(font.constData(), static_cast<std::streamsize>(font.size()));
+    }
+    std::filesystem::copy_file(fixture / "color.pal", root / "color.pal");
+
+    geck::resource::GameResources resources;
+    resources.files().addDataPath(root);
+    geck::project::FissionHeadDefinition head;
+    head.assetName = "test_guard";
+    head.neutralFidgetCount = 0;
+    head.staticBackground = "test_background";
+
+    const auto assets = geck::loadFissionDialoguePreviewAssets(resources, &head);
+    CHECK(assets.screenLoaded);
+    CHECK(assets.panelLoaded);
+    CHECK(assets.fontLoaded);
+    CHECK(assets.headLoaded);
+    CHECK(assets.backdropLoaded);
+    CHECK(assets.colors.value(QStringLiteral("reply")) == QColor(0x3C, 0xF8, 0x00));
+    CHECK(assets.colors.value(QStringLiteral("good_hover")) == QColor(0xC4, 0x60, 0xA8));
+    CHECK(assets.screen.size() == QSize(640, 480));
+    CHECK(assets.head.size() == QSize(388, 200));
+
+    geck::DialogueScreenWidget screen;
+    screen.setArt(assets.screen, assets.font, assets.colors);
+    screen.setBackdrop(assets.backdrop);
+    screen.setHeadFrame(assets.head);
+    CHECK(screen.render().size() == QSize(640, 480));
+
+    const auto goodAssets = geck::loadFissionDialoguePreviewAssets(
+        resources, &head, geck::FissionDialoguePreviewReaction::Good);
+    const auto badAssets = geck::loadFissionDialoguePreviewAssets(
+        resources, &head, geck::FissionDialoguePreviewReaction::Bad);
+    CHECK(goodAssets.headLoaded);
+    CHECK(badAssets.headLoaded);
+
+    copyFixture(root / "art/heads/test_guardnf1.frm");
+    std::filesystem::remove(root / "art/heads/test_guardnf0.frm");
+    resources.files().refresh();
+    head.neutralFidgetCount = 1;
+    const auto sonoraAssets = geck::loadFissionDialoguePreviewAssets(resources, &head);
+    CHECK(sonoraAssets.headLoaded);
+}
 
 TEST_CASE("FISSION Dialogue Studio edits project data and preserves the main SSL source", "[qt][project][fission][dialogue]")
 {
@@ -59,6 +191,10 @@ TEST_CASE("FISSION Dialogue Studio edits project data and preserves the main SSL
 
     geck::FissionDialogueEditorDialog dialog(project, "npc_test", 1500, QStringLiteral("Test Guard"));
     REQUIRE(dialog.isReady());
+    auto* previewReaction = dialog.findChild<QComboBox*>(QStringLiteral("fissionDialoguePreviewReaction"));
+    REQUIRE(previewReaction != nullptr);
+    CHECK(previewReaction->currentText() == QStringLiteral("Neutral"));
+    CHECK_FALSE(previewReaction->isEnabled());
     CHECK(dialog.dialogue().scriptName == "npc_test");
     REQUIRE(dialog.dialogue().nodes.size() == 1);
     CHECK(dialog.dialogue().nodes.front().id == "start");

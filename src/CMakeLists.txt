@@ -194,6 +194,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/SoundPlayback.cpp
     ui/dialogs/DialogueScreenWidget.h
     ui/dialogs/DialogueScreenWidget.cpp
+    ui/dialogs/FissionDialoguePreviewAssets.h
+    ui/dialogs/FissionDialoguePreviewAssets.cpp
     ui/dialogs/DialogueEditorDialog.h
     ui/dialogs/DialogueEditorDialog.cpp
     ui/dialogs/FissionDialogueEditorDialog.h

@@ -22,13 +22,13 @@ namespace {
     constexpr int REPLY_TOP = 10;
     constexpr int REPLY_RIGHT = 374;
     constexpr int REPLY_BOTTOM = 58;
-    // the option box (GAME_DIALOG_OPTIONS_WINDOW_*): its text from 5 to 388 across, 5 to 112 down
+    // the option box (GAME_DIALOG_OPTIONS_WINDOW_*): its text from 5 to 388 across, 15 to 112 down
     // (_gdProcessUpdate), each option "N. " numbered (sfall's NumbersInDialogue) and 2 pixels apart
     constexpr int OPTIONS_X = 127;
-    constexpr int OPTIONS_Y = 335;
+    constexpr int OPTIONS_Y = 325;
     constexpr int OPTION_LEFT = 5;
     constexpr int OPTION_RIGHT = 388;
-    constexpr int OPTION_TOP = 5;
+    constexpr int OPTION_TOP = 15;
     constexpr int OPTION_BOTTOM = 112;
 
 } // namespace
@@ -44,6 +44,7 @@ void DialogueScreenWidget::setArt(const QImage& screen, const Font& font, const 
     _font = font;
     _font.sheet = font.sheet.convertToFormat(QImage::Format_ARGB32);
     _colors = colors;
+    _fallbackPreview = screen.isNull();
     _tinted.clear();
     layoutOptions();
     update();
@@ -231,8 +232,6 @@ QImage DialogueScreenWidget::render() const {
     }
     if (!_backdrop.isNull()) {
         painter.drawImage(HEAD_RECT.topLeft(), _backdrop);
-    } else {
-        painter.fillRect(HEAD_RECT, QColor(24, 22, 18));
     }
     if (!_head.isNull()) {
         painter.drawImage(HEAD_RECT.topLeft(), _head);
@@ -253,7 +252,7 @@ QImage DialogueScreenWidget::render() const {
             if (y + lineHeight > REPLY_Y + REPLY_BOTTOM) {
                 break;
             }
-            drawText(image, REPLY_X + REPLY_LEFT, y, line, _colors.value("text", Qt::green));
+            drawText(image, REPLY_X + REPLY_LEFT, y, line, _colors.value("reply", _colors.value("text", Qt::green)));
             y += lineHeight;
         }
     }

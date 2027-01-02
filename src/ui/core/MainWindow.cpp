@@ -4539,7 +4539,7 @@ void MainWindow::showFissionDialogueStudioDialog() {
     const QString displayName = script.description.empty()
         ? QString::fromStdString(script.name)
         : QStringLiteral("%1 (%2)").arg(QString::fromStdString(script.description), QString::fromStdString(script.name));
-    FissionDialogueEditorDialog dialog(*_activeProject, script.name, registered->index, displayName, this);
+    FissionDialogueEditorDialog dialog(*_activeProject, script.name, registered->index, displayName, _resourcesShared.get(), this);
     dialog.exec();
 }
 
@@ -4945,7 +4945,7 @@ void MainWindow::showDialogueEditor(std::shared_ptr<MapObject> critter) {
             if (!message->text.empty()) critterName = QString::fromStdString(message->text);
         }
         showStatusMessage(tr("Opening FISSION Dialogue Studio for '%1'.").arg(QString::fromStdString(script->name)));
-        FissionDialogueEditorDialog dialog(*_activeProject, script->name, *programIndex, critterName, this);
+        FissionDialogueEditorDialog dialog(*_activeProject, script->name, *programIndex, critterName, _resourcesShared.get(), this);
         dialog.exec();
         return;
     }

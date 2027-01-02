@@ -3,6 +3,8 @@
 #include "project/FissionDialogueProjectStore.h"
 #include "project/FissionGameContentProjectStore.h"
 #include "ui/dialogs/DialogueScreenWidget.h"
+#include "ui/dialogs/FissionDialoguePreviewAssets.h"
+#include "resource/GameResources.h"
 #include "ui/theme/ThemeManager.h"
 
 #include <QApplication>
@@ -192,9 +194,11 @@ FissionDialogueEditorDialog::FissionDialogueEditorDialog(
     std::string scriptName,
     int scriptProgramIndex,
     QString critterName,
+    resource::GameResources* resources,
     QWidget* parent)
     : QDialog(parent)
     , _project(project)
+    , _resources(resources)
     , _scriptName(std::move(scriptName))
     , _scriptProgramIndex(scriptProgramIndex)
     , _critterName(std::move(critterName))
@@ -232,13 +236,19 @@ FissionDialogueEditorDialog::FissionDialogueEditorDialog(
             return entry.npcScript == _scriptName;
         });
         if (head != content->heads.end()) {
-            _headInfo->setText(tr("Registered head: %1\nDialogue background settings are managed in Project > NPC Heads and Backgrounds.")
-                .arg(QString::fromStdString(head->assetName)));
+            _headInfo->setText(tr("Registered talking head: %1\nGood / neutral / bad fidget counts: %2 / %3 / %4")
+                .arg(QString::fromStdString(head->assetName))
+                .arg(head->goodFidgetCount)
+                .arg(head->neutralFidgetCount)
+                .arg(head->badFidgetCount));
+            loadPreviewAssets(&*head);
         } else {
             _headInfo->setText(tr("No talking head is registered for this script yet. You can author dialogue now and assign a head later in Project > NPC Heads and Backgrounds."));
+            loadPreviewAssets(nullptr);
         }
     } else {
         _headInfo->setText(tr("NPC presentation settings could not be read: %1").arg(QString::fromStdString(contentError)));
+        loadPreviewAssets(nullptr);
     }
 
     _ready = true;
@@ -250,6 +260,55 @@ FissionDialogueEditorDialog::FissionDialogueEditorDialog(
     setStatus(tr("Project dialogue is stored separately from your SSL source. Save generates the native message file and a managed SSL include."));
 }
 
+void FissionDialogueEditorDialog::loadPreviewAssets(const project::FissionHeadDefinition* head)
+{
+    if (head != nullptr) {
+        _previewHead = *head;
+    } else {
+        _previewHead.reset();
+    }
+    if (_previewReaction != nullptr) {
+        _previewReaction->setEnabled(_previewHead.has_value() && _resources != nullptr);
+    }
+    refreshPreviewAssets();
+}
+
+void FissionDialogueEditorDialog::refreshPreviewAssets()
+{
+    if (_resources == nullptr) {
+        _screen->setFallbackPreview();
+        _previewHint->setText(tr("No active project resource context was supplied. Previewing the fallback layout."));
+        return;
+    }
+
+    auto reaction = FissionDialoguePreviewReaction::Neutral;
+    if (_previewReaction != nullptr) {
+        switch (_previewReaction->currentData().toInt()) {
+        case static_cast<int>(FissionDialoguePreviewReaction::Good):
+            reaction = FissionDialoguePreviewReaction::Good;
+            break;
+        case static_cast<int>(FissionDialoguePreviewReaction::Bad):
+            reaction = FissionDialoguePreviewReaction::Bad;
+            break;
+        default:
+            break;
+        }
+    }
+    const auto assets = loadFissionDialoguePreviewAssets(
+        *_resources, _previewHead ? &*_previewHead : nullptr, reaction);
+    if (assets.screenLoaded) {
+        _screen->setArt(assets.screen, assets.font, assets.colors);
+    } else {
+        _screen->setFallbackPreview();
+        if (assets.fontLoaded) {
+            _screen->setArt(QImage(), assets.font, assets.colors);
+        }
+    }
+    _screen->setBackdrop(assets.backdrop);
+    _screen->setHeadFrame(assets.head);
+    _previewHint->setText(assets.description);
+}
+
 void FissionDialogueEditorDialog::buildUi()
 {
     auto* main = new QHBoxLayout(this);
@@ -257,17 +316,27 @@ void FissionDialogueEditorDialog::buildUi()
     main->setSpacing(14);
 
     auto* left = new QVBoxLayout();
+    auto* previewHeader = new QHBoxLayout();
     auto* title = new QLabel(tr("GAME PREVIEW"));
     title->setStyleSheet(QStringLiteral("font-weight: 700; letter-spacing: 1px;"));
-    left->addWidget(title);
+    previewHeader->addWidget(title);
+    previewHeader->addStretch(1);
+    _previewReaction = new QComboBox();
+    _previewReaction->setObjectName(QStringLiteral("fissionDialoguePreviewReaction"));
+    _previewReaction->addItem(tr("Neutral"), static_cast<int>(FissionDialoguePreviewReaction::Neutral));
+    _previewReaction->addItem(tr("Good"), static_cast<int>(FissionDialoguePreviewReaction::Good));
+    _previewReaction->addItem(tr("Bad"), static_cast<int>(FissionDialoguePreviewReaction::Bad));
+    _previewReaction->setEnabled(false);
+    previewHeader->addWidget(_previewReaction);
+    left->addLayout(previewHeader);
     _screen = new DialogueScreenWidget();
     _screen->setObjectName(QStringLiteral("fissionDialogueScreen"));
     _screen->setFallbackPreview();
     left->addWidget(_screen, 1);
-    auto* previewHint = new QLabel(tr("Preview uses the Fallout dialogue layout. Target-specific head and background art will be resolved in the presentation pass."));
-    previewHint->setWordWrap(true);
-    previewHint->setStyleSheet(ui::theme::styles::mutedText());
-    left->addWidget(previewHint);
+    _previewHint = new QLabel(tr("Waiting for the active project's Fallout dialogue assets."));
+    _previewHint->setWordWrap(true);
+    _previewHint->setStyleSheet(ui::theme::styles::mutedText());
+    left->addWidget(_previewHint);
     main->addLayout(left, 1);
 
     auto* right = new QVBoxLayout();
@@ -354,6 +423,7 @@ void FissionDialogueEditorDialog::buildUi()
     connect(_removeOptionButton, &QPushButton::clicked, this, &FissionDialogueEditorDialog::removeOption);
     connect(_optionList, &QListWidget::itemDoubleClicked, this, &FissionDialogueEditorDialog::editOption);
     connect(_screen, &DialogueScreenWidget::optionClicked, this, &FissionDialogueEditorDialog::followPreviewOption);
+    connect(_previewReaction, &QComboBox::currentIndexChanged, this, [this] { refreshPreviewAssets(); });
     connect(_replyEdit, &QLineEdit::textEdited, this, [this] { if (!_loadingUi) refreshPreview(); });
     connect(_voiceEdit, &QLineEdit::textEdited, this, [this] { if (!_loadingUi) storeCurrentNode(); });
     connect(saveButton, &QPushButton::clicked, this, &FissionDialogueEditorDialog::save);
