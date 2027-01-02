@@ -491,49 +491,49 @@ void ProCritterWidget::loadFromPro(const std::shared_ptr<Pro>& pro)
 {
     if (!pro || !canHandle(pro)) return;
 
-    const auto& data = pro->critterData;
-    _headFid = static_cast<int32_t>(data.headFID);
+    const auto& critterData = pro->critterData;
+    _headFid = static_cast<int32_t>(critterData.headFID);
     updateHeadFidLabel();
-    setSpinBoxValuePreserving(_aiPacketEdit, static_cast<int32_t>(data.aiPacket));
+    setSpinBoxValuePreserving(_aiPacketEdit, static_cast<int32_t>(critterData.aiPacket));
     updateAiPacketNameLabel();
-    setSpinBoxValuePreserving(_teamNumberEdit, static_cast<int32_t>(data.teamNumber));
+    setSpinBoxValuePreserving(_teamNumberEdit, static_cast<int32_t>(critterData.teamNumber));
 
-    _originalCritterFlags = data.flags;
-    _barterCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_BARTER));
-    _noStealCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_NO_STEAL));
-    _noDropCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_NO_DROP));
-    _noLimbsCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_NO_LIMBS));
-    _noAgeCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_NO_AGE));
-    _noHealCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_NO_HEAL));
-    _invulnerableCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_INVULNERABLE));
-    _noFlattenCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_FLAT));
-    _specialDeathCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_SPECIAL_DEATH));
-    _longLimbsCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_LONG_LIMBS));
-    _noKnockbackCheck->setChecked(Pro::hasFlag(data.flags, Pro::CritterFlags::CRITTER_NO_KNOCKBACK));
+    _originalCritterFlags = critterData.flags;
+    _barterCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_BARTER));
+    _noStealCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_NO_STEAL));
+    _noDropCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_NO_DROP));
+    _noLimbsCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_NO_LIMBS));
+    _noAgeCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_NO_AGE));
+    _noHealCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_NO_HEAL));
+    _invulnerableCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_INVULNERABLE));
+    _noFlattenCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_FLAT));
+    _specialDeathCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_SPECIAL_DEATH));
+    _longLimbsCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_LONG_LIMBS));
+    _noKnockbackCheck->setChecked(Pro::hasFlag(critterData.flags, Pro::CritterFlags::CRITTER_NO_KNOCKBACK));
 
-    setSpinBoxValuePreserving(_maxHitPointsEdit, data.maxHitPoints);
-    setSpinBoxValuePreserving(_actionPointsEdit, data.actionPoints);
-    setSpinBoxValuePreserving(_armorClassEdit, data.armorClass);
-    setSpinBoxValuePreserving(_unarmedDamageEdit, data.unarmedDamage);
-    setSpinBoxValuePreserving(_meleeDamageEdit, data.meleeDamage);
-    setSpinBoxValuePreserving(_carryWeightMaxEdit, data.carryWeightMax);
-    setSpinBoxValuePreserving(_sequenceEdit, data.sequence);
-    setSpinBoxValuePreserving(_healingRateEdit, data.healingRate);
-    setSpinBoxValuePreserving(_criticalChanceEdit, data.criticalChance);
-    setSpinBoxValuePreserving(_betterCriticalsEdit, data.betterCriticals);
-    setSpinBoxValuePreserving(_ageEdit, data.age);
-    setComboIndex(_genderCombo, data.gender);
-    setComboIndex(_bodyTypeCombo, data.bodyType);
-    setSpinBoxValuePreserving(_experienceEdit, data.experienceForKill);
-    setComboIndex(_killTypeCombo, data.killType);
-    setComboIndex(_damageTypeCombo, data.damageType);
+    setSpinBoxValuePreserving(_maxHitPointsEdit, critterData.maxHitPoints);
+    setSpinBoxValuePreserving(_actionPointsEdit, critterData.actionPoints);
+    setSpinBoxValuePreserving(_armorClassEdit, critterData.armorClass);
+    setSpinBoxValuePreserving(_unarmedDamageEdit, critterData.unarmedDamage);
+    setSpinBoxValuePreserving(_meleeDamageEdit, critterData.meleeDamage);
+    setSpinBoxValuePreserving(_carryWeightMaxEdit, critterData.carryWeightMax);
+    setSpinBoxValuePreserving(_sequenceEdit, critterData.sequence);
+    setSpinBoxValuePreserving(_healingRateEdit, critterData.healingRate);
+    setSpinBoxValuePreserving(_criticalChanceEdit, critterData.criticalChance);
+    setSpinBoxValuePreserving(_betterCriticalsEdit, critterData.betterCriticals);
+    setSpinBoxValuePreserving(_ageEdit, critterData.age);
+    setComboIndex(_genderCombo, critterData.gender);
+    setComboIndex(_bodyTypeCombo, critterData.bodyType);
+    setSpinBoxValuePreserving(_experienceEdit, critterData.experienceForKill);
+    setComboIndex(_killTypeCombo, critterData.killType);
+    setComboIndex(_damageTypeCombo, critterData.damageType);
 
-    loadIntArrayToWidgets(_specialStatEdits, data.specialStats, NumSpecialStats);
-    loadIntArrayToWidgets(_damageThresholdEdits, data.damageThreshold, NumDamageTypes);
-    loadIntArrayToWidgets(_damageResistEdits, data.damageResist, NumDamageTypesWithRadiation);
-    loadIntArrayToWidgets(_skillEdits, data.skills, NumSkills);
+    loadIntArrayToWidgets(_specialStatEdits, critterData.specialStats, NumSpecialStats);
+    loadIntArrayToWidgets(_damageThresholdEdits, critterData.damageThreshold, NumDamageTypes);
+    loadIntArrayToWidgets(_damageResistEdits, critterData.damageResist, NumDamageTypesWithRadiation);
+    loadIntArrayToWidgets(_skillEdits, critterData.skills, NumSkills);
 
-    const auto bonusValues = bonusStatsInFissionOrder(data);
+    const auto bonusValues = bonusStatsInFissionOrder(critterData);
     for (int i = 0; i < NumBonusStats; ++i) {
         setSpinBoxValuePreserving(_bonusStatEdits[i], bonusValues[static_cast<std::size_t>(i)]);
     }
@@ -545,39 +545,39 @@ void ProCritterWidget::saveToPro(std::shared_ptr<Pro>& pro)
 {
     if (!pro || !canHandle(pro) || !hasValidExtendedFlags()) return;
 
-    auto& data = pro->critterData;
-    data.headFID = static_cast<uint32_t>(_headFid);
-    data.aiPacket = static_cast<uint32_t>(_aiPacketEdit->value());
-    data.teamNumber = static_cast<uint32_t>(_teamNumberEdit->value());
-    data.flags = currentCritterFlags();
+    auto& critterData = pro->critterData;
+    critterData.headFID = static_cast<uint32_t>(_headFid);
+    critterData.aiPacket = static_cast<uint32_t>(_aiPacketEdit->value());
+    critterData.teamNumber = static_cast<uint32_t>(_teamNumberEdit->value());
+    critterData.flags = currentCritterFlags();
 
-    data.maxHitPoints = _maxHitPointsEdit->value();
-    data.actionPoints = _actionPointsEdit->value();
-    data.armorClass = _armorClassEdit->value();
-    data.unarmedDamage = _unarmedDamageEdit->value();
-    data.meleeDamage = _meleeDamageEdit->value();
-    data.carryWeightMax = _carryWeightMaxEdit->value();
-    data.sequence = _sequenceEdit->value();
-    data.healingRate = _healingRateEdit->value();
-    data.criticalChance = _criticalChanceEdit->value();
-    data.betterCriticals = _betterCriticalsEdit->value();
-    data.age = _ageEdit->value();
-    data.gender = static_cast<int32_t>(getComboIndex(_genderCombo));
-    data.bodyType = static_cast<int32_t>(getComboIndex(_bodyTypeCombo));
-    data.experienceForKill = _experienceEdit->value();
-    data.killType = static_cast<int32_t>(getComboIndex(_killTypeCombo));
-    data.damageType = static_cast<int32_t>(getComboIndex(_damageTypeCombo));
+    critterData.maxHitPoints = _maxHitPointsEdit->value();
+    critterData.actionPoints = _actionPointsEdit->value();
+    critterData.armorClass = _armorClassEdit->value();
+    critterData.unarmedDamage = _unarmedDamageEdit->value();
+    critterData.meleeDamage = _meleeDamageEdit->value();
+    critterData.carryWeightMax = _carryWeightMaxEdit->value();
+    critterData.sequence = _sequenceEdit->value();
+    critterData.healingRate = _healingRateEdit->value();
+    critterData.criticalChance = _criticalChanceEdit->value();
+    critterData.betterCriticals = _betterCriticalsEdit->value();
+    critterData.age = _ageEdit->value();
+    critterData.gender = static_cast<int32_t>(getComboIndex(_genderCombo));
+    critterData.bodyType = static_cast<int32_t>(getComboIndex(_bodyTypeCombo));
+    critterData.experienceForKill = _experienceEdit->value();
+    critterData.killType = static_cast<int32_t>(getComboIndex(_killTypeCombo));
+    critterData.damageType = static_cast<int32_t>(getComboIndex(_damageTypeCombo));
 
-    saveWidgetsToIntArray(_specialStatEdits, data.specialStats, NumSpecialStats);
-    saveWidgetsToIntArray(_damageThresholdEdits, data.damageThreshold, NumDamageTypes);
-    saveWidgetsToIntArray(_damageResistEdits, data.damageResist, NumDamageTypesWithRadiation);
-    saveWidgetsToIntArray(_skillEdits, data.skills, NumSkills);
+    saveWidgetsToIntArray(_specialStatEdits, critterData.specialStats, NumSpecialStats);
+    saveWidgetsToIntArray(_damageThresholdEdits, critterData.damageThreshold, NumDamageTypes);
+    saveWidgetsToIntArray(_damageResistEdits, critterData.damageResist, NumDamageTypesWithRadiation);
+    saveWidgetsToIntArray(_skillEdits, critterData.skills, NumSkills);
 
     std::array<int32_t, NumBonusStats> bonusValues{};
     for (int i = 0; i < NumBonusStats; ++i) {
         bonusValues[static_cast<std::size_t>(i)] = _bonusStatEdits[i]->value();
     }
-    storeBonusStatsInFissionOrder(data, bonusValues);
+    storeBonusStatsInFissionOrder(critterData, bonusValues);
 
     bool ok = false;
     const uint32_t extendedFlags = _extendedFlagsEdit->text().toUInt(&ok, 16);
