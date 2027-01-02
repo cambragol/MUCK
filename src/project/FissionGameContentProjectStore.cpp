@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kFormatId = "muck-fission-game-content-project";
-constexpr unsigned kSchemaVersion = 2;
+constexpr unsigned kSchemaVersion = 3;
 
 struct StoredProjectMetadata {
     FissionGameContentProject content;
@@ -87,6 +87,8 @@ Json serializeProject(
     root["gvars"] = Json::array();
     root["quests"] = Json::array();
     root["holodisks"] = Json::array();
+    root["heads"] = Json::array();
+    root["backgrounds"] = Json::array();
 
     for (const FissionGvarDefinition& gvar : content.gvars) {
         Json item = Json::object();
@@ -125,6 +127,28 @@ Json serializeProject(
         item["body"] = holodisk.body;
         root["holodisks"].push_back(std::move(item));
     }
+    for (const FissionHeadDefinition& head : content.heads) {
+        Json item = Json::object();
+        item["assetName"] = head.assetName;
+        item["goodFidgetCount"] = head.goodFidgetCount;
+        item["neutralFidgetCount"] = head.neutralFidgetCount;
+        item["badFidgetCount"] = head.badFidgetCount;
+        item["npcScript"] = head.npcScript;
+        item["backgroundGvar"] = Json::object();
+        if (head.backgroundGvar) {
+            item["backgroundGvar"] = Json::object({
+                { "vanilla", head.backgroundGvar->vanilla },
+                { "vanillaIndex", head.backgroundGvar->vanillaIndex },
+                { "modName", head.backgroundGvar->modName },
+                { "symbol", head.backgroundGvar->symbol },
+            });
+        }
+        item["staticBackground"] = head.staticBackground;
+        root["heads"].push_back(std::move(item));
+    }
+    for (const FissionBackgroundDefinition& background : content.backgrounds) {
+        root["backgrounds"].push_back(Json::object({ { "assetName", background.assetName } }));
+    }
     root["generatedOutputs"] = Json::array();
     for (const FissionGameContentProjectFile& output : generatedOutputs) {
         root["generatedOutputs"].push_back(Json::object({
@@ -151,15 +175,19 @@ bool deserializeProject(
     const auto gvars = root.find("gvars");
     const auto quests = root.find("quests");
     const auto holodisks = root.find("holodisks");
+    const auto heads = root.find("heads");
+    const auto backgrounds = root.find("backgrounds");
     const auto outputs = root.find("generatedOutputs");
     const bool supportedVersion = version != root.end() && version->is_number_integer()
-        && (version->get<int>() == 1 || version->get<int>() == static_cast<int>(kSchemaVersion));
+        && version->get<int>() >= 1 && version->get<int>() <= static_cast<int>(kSchemaVersion);
     if (format == root.end() || !format->is_string() || format->get<std::string>() != kFormatId
         || !supportedVersion
         || gvars == root.end() || !gvars->is_array()
         || quests == root.end() || !quests->is_array()
         || outputs == root.end() || !outputs->is_array()
-        || (version->get<int>() >= 2 && (holodisks == root.end() || !holodisks->is_array()))) {
+        || (version->get<int>() >= 2 && (holodisks == root.end() || !holodisks->is_array()))
+        || (version->get<int>() >= 3 && (heads == root.end() || !heads->is_array()
+            || backgrounds == root.end() || !backgrounds->is_array()))) {
         setError(error, "Unsupported or invalid FISSION game-content project metadata format");
         return false;
     }
@@ -225,6 +253,53 @@ bool deserializeProject(
                 return false;
             }
             parsed.holodisks.push_back(std::move(holodisk));
+        }
+    }
+    if (version->get<int>() >= 3) {
+        for (const Json& item : *heads) {
+            if (!item.is_object()) {
+                setError(error, "Invalid head definition in FISSION game-content metadata");
+                return false;
+            }
+            FissionHeadDefinition head;
+            if (!readString(item, "assetName", head.assetName)
+                || !readInt(item, "goodFidgetCount", head.goodFidgetCount)
+                || !readInt(item, "neutralFidgetCount", head.neutralFidgetCount)
+                || !readInt(item, "badFidgetCount", head.badFidgetCount)
+                || !readString(item, "npcScript", head.npcScript)
+                || !readString(item, "staticBackground", head.staticBackground)) {
+                setError(error, "Invalid head definition fields in FISSION game-content metadata");
+                return false;
+            }
+            const auto backgroundGvar = item.find("backgroundGvar");
+            if (backgroundGvar == item.end() || !backgroundGvar->is_object()) {
+                setError(error, "Invalid head background GVAR in FISSION game-content metadata");
+                return false;
+            }
+            if (!backgroundGvar->empty()) {
+                FissionGvarReference reference;
+                if (!readBool(*backgroundGvar, "vanilla", reference.vanilla)
+                    || !readInt(*backgroundGvar, "vanillaIndex", reference.vanillaIndex)
+                    || !readString(*backgroundGvar, "modName", reference.modName)
+                    || !readString(*backgroundGvar, "symbol", reference.symbol)) {
+                    setError(error, "Invalid head background GVAR reference fields in FISSION game-content metadata");
+                    return false;
+                }
+                head.backgroundGvar = std::move(reference);
+            }
+            parsed.heads.push_back(std::move(head));
+        }
+        for (const Json& item : *backgrounds) {
+            if (!item.is_object()) {
+                setError(error, "Invalid background definition in FISSION game-content metadata");
+                return false;
+            }
+            FissionBackgroundDefinition background;
+            if (!readString(item, "assetName", background.assetName)) {
+                setError(error, "Invalid background definition fields in FISSION game-content metadata");
+                return false;
+            }
+            parsed.backgrounds.push_back(std::move(background));
         }
     }
 
@@ -430,6 +505,22 @@ bool validateGeneratedOutputManifest(
             const auto path = fissionHolodiskMessagesProjectRelativePath(descriptor.internalName, holodisk.blockKey);
             if (!path || !expected.emplace(*path).second) {
                 setError(error, "Invalid or duplicate holodisk message path in FISSION game-content metadata");
+                return false;
+            }
+        }
+    }
+    if (schemaVersion >= 3) {
+        if (!content.heads.empty()) {
+            const auto path = fissionHeadListProjectRelativePath(descriptor.internalName);
+            if (!path || !expected.emplace(*path).second) {
+                setError(error, "Invalid or duplicate FISSION head-list path in game-content metadata");
+                return false;
+            }
+        }
+        if (!content.backgrounds.empty()) {
+            const auto path = fissionBackgroundListProjectRelativePath(descriptor.internalName);
+            if (!path || !expected.emplace(*path).second) {
+                setError(error, "Invalid or duplicate FISSION background-list path in game-content metadata");
                 return false;
             }
         }

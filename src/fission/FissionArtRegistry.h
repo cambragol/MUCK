@@ -41,6 +41,14 @@ struct FissionArtEntry {
     std::filesystem::path listPath;
     std::filesystem::path sourceMount;
     std::string sourceLabel;
+    // FISSION-specific metadata carried by art/heads/heads_<mod>.lst.
+    // These fields remain unset/default for every other art category.
+    int goodFidgetCount = 0;
+    int neutralFidgetCount = 0;
+    int badFidgetCount = 0;
+    std::string npcScript;
+    std::optional<int> backgroundGvarIndex;
+    std::optional<int> staticBackgroundIndex;
 };
 
 struct FissionArtCollision {

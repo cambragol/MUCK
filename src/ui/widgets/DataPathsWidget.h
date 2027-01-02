@@ -18,10 +18,10 @@ namespace geck {
 class Settings;
 
 /**
- * @brief Widget for managing Fallout 2 data paths
+ * @brief Widget for managing default standalone game data sources
  *
  * Provides UI for adding, removing, and auto-detecting Fallout 2 data paths.
- * Handles validation and visual feedback for path entries.
+ * Handles validation and visual feedback for path entries. Project sessions use their own target installation.
  */
 class DataPathsWidget : public QGroupBox {
     Q_OBJECT

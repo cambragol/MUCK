@@ -93,6 +93,7 @@ private:
     std::shared_ptr<resource::GameResources> _resources;
     std::vector<std::filesystem::path> _nativeDirectories;
     std::filesystem::path _projectRoot;
+    std::vector<std::filesystem::path> _baseGameDataPaths;
     std::vector<std::string> _projectDependencies;
 };
 
@@ -165,7 +166,9 @@ public:
     // Search and filtering
     void setSearchFilter(const QString& filter);
     void setFileTypeFilter(const QString& fileType);
-    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies, bool fissionModProject = false);
+    void setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies,
+        bool fissionModProject = false,
+        const std::vector<std::filesystem::path>& baseGameDataPaths = {});
     /// Use the same project-scoped external sources as the Object Palette.
     void setExternalResourceSourceManager(resource::ExternalResourceSourceManager* manager);
 
@@ -265,6 +268,7 @@ private:
     bool _projectOnly = false;
     resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
     std::filesystem::path _projectRoot;
+    std::vector<std::filesystem::path> _baseGameDataPaths;
     std::vector<std::string> _projectDependencies;
     bool _isFissionModProject = false;
 

@@ -1,8 +1,10 @@
 #include "ProjectPropertiesDialog.h"
+#include "TargetInstallationDialog.h"
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
+#include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -16,8 +18,25 @@ namespace geck {
 ProjectPropertiesDialog::ProjectPropertiesDialog(
     const project::ProjectDescriptor& descriptor,
     QWidget* parent)
+    : ProjectPropertiesDialog(descriptor, std::optional<project::ProjectWorkspace>{}, parent)
+{
+}
+
+ProjectPropertiesDialog::ProjectPropertiesDialog(
+    const project::ProjectDescriptor& descriptor,
+    const project::ProjectWorkspace& workspace,
+    QWidget* parent)
+    : ProjectPropertiesDialog(descriptor, std::optional<project::ProjectWorkspace>{workspace}, parent)
+{
+}
+
+ProjectPropertiesDialog::ProjectPropertiesDialog(
+    const project::ProjectDescriptor& descriptor,
+    std::optional<project::ProjectWorkspace> workspace,
+    QWidget* parent)
     : QDialog(parent)
     , _originalDescriptor(descriptor)
+    , _workspace(std::move(workspace))
 {
     setWindowTitle(tr("Project Properties"));
     setModal(true);
@@ -49,6 +68,24 @@ ProjectPropertiesDialog::ProjectPropertiesDialog(
         : tr("Unknown target");
     auto* targetLabel = new QLabel(targetName, this);
     form->addRow(tr("Target:"), targetLabel);
+
+    auto* installationRow = new QHBoxLayout();
+    _targetInstallationLabel = new QLabel(this);
+    _targetInstallationLabel->setObjectName(QStringLiteral("projectTargetInstallationStatus"));
+    _targetInstallationLabel->setWordWrap(true);
+    installationRow->addWidget(_targetInstallationLabel, 1);
+    auto* installationButton = new QPushButton(tr("Change Installation..."), this);
+    installationButton->setObjectName(QStringLiteral("changeProjectTargetInstallationButton"));
+    installationButton->setEnabled(_workspace.has_value() && profile != nullptr);
+    connect(installationButton, &QPushButton::clicked, this, &ProjectPropertiesDialog::chooseTargetInstallation);
+    installationRow->addWidget(installationButton);
+    form->addRow(tr("Base game installation:"), installationRow);
+
+    if (_workspace) {
+        std::string installationError;
+        _currentInstallation = project::TargetInstallationStore::load(*_workspace, &installationError);
+    }
+    updateTargetInstallationLabel();
 
     _descriptionEdit = new QPlainTextEdit(QString::fromStdString(descriptor.description), this);
     _descriptionEdit->setMaximumHeight(100);
@@ -88,6 +125,34 @@ ProjectPropertiesDialog::ProjectPropertiesDialog(
 std::optional<project::ProjectDescriptor> ProjectPropertiesDialog::takeUpdatedDescriptor()
 {
     return std::move(_updatedDescriptor);
+}
+
+std::optional<project::TargetInstallation> ProjectPropertiesDialog::takeUpdatedTargetInstallation()
+{
+    return std::move(_updatedInstallation);
+}
+
+void ProjectPropertiesDialog::chooseTargetInstallation()
+{
+    TargetInstallationDialog dialog(_originalDescriptor.target,
+        _updatedInstallation ? _updatedInstallation : _currentInstallation, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    _updatedInstallation = dialog.takeInstallation();
+    updateTargetInstallationLabel();
+}
+
+void ProjectPropertiesDialog::updateTargetInstallationLabel()
+{
+    const auto& installation = _updatedInstallation ? _updatedInstallation : _currentInstallation;
+    if (!installation) {
+        _targetInstallationLabel->setText(tr("Not configured. The project must be relinked to its base game installation before use."));
+        return;
+    }
+    const std::u8string utf8 = installation->rootPath.u8string();
+    _targetInstallationLabel->setText(QString::fromUtf8(
+        reinterpret_cast<const char*>(utf8.data()), static_cast<qsizetype>(utf8.size())));
 }
 
 void ProjectPropertiesDialog::acceptChanges()

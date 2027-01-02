@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,15 +44,28 @@ struct PatternVariant {
     int tileRepeat = 1;
 };
 
+/// Provenance for the numeric resource IDs stored in a stamp. `sourceGameKey` distinguishes
+/// Fallout 2, Sonora, Nevada, etc.; it is deliberately not the runtime name (FISSION).
+/// Project-created stamps also record the source project namespace so a consuming project can
+/// require that project as a dependency before placing its PRO/FID references.
+struct PatternOrigin {
+    std::string sourceGameKey;
+    std::string sourceTargetProfileKey;
+    std::string sourceProjectId;
+    std::string sourceProjectInternalName;
+};
+
 /// A reusable prefab captured from a selection, holding one or more orientation
 /// variants the editor cycles through at stamp time. Serialized to JSON by
-/// PatternSerializer.
+/// PatternSerializer. Version 1 files remain readable but have no provenance and
+/// therefore cannot be assumed compatible with a project target.
 struct Pattern {
-    static constexpr int CURRENT_VERSION = 1;
+    static constexpr int CURRENT_VERSION = 2;
 
     std::string name;
     int version = CURRENT_VERSION;
     std::vector<PatternVariant> variants; ///< At least one.
+    std::optional<PatternOrigin> origin;
 };
 
 } // namespace geck::pattern

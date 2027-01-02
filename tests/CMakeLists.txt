@@ -2,6 +2,7 @@
 add_executable(general_tests
     general/test_ammo_caliber_names.cpp
     general/test_project_model.cpp
+    general/test_target_installation_store.cpp
     general/test_utf8_path.cpp
     general/test_project_descriptor_store.cpp
     general/test_external_resource_source_manager.cpp
@@ -157,6 +158,8 @@ add_executable(qt_tests
     # Preferences: a macOS .app fixes the game root, so the data-directory field follows it.
     qt/test_game_location_widget.cpp
     qt/test_settings_first_run.cpp
+    qt/test_target_installation_dialog.cpp
+    qt/test_target_installation_validator.cpp
     qt/test_other_games.cpp
     qt/test_town_label_dialog.cpp
     qt/test_readme_shots.cpp

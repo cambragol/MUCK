@@ -1,4 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
+#include <spdlog/logger.h>
+#include <spdlog/sinks/base_sink.h>
+#include <spdlog/spdlog.h>
 
 #include "format/lst/Lst.h"
 #include "format/pro/Pro.h"
@@ -9,6 +12,10 @@
 #include "ui/panels/ObjectPalettePanel.h"
 #include "pattern/PatternLibrary.h"
 #include "pattern/PatternSerializer.h"
+#include "pattern/PatternThumbnail.h"
+#include "pattern/PatternProjectCompatibility.h"
+#include "editor/HexagonGrid.h"
+#include "project/Project.h"
 #include "resource/MapCompleteness.h"
 #include "ui/assets/ModToolsRunner.h"
 #include "ui/Settings.h"
@@ -34,6 +41,7 @@
 #include <QTreeView>
 #include <QComboBox>
 #include <QImage>
+#include <QPixmapCache>
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QTemporaryDir>
@@ -43,12 +51,49 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
 #include <system_error>
 
 // The object palette's Game list shows another game's pieces from a resource set of its own, and
 // bringing one into the mod mounts an overlay whose lists replace the ones already read.
 
 namespace {
+
+class CapturedPatternLogSink final : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    std::vector<std::string> messages;
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& message) override {
+        spdlog::memory_buf_t formatted;
+        this->formatter_->format(message, formatted);
+        messages.emplace_back(formatted.data(), formatted.size());
+    }
+    void flush_() override {}
+};
+
+class PatternLoggerSinkScope final {
+public:
+    explicit PatternLoggerSinkScope(spdlog::sink_ptr sink)
+        : _logger(spdlog::default_logger())
+        , _previousSinks(_logger->sinks())
+        , _previousLevel(_logger->level()) {
+        _logger->sinks().push_back(std::move(sink));
+        _logger->set_level(spdlog::level::warn);
+    }
+    ~PatternLoggerSinkScope() {
+        _logger->sinks() = std::move(_previousSinks);
+        _logger->set_level(_previousLevel);
+    }
+    PatternLoggerSinkScope(const PatternLoggerSinkScope&) = delete;
+    PatternLoggerSinkScope& operator=(const PatternLoggerSinkScope&) = delete;
+private:
+    std::shared_ptr<spdlog::logger> _logger;
+    std::vector<spdlog::sink_ptr> _previousSinks;
+    spdlog::level::level_enum _previousLevel;
+};
 
 void write(const std::filesystem::path& path, const std::string& text) {
     std::filesystem::create_directories(path.parent_path());
@@ -170,6 +215,154 @@ TEST_CASE("The object palette releases cached other-game resources", "[qt][other
     CHECK(loaded->files().exists("proto/items/items.lst"));
     palette.releaseOtherGames();
     CHECK(palette.otherGameResources("other", "Other Game") != nullptr);
+}
+
+TEST_CASE("Project Pattern Library stores project stamps privately and identifies incompatible origins", "[qt][othergames][project][pattern]") {
+    QTemporaryDir tmp;
+    REQUIRE(tmp.isValid());
+
+    geck::project::ProjectDescriptor descriptor;
+    descriptor.displayName = "Sonora Pattern Test";
+    descriptor.internalName = "SonoraPatternTest";
+    descriptor.target = geck::project::TargetProfileId::FissionSonora;
+    // Project::createWorkspace() creates the workspace root, so keep it below the
+    // already-existing QTemporaryDir rather than using the temporary directory itself.
+    geck::project::Project project = geck::project::Project::create(descriptor,
+        std::filesystem::path(tmp.path().toStdU16String()) / "SonoraPatternTest");
+    std::string projectError;
+    const bool workspaceCreated = project.createWorkspace(&projectError);
+    INFO("Project workspace creation failed: " << projectError);
+    REQUIRE(workspaceCreated);
+
+    const auto custom = project.workspace().editorDataPath() / "patterns" / "Custom";
+    std::filesystem::create_directories(custom);
+
+    auto writePattern = [&custom](const std::string& fileName, const std::string& name,
+        std::optional<geck::pattern::PatternOrigin> origin) {
+        geck::pattern::Pattern stamp;
+        stamp.name = name;
+        stamp.origin = std::move(origin);
+        geck::pattern::PatternVariant variant;
+        variant.anchorHex = 0;
+        stamp.variants.push_back(variant);
+        write(custom / fileName, geck::pattern::PatternSerializer::serialize(stamp).toStdString());
+    };
+    writePattern("compatible.json", "compatible",
+        geck::pattern::PatternOrigin{ "sonora", "fission-sonora", {}, {} });
+    writePattern("foreign.json", "foreign",
+        geck::pattern::PatternOrigin{ "fallout2", "fallout2", {}, {} });
+    writePattern("unverified.json", "unverified", std::nullopt);
+    geck::pattern::Pattern missingResourceStamp;
+    missingResourceStamp.name = "missing-resource";
+    missingResourceStamp.origin = geck::pattern::PatternOrigin{ "sonora", "fission-sonora", {}, {} };
+    geck::pattern::PatternVariant missingResourceVariant;
+    missingResourceVariant.objects.push_back({ 0, 0, 1, 0x030006B1u, 0, 0 });
+    missingResourceStamp.variants.push_back(std::move(missingResourceVariant));
+    write(custom / "missing-resource.json", geck::pattern::PatternSerializer::serialize(missingResourceStamp).toStdString());
+
+    geck::resource::GameResources resources;
+    geck::PatternBrowserDialog dialog(resources);
+    REQUIRE(dialog.setProjectContext(project));
+    dialog.show();
+
+    auto* tree = dialog.findChild<QTreeView*>("projectPatternsTree");
+    REQUIRE(tree != nullptr);
+    auto* grid = dialog.findChild<QListWidget*>();
+    REQUIRE(grid != nullptr);
+    const QString customPath = QString::fromStdString(custom.string());
+    QTRY_VERIFY(folderIndex(tree, customPath).isValid());
+    tree->setCurrentIndex(folderIndex(tree, customPath));
+    QTRY_COMPARE(grid->count(), 4);
+
+    const auto itemNamed = [grid](const QString& name) -> QListWidgetItem* {
+        for (int i = 0; i < grid->count(); ++i) {
+            if (grid->item(i)->text() == name) return grid->item(i);
+        }
+        return nullptr;
+    };
+    const auto* compatible = itemNamed(QStringLiteral("compatible"));
+    const auto* foreign = itemNamed(QStringLiteral("foreign"));
+    const auto* unverified = itemNamed(QStringLiteral("unverified"));
+    const auto* missingResource = itemNamed(QStringLiteral("missing-resource"));
+    REQUIRE(compatible != nullptr);
+    REQUIRE(foreign != nullptr);
+    REQUIRE(unverified != nullptr);
+    REQUIRE(missingResource != nullptr);
+    CHECK(compatible->toolTip().isEmpty());
+    CHECK(foreign->toolTip().contains("not FISSION - Fallout Sonora"));
+    CHECK(unverified->toolTip().contains("no source-game metadata"));
+    CHECK(missingResource->toolTip().contains("unavailable"));
+
+    geck::project::ProjectDescriptor dependencyDescriptor = project.descriptor();
+    dependencyDescriptor.dependencies = { "SharedAssets" };
+    geck::pattern::Pattern dependencyStamp;
+    dependencyStamp.origin = geck::pattern::PatternOrigin{
+        "sonora", "fission-sonora", "b782c0a7-2649-4a15-b6e1-bb1e8cc47a21", "SharedAssets"
+    };
+    CHECK(geck::pattern::checkProjectPatternCompatibility(dependencyStamp, dependencyDescriptor).compatible());
+
+    geck::pattern::Pattern otherWorkspaceStamp;
+    otherWorkspaceStamp.origin = geck::pattern::PatternOrigin{
+        "sonora", "fission-sonora", "b782c0a7-2649-4a15-b6e1-bb1e8cc47a22", "SonoraPatternTest"
+    };
+    CHECK(geck::pattern::checkProjectPatternCompatibility(otherWorkspaceStamp, project.descriptor()).status
+        == geck::pattern::ProjectPatternCompatibilityStatus::MissingProjectDependency);
+}
+
+TEST_CASE("Pattern thumbnails skip unavailable object art without warning", "[qt][pattern][thumbnail]") {
+    auto sink = std::make_shared<CapturedPatternLogSink>();
+    PatternLoggerSinkScope loggerScope(sink);
+
+    geck::resource::GameResources resources;
+    geck::HexagonGrid hexgrid;
+    geck::pattern::Pattern pattern;
+    geck::pattern::PatternVariant variant;
+    // A vanilla WALL FID whose art list is absent from this deliberately empty resource set.
+    variant.objects.push_back({ 0, 0, 0, 0x030006B1u, 0, 0 });
+    pattern.variants.push_back(std::move(variant));
+
+    const QPixmap thumbnail = geck::pattern::PatternThumbnail::forPattern(
+        pattern, QString(), resources, hexgrid, 96);
+
+    CHECK(thumbnail.isNull());
+    CHECK(sink->messages.empty());
+}
+
+TEST_CASE("Pattern thumbnail cache is isolated by the mounted game resources", "[qt][pattern][thumbnail][othergames]") {
+    QTemporaryDir temp;
+    REQUIRE(temp.isValid());
+    const std::filesystem::path root(temp.path().toStdU16String());
+    const auto gameWithArt = root / "game-with-art";
+    std::filesystem::create_directories(gameWithArt / "art" / "walls");
+    std::filesystem::copy_file(geck::test::dataPath("color.pal"), gameWithArt / "color.pal");
+    std::filesystem::copy_file(geck::test::dataPath("flower.frm"),
+        gameWithArt / "art" / "walls" / "wall.frm");
+    write(gameWithArt / "art" / "walls" / "walls.lst", "wall.frm\r\n");
+
+    const auto stampPath = root / "shared-stamp.json";
+    write(stampPath, "same stamp source for both resource sets");
+
+    geck::resource::GameResources resourcesWithArt;
+    resourcesWithArt.files().addDataPath(gameWithArt);
+    geck::resource::GameResources resourcesWithoutArt;
+    geck::HexagonGrid hexgrid;
+
+    geck::pattern::Pattern pattern;
+    geck::pattern::PatternVariant variant;
+    // WALL index zero resolves to the fixture FRM in the first game only.
+    variant.objects.push_back({ 0, 0, 0, 0x03000000u, 0, 0 });
+    pattern.variants.push_back(std::move(variant));
+
+    QPixmapCache::clear();
+    const QPixmap firstGameThumbnail = geck::pattern::PatternThumbnail::forPattern(
+        pattern, QString::fromStdString(stampPath.string()), resourcesWithArt, hexgrid, 96);
+    REQUIRE_FALSE(firstGameThumbnail.isNull());
+
+    // The stamp path and file are unchanged. The second game's resource set has no wall art,
+    // so it must not reuse a thumbnail rendered with the first game's resources.
+    const QPixmap secondGameThumbnail = geck::pattern::PatternThumbnail::forPattern(
+        pattern, QString::fromStdString(stampPath.string()), resourcesWithoutArt, hexgrid, 96);
+    CHECK(secondGameThumbnail.isNull());
 }
 
 TEST_CASE("The Pattern Library lists the stamps that came with gecko under the user's own", "[qt][othergames]") {

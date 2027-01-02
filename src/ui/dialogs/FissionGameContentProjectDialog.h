@@ -8,6 +8,7 @@
 #include <tuple>
 #include <vector>
 
+#include "fission/FissionArtRegistry.h"
 #include "project/FissionGameContentProject.h"
 #include "project/Project.h"
 
@@ -21,14 +22,15 @@ namespace resource {
 class GameResources;
 }
 
-/// FISSION project authoring for GVARs, Pip-Boy quests, and holodisks. These
-/// managers share one symbolic model and one transactional project store.
+/// FISSION project authoring for GVARs, Pip-Boy quests, holodisks, and NPC
+/// presentation. These managers share one symbolic model and transactional store.
 class FissionGameContentProjectDialog final : public QDialog {
 public:
     enum class Page {
         Gvars,
         Quests,
         Holodisks,
+        NpcPresentation,
     };
 
     FissionGameContentProjectDialog(
@@ -51,6 +53,8 @@ private:
     void refreshGvarTable();
     void refreshQuestTable();
     void refreshHolodiskTable();
+    void refreshHeadTable();
+    void refreshBackgroundTable();
     void addGvar();
     void editGvar();
     void removeGvar();
@@ -61,6 +65,14 @@ private:
     void addHolodisk();
     void editHolodisk();
     void removeHolodisk();
+    void addHead();
+    void editHead();
+    void removeHead();
+    void importHeadArt();
+    void importHeadVoiceFolder();
+    void addBackground();
+    void removeBackground();
+    void importBackgroundArt();
     void saveProject();
     [[nodiscard]] project::FissionGameContentResolveContext makeResolver() const;
     [[nodiscard]] std::optional<int> resolveGvar(const project::FissionGvarReference& reference) const;
@@ -69,6 +81,10 @@ private:
     [[nodiscard]] int selectedGvarIndex() const;
     [[nodiscard]] int selectedQuestIndex() const;
     [[nodiscard]] int selectedHolodiskIndex() const;
+    [[nodiscard]] int selectedHeadIndex() const;
+    [[nodiscard]] int selectedBackgroundIndex() const;
+    [[nodiscard]] std::optional<int> resolveBackgroundIndex(std::string_view assetName) const;
+    [[nodiscard]] bool artAssetAvailable(fission::ArtType type, std::string_view assetName) const;
 
     const project::Project& _project;
     resource::GameResources& _resources;
@@ -78,6 +94,8 @@ private:
     QTableWidget* _gvarTable = nullptr;
     QTableWidget* _questTable = nullptr;
     QTableWidget* _holodiskTable = nullptr;
+    QTableWidget* _headTable = nullptr;
+    QTableWidget* _backgroundTable = nullptr;
     QPushButton* _editGvarButton = nullptr;
     QPushButton* _removeGvarButton = nullptr;
     QPushButton* _findGvarReferencesButton = nullptr;
@@ -85,6 +103,10 @@ private:
     QPushButton* _removeQuestButton = nullptr;
     QPushButton* _editHolodiskButton = nullptr;
     QPushButton* _removeHolodiskButton = nullptr;
+    QPushButton* _editHeadButton = nullptr;
+    QPushButton* _removeHeadButton = nullptr;
+    QPushButton* _importHeadVoiceButton = nullptr;
+    QPushButton* _removeBackgroundButton = nullptr;
     bool _changed = false;
 };
 

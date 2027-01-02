@@ -14,6 +14,8 @@
 #include <optional>
 
 #include "format/map/Map.h"
+#include "project/ProjectWorkspace.h"
+#include "project/FissionMapProject.h"
 #include "format/lst/Lst.h"
 #include "resource/GameResources.h"
 #include "resource/MapNameResolver.h"
@@ -386,6 +388,16 @@ void MapInfoPanel::setupUI() {
     clearMapInfo();
 }
 
+void MapInfoPanel::setProjectWorkspace(std::filesystem::path projectRoot, bool fissionMod) {
+    _projectRoot = std::move(projectRoot);
+    _projectFissionMod = !_projectRoot.empty() && fissionMod;
+    if (_map != nullptr) {
+        loadScriptVars();
+        populateGlobalVars();
+    }
+    updateOverlayHint();
+}
+
 void MapInfoPanel::setMap(Map* map) {
     _map = map;
     if (_map) {
@@ -567,16 +579,58 @@ void MapInfoPanel::updateOverlayHint() {
     if (!_overlayHintLabel || !_displayNameEdit) {
         return;
     }
-    // Names are editable only for a registered map; with no writable folder in the Data Paths, hint
-    // the user to add one - the editor never mounts a hidden writable location.
     const bool editable = !_displayNameEdit->isReadOnly();
+    if (editable && !_projectRoot.empty()) {
+        std::error_code ec;
+        const bool projectAvailable = std::filesystem::is_directory(_projectRoot, ec) && !ec;
+        _overlayHintLabel->setVisible(true);
+        _overlayHintLabel->setText(projectAvailable
+            ? QStringLiteral("Map name and Lookup name edits are saved in this project's workspace.")
+            : QStringLiteral("This project's workspace is unavailable; map name edits cannot be saved."));
+        return;
+    }
+
+    // Standalone editing uses only the explicitly configured writable Data Path. There is no hidden
+    // writable location and global Preferences never supplies a project's output directory.
     const bool hasWritablePath = _settings && _settings->resolveWritableDataPath().has_value();
     const bool needsWritablePath = editable && !hasWritablePath;
     _overlayHintLabel->setVisible(needsWritablePath);
     if (needsWritablePath) {
         _overlayHintLabel->setText(QStringLiteral(
-            "To save Map name / Lookup name edits, add a writable folder to your Data Paths "
+            "To save Map name / Lookup name edits, add a writable folder to your Default Game Data Sources "
             "(all current data paths are read-only archives)."));
+    }
+}
+
+std::optional<std::filesystem::path> MapInfoPanel::writableRoot() const {
+    if (!_projectRoot.empty()) {
+        return _projectRoot;
+    }
+    return _settings ? _settings->resolveWritableDataPath() : std::nullopt;
+}
+
+bool MapInfoPanel::isSafeProjectDestination(std::string_view relativePath) const {
+    if (_projectRoot.empty()) {
+        return true;
+    }
+    try {
+        const project::ProjectWorkspace workspace(_projectRoot);
+        const auto destination = workspace.resolveContentPath(relativePath);
+        if (!destination || !workspace.isSafeContentPath(*destination)) {
+            return false;
+        }
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(*destination, ec);
+        if (ec == std::errc::no_such_file_or_directory) {
+            return true;
+        }
+        if (ec) {
+            return false;
+        }
+        return status.type() == std::filesystem::file_type::not_found
+            || status.type() == std::filesystem::file_type::regular;
+    } catch (...) {
+        return false;
     }
 }
 
@@ -615,7 +669,17 @@ void MapInfoPanel::loadScriptVars() {
         // ignoring the .map's own block - so the .gam is both source of truth and write target. Parsed
         // losslessly so an edit does not disturb names, spacing or comments.
         const std::string baseName = _map->filename().substr(0, _map->filename().find("."));
-        _gamPath = "maps/" + baseName + ".gam";
+        if (_projectFissionMod) {
+            const auto canonicalGamPath = project::fissionGamRelativePath(baseName);
+            if (!canonicalGamPath) {
+                spdlog::warn("MapInfoPanel: map name '{}' cannot form a valid FISSION GAM path", baseName);
+                _gamPath.clear();
+                return;
+            }
+            _gamPath = *canonicalGamPath;
+        } else {
+            _gamPath = "maps/" + baseName + ".gam";
+        }
         if (const auto bytes = _resources.files().readRawBytes(_gamPath); bytes.has_value()) {
             _gamDoc = GamReader::parse(std::string(bytes->begin(), bytes->end()));
             for (const auto& [name, value] : _gamDoc->mapGlobalVars()) {
@@ -1167,7 +1231,7 @@ void MapInfoPanel::onRemoveGlobalVar() {
 }
 
 void MapInfoPanel::persistMapNames() {
-    if (!_map || !_mapNames || !_settings) {
+    if (!_map || !_mapNames) {
         return; // (_displayNameEdit/_lookupNameEdit are created in setupUI and always present)
     }
 
@@ -1195,14 +1259,25 @@ void MapInfoPanel::persistMapNames() {
         return;
     }
 
-    // Write into a writable folder from the user's Data Paths (no hidden location). If there's none, the
-    // edit can't be saved -> tell the user to add one. updateOverlayHint() already shows the same hint.
-    const auto target = _settings->resolveWritableDataPath();
+    // Project edits belong to the project's own workspace. Only standalone editing consults the
+    // global Preferences writable Data Path.
+    const auto target = writableRoot();
     if (!target.has_value()) {
         QMessageBox::warning(this, "Save Map Names",
-            "These map name edits can't be saved: add a writable folder to your Data Paths "
+            "These map name edits can't be saved: add a writable folder to Default Game Data Sources "
             "(all current data paths are read-only archives).");
         return;
+    }
+    if (!_projectRoot.empty()) {
+        const bool mapsPathSafe = !lookup.has_value() || isSafeProjectDestination("data/maps.txt");
+        const bool messagePathSafe = !display.has_value()
+            || isSafeProjectDestination("text/english/game/map.msg");
+        if (!mapsPathSafe || !messagePathSafe) {
+            QMessageBox::warning(this, "Save Map Names",
+                "These map name edits cannot be saved because a destination inside the project workspace "
+                "is unsafe or is not a regular file.");
+            return;
+        }
     }
     const int elevation = static_cast<int>(_map->getMapFile().header.player_default_elevation);
     writeNameEdits(*target, index, elevation, lookup, display);
@@ -1210,7 +1285,7 @@ void MapInfoPanel::persistMapNames() {
 
 void MapInfoPanel::persistMapVars() {
     // Fast path: nothing edited (the common case on a map save), or no .gam was loaded to edit.
-    if (!_globalVarsEdited || !_gamDoc.has_value() || !_settings) {
+    if (!_globalVarsEdited || !_gamDoc.has_value()) {
         return;
     }
 
@@ -1229,13 +1304,19 @@ void MapInfoPanel::persistMapVars() {
         return;
     }
 
-    // Write into a writable folder from the user's Data Paths (no hidden location). If there's none, the
-    // edit can't be saved -> tell the user to add one (mirrors persistMapNames()).
-    const auto target = _settings->resolveWritableDataPath();
+    // Project edits belong to the project's own workspace. Only standalone editing consults the
+    // global Preferences writable Data Path.
+    const auto target = writableRoot();
     if (!target.has_value()) {
         QMessageBox::warning(this, "Save Map Variables",
-            "These global variable edits can't be saved: add a writable folder to your Data Paths "
+            "These global variable edits can't be saved: add a writable folder to Default Game Data Sources "
             "(all current data paths are read-only archives).");
+        return;
+    }
+    if (!_projectRoot.empty() && !isSafeProjectDestination(_gamPath)) {
+        QMessageBox::warning(this, "Save Map Variables",
+            "These global variable edits cannot be saved because the .gam destination inside the project "
+            "workspace is unsafe or is not a regular file.");
         return;
     }
 
@@ -1265,9 +1346,13 @@ void MapInfoPanel::writeNameEdits(const std::filesystem::path& writableRoot, int
             return;
         }
 
-        // Re-mount the target so the VFS listing includes the freshly-written file - vfspp caches the
-        // listing at mount time - then drop the cached map.msg and rebuild the resolver.
-        _resources.files().addDataPath(writableRoot);
+        // Native VFS mounts cache their file listings. Refresh them so the freshly-written project or
+        // standalone copy shadows the source archive, then rebuild the resolver.
+        if (_projectRoot.empty()) {
+            _resources.files().addDataPath(writableRoot);
+        } else {
+            _resources.files().refresh();
+        }
         _resources.repository().clear();
         _mapNames = std::make_unique<resource::MapNameResolver>(_resources);
         updateMapNameDisplay();

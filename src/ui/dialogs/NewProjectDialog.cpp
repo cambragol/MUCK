@@ -1,4 +1,7 @@
 #include "NewProjectDialog.h"
+#include "TargetInstallationDialog.h"
+#include "project/TargetInstallation.h"
+#include "resource/TargetInstallationValidator.h"
 #include "util/Utf8Path.h"
 
 #include <QComboBox>
@@ -11,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStandardPaths>
@@ -91,6 +95,17 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     _targetDescription->setWordWrap(true);
     form->addRow(QString(), _targetDescription);
 
+    auto* targetInstallationRow = new QHBoxLayout();
+    _targetInstallationLabel = new QLabel(tr("No base game installation selected"), this);
+    _targetInstallationLabel->setObjectName(QStringLiteral("projectTargetInstallationStatus"));
+    _targetInstallationLabel->setWordWrap(true);
+    targetInstallationRow->addWidget(_targetInstallationLabel, 1);
+    _targetInstallationButton = new QPushButton(tr("Select Installation..."), this);
+    _targetInstallationButton->setObjectName(QStringLiteral("selectProjectTargetInstallationButton"));
+    connect(_targetInstallationButton, &QPushButton::clicked, this, &NewProjectDialog::chooseTargetInstallation);
+    targetInstallationRow->addWidget(_targetInstallationButton);
+    form->addRow(tr("Base game installation:"), targetInstallationRow);
+
     _dependenciesContainer = new QWidget(this);
     _dependenciesContainer->setObjectName(QStringLiteral("projectDependenciesSection"));
     auto* dependenciesLayout = new QVBoxLayout(_dependenciesContainer);
@@ -125,15 +140,25 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     note->setWordWrap(true);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    auto* createButton = buttons->addButton(tr("Create"), QDialogButtonBox::AcceptRole);
-    createButton->setDefault(true);
+    _createButton = buttons->addButton(tr("Create"), QDialogButtonBox::AcceptRole);
+    _createButton->setObjectName(QStringLiteral("createProjectButton"));
+    _createButton->setEnabled(false);
+    _createButton->setDefault(true);
 
     layout->addLayout(form);
     layout->addWidget(note);
     layout->addWidget(buttons);
 
     connect(_displayNameEdit, &QLineEdit::textChanged, this, &NewProjectDialog::updateSuggestedInternalName);
-    connect(_targetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { updateTargetDescription(); });
+    connect(_targetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+        const auto* profile = project::findTargetProfile(
+            static_cast<project::TargetProfileId>(_targetCombo->currentData().toInt()));
+        if (_targetInstallation && (profile == nullptr || _targetInstallation->game != profile->baseGame)) {
+            _targetInstallation.reset();
+        }
+        updateTargetDescription();
+        updateTargetInstallationLabel();
+    });
     connect(_internalNameEdit, &QLineEdit::textEdited, this, [this] {
         _internalNameEdited = true;
         _dependenciesEditor->setProjectInternalName(_internalNameEdit->text());
@@ -149,6 +174,7 @@ NewProjectDialog::NewProjectDialog(QWidget* parent)
     _displayNameEdit->setText(tr("My Fallout Mod"));
     _dependenciesEditor->setProjectInternalName(_internalNameEdit->text());
     updateTargetDescription();
+    updateTargetInstallationLabel();
     _displayNameEdit->setFocus();
     resize(560, sizeHint().height());
 }
@@ -189,10 +215,39 @@ void NewProjectDialog::updateTargetDescription()
         _targetDescription->clear();
         return;
     }
-    _targetDescription->setText(profile->supportsIndependentMods
+    const project::TargetGame* baseGame = project::findTargetGame(profile->baseGame);
+    const QString baseName = baseGame
+        ? QString::fromUtf8(baseGame->displayName.data(), static_cast<qsizetype>(baseGame->displayName.size()))
+        : tr("unknown base game");
+    const QString packageDescription = profile->supportsIndependentMods
         ? tr("Creates an independently loadable FISSION mod.")
-        : tr("Creates a total-conversion package. It is not an independently loadable FISSION mod."));
+        : tr("Creates a total-conversion package. It is not an independently loadable FISSION mod.");
+    _targetDescription->setText(tr("Base game: %1. %2").arg(baseName, packageDescription));
     _dependenciesContainer->setVisible(profile->supportsIndependentMods);
+}
+
+void NewProjectDialog::chooseTargetInstallation()
+{
+    const auto target = static_cast<project::TargetProfileId>(_targetCombo->currentData().toInt());
+    TargetInstallationDialog dialog(target, _targetInstallation, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    _targetInstallation = dialog.takeInstallation();
+    updateTargetInstallationLabel();
+}
+
+void NewProjectDialog::updateTargetInstallationLabel()
+{
+    if (!_targetInstallation) {
+        _targetInstallationLabel->setText(tr("No base game installation selected. This is required before the project can be created."));
+        _targetInstallationLabel->setStyleSheet(QStringLiteral("color: %1;").arg(palette().color(QPalette::PlaceholderText).name()));
+        if (_createButton != nullptr) _createButton->setEnabled(false);
+        return;
+    }
+    _targetInstallationLabel->setText(QDir::toNativeSeparators(QString::fromStdU16String(_targetInstallation->rootPath.u16string())));
+    _targetInstallationLabel->setStyleSheet(QStringLiteral("color: %1;").arg(palette().color(QPalette::Link).name()));
+    if (_createButton != nullptr) _createButton->setEnabled(true);
 }
 
 void NewProjectDialog::browseWorkspaceParent()
@@ -229,12 +284,42 @@ void NewProjectDialog::createProject()
         QMessageBox::warning(this, tr("Invalid Workspace Folder"), tr("Choose a valid workspace folder."));
         return;
     }
+    if (profile == nullptr || project::findTargetGame(profile->baseGame) == nullptr) {
+        QMessageBox::warning(this, tr("Unsupported Project Target"), tr("The selected target profile is not supported."));
+        return;
+    }
+    if (!_targetInstallation || _targetInstallation->game != profile->baseGame) {
+        const project::TargetGame* baseGame = project::findTargetGame(profile->baseGame);
+        const QString baseName = baseGame
+            ? QString::fromUtf8(baseGame->displayName.data(), static_cast<qsizetype>(baseGame->displayName.size()))
+            : tr("the selected base game");
+        QMessageBox::warning(this, tr("Base Game Installation Required"),
+            tr("Select and verify an installation for %1 before creating this project.").arg(baseName));
+        return;
+    }
+    const auto verification = resource::validateTargetInstallation(_targetInstallation->rootPath, *profile);
+    if (!verification.valid) {
+        _targetInstallation.reset();
+        updateTargetInstallationLabel();
+        QMessageBox::warning(this, tr("Base Game Installation Is No Longer Valid"), QString::fromStdString(verification.error));
+        return;
+    }
+    _targetInstallation->rootPath = verification.rootPath;
 
     try {
         project::Project created = project::Project::create(std::move(descriptor), workspacePath);
         std::string error;
         if (!created.createWorkspace(&error)) {
             QMessageBox::warning(this, tr("Could Not Create Project"), QString::fromStdString(error));
+            return;
+        }
+        if (!project::TargetInstallationStore::save(created.workspace(), *_targetInstallation, &error)) {
+            std::error_code cleanupError;
+            std::filesystem::remove_all(created.workspace().rootPath(), cleanupError);
+            if (cleanupError) {
+                error += "\nThe incomplete workspace could not be removed: " + cleanupError.message();
+            }
+            QMessageBox::warning(this, tr("Could Not Save Target Installation"), QString::fromStdString(error));
             return;
         }
         _createdProject = std::move(created);

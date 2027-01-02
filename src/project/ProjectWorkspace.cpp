@@ -84,6 +84,74 @@ std::filesystem::path ProjectWorkspace::editorDataPath() const
     return _root / kEditorDirectoryName;
 }
 
+std::optional<std::filesystem::path> ProjectWorkspace::rootContainingMap(
+    const std::filesystem::path& mapPath,
+    std::filesystem::path& relativeMapPath)
+{
+    namespace fs = std::filesystem;
+    if (mapPath.empty()) {
+        return std::nullopt;
+    }
+
+    std::error_code ec;
+    const fs::path absoluteMap = fs::absolute(mapPath, ec).lexically_normal();
+    if (ec || !fs::is_regular_file(absoluteMap, ec) || ec) {
+        return std::nullopt;
+    }
+
+    for (fs::path directory = absoluteMap.parent_path(); !directory.empty();) {
+        ec.clear();
+        if (fs::is_regular_file(directory / kDescriptorFileName, ec) && !ec) {
+            const fs::path relative = absoluteMap.lexically_relative(directory);
+            if (relative.empty() || relative.is_absolute()) {
+                return std::nullopt;
+            }
+            for (const fs::path& part : relative) {
+                if (part == ".." || part == ".") {
+                    return std::nullopt;
+                }
+            }
+            const auto first = relative.begin();
+            if (first == relative.end() || lowerAscii(first->string()) != "maps") {
+                return std::nullopt;
+            }
+
+            // A lexical MAPS path is not enough: a symlink inside a workspace could
+            // otherwise make an external map look project-owned and cause the project
+            // target resources/save policy to be applied to a file outside the workspace.
+            ec.clear();
+            const fs::path canonicalRoot = fs::canonical(directory, ec);
+            if (ec) {
+                return std::nullopt;
+            }
+            ec.clear();
+            const fs::path canonicalMap = fs::canonical(absoluteMap, ec);
+            if (ec) {
+                return std::nullopt;
+            }
+            const fs::path canonicalRelative = canonicalMap.lexically_relative(canonicalRoot);
+            if (canonicalRelative.empty() || canonicalRelative.is_absolute()) {
+                return std::nullopt;
+            }
+            for (const fs::path& part : canonicalRelative) {
+                if (part == ".." || part == ".") {
+                    return std::nullopt;
+                }
+            }
+
+            relativeMapPath = relative;
+            return directory;
+        }
+
+        const fs::path parent = directory.parent_path();
+        if (parent == directory) {
+            break;
+        }
+        directory = parent;
+    }
+    return std::nullopt;
+}
+
 std::optional<std::filesystem::path> ProjectWorkspace::resolveContentPath(
     std::string_view relativePath) const
 {
@@ -97,9 +165,30 @@ std::optional<std::filesystem::path> ProjectWorkspace::resolveContentPath(
 bool ProjectWorkspace::isSafeContentPath(const std::filesystem::path& path) const
 {
     namespace fs = std::filesystem;
+    if (path.empty()) {
+        return false;
+    }
 
-    const fs::path absolute = (path.is_absolute() ? path : _root / path).lexically_normal();
-    const fs::path relative = absolute.lexically_relative(_root);
+    // Compare canonical paths, not lexical spellings. On macOS, for example, a
+    // temporary directory may be reached through /var/... while QFileSystemModel
+    // returns its canonical /private/var/... path. Both name the same location and
+    // must be treated as inside the project. weakly_canonical also resolves every
+    // existing symlink component (including the final component) while preserving
+    // a not-yet-created destination suffix, so an escaping symlink is still rejected.
+    std::error_code ec;
+    const fs::path canonicalRoot = fs::canonical(_root, ec);
+    if (ec) {
+        return false;
+    }
+
+    const fs::path candidate = (path.is_absolute() ? path : _root / path).lexically_normal();
+    ec.clear();
+    const fs::path canonicalCandidate = fs::weakly_canonical(candidate, ec);
+    if (ec) {
+        return false;
+    }
+
+    const fs::path relative = canonicalCandidate.lexically_relative(canonicalRoot);
     if (relative.empty() || relative.is_absolute() || relative == ".") {
         return false;
     }
@@ -108,40 +197,7 @@ bool ProjectWorkspace::isSafeContentPath(const std::filesystem::path& path) cons
             return false;
         }
     }
-
-    std::error_code ec;
-    const fs::path canonicalRoot = fs::canonical(_root, ec);
-    if (ec) {
-        return false;
-    }
-
-    fs::path existingAncestor = absolute.parent_path();
-    while (!existingAncestor.empty()) {
-        ec.clear();
-        const fs::file_status status = fs::symlink_status(existingAncestor, ec);
-        if (ec == std::errc::no_such_file_or_directory) {
-            ec.clear();
-        } else if (ec) {
-            return false;
-        } else if (status.type() != fs::file_type::not_found) {
-            const fs::path canonicalAncestor = fs::canonical(existingAncestor, ec);
-            if (ec) {
-                return false;
-            }
-            if (canonicalAncestor == canonicalRoot) {
-                return true;
-            }
-            const fs::path ancestorRelative = canonicalAncestor.lexically_relative(canonicalRoot);
-            return !ancestorRelative.empty() && !ancestorRelative.is_absolute()
-                && *ancestorRelative.begin() != "..";
-        }
-
-        if (existingAncestor == existingAncestor.root_path()) {
-            break;
-        }
-        existingAncestor = existingAncestor.parent_path();
-    }
-    return false;
+    return true;
 }
 
 std::optional<std::string> ProjectWorkspace::archiveRelativePath(

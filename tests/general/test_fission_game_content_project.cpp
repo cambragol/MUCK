@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -7,6 +8,7 @@
 #include <system_error>
 
 #include "fission/FissionIds.h"
+#include "fission/FissionArtRegistry.h"
 #include "fission/FissionGvarRegistry.h"
 #include "fission/FissionMessageRegistry.h"
 #include "fission/FissionPipboyRegistry.h"
@@ -472,5 +474,138 @@ TEST_CASE("FISSION game content store protects unimported and externally modifie
     CHECK(error.find("changed outside MUCK") != std::string::npos);
     CHECK(readFile(*preexisting) == "CHANGED_OUTSIDE_MUCK := 99;\n");
 
+    fs::remove_all(root, ec);
+}
+
+
+TEST_CASE("FISSION game content generates native head and background registrations", "[fission][game-content][npc-presentation]")
+{
+    const ProjectDescriptor descriptor = makeDescriptor();
+    auto content = makeContent();
+    FissionHeadDefinition head;
+    head.assetName = "vault_head";
+    head.goodFidgetCount = 3;
+    head.neutralFidgetCount = 2;
+    head.badFidgetCount = 1;
+    head.npcScript = "guardtalk";
+    head.backgroundGvar = content.quests.front().gvar;
+    head.staticBackground = "vault_bg";
+    content.heads.push_back(head);
+    content.backgrounds.push_back({ "vault_bg" });
+
+    auto resolver = makeResolver();
+    resolver.isScriptAvailable = [](std::string_view name) { return name == "guardtalk"; };
+    resolver.resolveBackgroundIndex = [](std::string_view name) -> std::optional<int> {
+        if (name == "vault_bg") return static_cast<int>(geck::fission::makeArtIndex(name));
+        return std::nullopt;
+    };
+    resolver.isHeadAssetAvailable = [](std::string_view name) { return name == "vault_head"; };
+    resolver.isBackgroundAssetAvailable = [](std::string_view name) { return name == "vault_bg"; };
+
+    std::string error;
+    const auto files = serializeFissionGameContentProject(descriptor, content, resolver, &error);
+    REQUIRE(files.has_value());
+    REQUIRE(files->files.size() == 6);
+
+    const auto headList = std::find_if(files->files.begin(), files->files.end(), [](const auto& file) {
+        return file.relativePath == "art/heads/heads_game_content_test.lst";
+    });
+    REQUIRE(headList != files->files.end());
+    const int gvarIndex = static_cast<int>(geck::fission::makeGvarIndex(
+        "game_content_test", "QUEST_RESCUED_SLAVES"));
+    const int backgroundIndex = static_cast<int>(geck::fission::makeArtIndex("vault_bg"));
+    CHECK(headList->contents == "vault_head,3,2,1 npc_script=guardtalk bg_gvar="
+        + std::to_string(gvarIndex) + " background=" + std::to_string(backgroundIndex) + "\n");
+
+    const auto backgroundList = std::find_if(files->files.begin(), files->files.end(), [](const auto& file) {
+        return file.relativePath == "art/backgrnd/backgrnd_game_content_test.lst";
+    });
+    REQUIRE(backgroundList != files->files.end());
+    CHECK(backgroundList->contents == "vault_bg\n");
+
+    const fs::path registryRoot = fs::path(GECK_TEST_TMP_DIR) / "fission_npc_presentation_registry_roundtrip";
+    std::error_code ec;
+    fs::remove_all(registryRoot, ec);
+    writeFile(registryRoot / "art/heads/vault_head.frm", "head resource");
+    writeFile(registryRoot / "art/backgrnd/vault_bg.frm", "background resource");
+    for (const auto& file : files->files) writeFile(registryRoot / file.relativePath, file.contents);
+    geck::resource::DataFileSystem registryFiles;
+    registryFiles.addDataPath(registryRoot);
+    geck::fission::FissionArtRegistry artRegistry;
+    const auto artReport = artRegistry.rebuild(registryFiles);
+    CHECK(artReport.collisions.empty());
+    const auto loadedHead = artRegistry.findByIndex(geck::fission::ArtType::HEAD,
+        static_cast<int>(geck::fission::makeArtIndex("vault_head")));
+    REQUIRE(loadedHead.has_value());
+    CHECK(loadedHead->npcScript == "guardtalk");
+    REQUIRE(loadedHead->backgroundGvarIndex.has_value());
+    CHECK(*loadedHead->backgroundGvarIndex == gvarIndex);
+    REQUIRE(loadedHead->staticBackgroundIndex.has_value());
+    CHECK(*loadedHead->staticBackgroundIndex == backgroundIndex);
+    const auto loadedBackground = artRegistry.findByIndex(geck::fission::ArtType::BACKGROUND, backgroundIndex);
+    REQUIRE(loadedBackground.has_value());
+    CHECK(loadedBackground->assetBaseName == "vault_bg");
+    fs::remove_all(registryRoot, ec);
+
+    auto missingScript = resolver;
+    missingScript.isScriptAvailable = [](std::string_view) { return false; };
+    CHECK_FALSE(serializeFissionGameContentProject(descriptor, content, missingScript, &error).has_value());
+    CHECK(error.find("guardtalk") != std::string::npos);
+}
+
+TEST_CASE("FISSION game content store persists NPC head and background metadata", "[fission][game-content][store][npc-presentation]")
+{
+    const fs::path root = fs::path(GECK_TEST_TMP_DIR) / "fission_game_content_npc_store";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    Project project = Project::create(makeDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    auto content = makeContent();
+    content.heads.push_back({ "vault_head", 3, 2, 1, "guardtalk", content.quests.front().gvar, "vault_bg" });
+    content.backgrounds.push_back({ "vault_bg" });
+    const auto headPath = project.workspace().resolveContentPath("art/heads/vault_head.frm");
+    const auto backgroundPath = project.workspace().resolveContentPath("art/backgrnd/vault_bg.frm");
+    REQUIRE(headPath.has_value());
+    REQUIRE(backgroundPath.has_value());
+    writeFile(*headPath, "head resource");
+    writeFile(*backgroundPath, "background resource");
+
+    auto resolver = makeResolver();
+    resolver.isScriptAvailable = [](std::string_view name) { return name == "guardtalk"; };
+    resolver.resolveBackgroundIndex = [](std::string_view name) -> std::optional<int> {
+        return name == "vault_bg" ? std::optional<int>(static_cast<int>(geck::fission::makeArtIndex(name))) : std::nullopt;
+    };
+    resolver.isHeadAssetAvailable = [](std::string_view name) { return name == "vault_head"; };
+    resolver.isBackgroundAssetAvailable = [](std::string_view name) { return name == "vault_bg"; };
+
+    REQUIRE(FissionGameContentProjectStore::save(project, content, resolver, &error));
+    const auto headListPath = project.workspace().resolveContentPath("art/heads/heads_game_content_test.lst");
+    const auto backgroundListPath = project.workspace().resolveContentPath("art/backgrnd/backgrnd_game_content_test.lst");
+    REQUIRE(headListPath.has_value());
+    REQUIRE(backgroundListPath.has_value());
+    CHECK(readFile(*headListPath).find("npc_script=guardtalk") != std::string::npos);
+    CHECK(readFile(*backgroundListPath) == "vault_bg\n");
+
+    const auto loaded = FissionGameContentProjectStore::load(project, &error);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->heads.size() == 1);
+    REQUIRE(loaded->backgrounds.size() == 1);
+    CHECK(loaded->heads[0].assetName == "vault_head");
+    CHECK(loaded->heads[0].npcScript == "guardtalk");
+    REQUIRE(loaded->heads[0].backgroundGvar.has_value());
+    CHECK(loaded->heads[0].backgroundGvar->symbol == "QUEST_RESCUED_SLAVES");
+    CHECK(loaded->heads[0].staticBackground == "vault_bg");
+    CHECK(loaded->backgrounds[0].assetName == "vault_bg");
+
+    auto withoutHeads = *loaded;
+    withoutHeads.heads.clear();
+    withoutHeads.backgrounds.clear();
+    REQUIRE(FissionGameContentProjectStore::save(project, withoutHeads, resolver, &error));
+    CHECK_FALSE(fs::exists(*headListPath));
+    CHECK_FALSE(fs::exists(*backgroundListPath));
+    CHECK(fs::is_regular_file(*headPath));
+    CHECK(fs::is_regular_file(*backgroundPath));
     fs::remove_all(root, ec);
 }

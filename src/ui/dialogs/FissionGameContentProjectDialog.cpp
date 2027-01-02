@@ -1,6 +1,7 @@
 #include "ui/dialogs/FissionGameContentProjectDialog.h"
 
 #include "fission/FissionIds.h"
+#include "fission/FissionArtRegistry.h"
 #include "fission/FissionGvarReferences.h"
 #include "project/FissionGameContentProjectStore.h"
 #include "resource/GameResources.h"
@@ -10,11 +11,15 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QDir>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QInputDialog>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
@@ -24,6 +29,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -56,6 +63,50 @@ std::string lowerAscii(std::string_view value)
         result.push_back(static_cast<char>(ch));
     }
     return result;
+}
+
+std::vector<std::pair<std::string, int>> vanillaArtEntries(
+    resource::DataFileSystem& files, std::string_view category)
+{
+    const std::string path = "art/" + std::string(category) + "/" + std::string(category) + ".lst";
+    const auto bytes = files.readRawBytes(path);
+    if (!bytes) return {};
+    const std::string content(bytes->begin(), bytes->end());
+    std::vector<std::pair<std::string, int>> result;
+    std::size_t start = 0;
+    int index = 0;
+    while (start <= content.size()) {
+        const std::size_t end = content.find('\n', start);
+        std::string_view line(content.data() + start,
+            (end == std::string::npos ? content.size() : end) - start);
+        const auto first = line.find_first_not_of(" \t\r\n\f\v");
+        if (first != std::string_view::npos) {
+            line.remove_prefix(first);
+            const auto last = line.find_last_not_of(" \t\r\n\f\v");
+            line = line.substr(0, last + 1);
+            const auto delimiter = line.find_first_of(" ,;\t\r\n");
+            std::string token(line.substr(0, delimiter));
+            if (!token.empty()) {
+                const std::size_t dot = token.find_last_of('.');
+                if (dot != std::string::npos) token.resize(dot);
+                result.emplace_back(std::move(token), index++);
+            }
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return result;
+}
+
+std::optional<int> vanillaArtIndex(resource::DataFileSystem& files,
+    std::string_view category, std::string_view assetName)
+{
+    const auto entries = vanillaArtEntries(files, category);
+    const std::string wanted = lowerAscii(assetName);
+    const auto found = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
+        return lowerAscii(entry.first) == wanted;
+    });
+    return found == entries.end() ? std::nullopt : std::optional<int>(found->second);
 }
 
 QSpinBox* makeIntSpinBox(QWidget* parent, const QString& objectName, int value)
@@ -500,6 +551,287 @@ std::vector<std::pair<std::string, int>> effectiveAreas(resource::GameResources&
     return result;
 }
 
+class EditFissionHeadDialog final : public QDialog {
+public:
+    EditFissionHeadDialog(
+        const project::FissionHeadDefinition* definition,
+        const std::vector<std::tuple<project::FissionGvarReference, int, QString>>& gvars,
+        const std::vector<fission::FissionScriptEntry>& scripts,
+        const std::vector<std::string>& backgrounds,
+        QWidget* parent)
+        : QDialog(parent)
+        , _gvarOptions(gvars)
+    {
+        const bool isNew = definition == nullptr;
+        setWindowTitle(isNew ? tr("Register FISSION Head") : tr("Edit FISSION Head"));
+        setModal(true);
+        resize(640, 420);
+        auto* layout = new QVBoxLayout(this);
+        auto* form = new QFormLayout();
+
+        _assetName = new QLineEdit(this);
+        _assetName->setObjectName(QStringLiteral("fissionHeadAssetName"));
+        _assetName->setMaxLength(31);
+        form->addRow(tr("Head asset name (without extension):"), _assetName);
+
+        _good = new QSpinBox(this);
+        _good->setObjectName(QStringLiteral("fissionHeadGoodFidgets"));
+        _good->setRange(0, 1000000);
+        form->addRow(tr("Good fidget count:"), _good);
+        _neutral = new QSpinBox(this);
+        _neutral->setObjectName(QStringLiteral("fissionHeadNeutralFidgets"));
+        _neutral->setRange(0, 1000000);
+        form->addRow(tr("Neutral fidget count:"), _neutral);
+        _bad = new QSpinBox(this);
+        _bad->setObjectName(QStringLiteral("fissionHeadBadFidgets"));
+        _bad->setRange(0, 1000000);
+        form->addRow(tr("Bad fidget count:"), _bad);
+
+        _script = new QComboBox(this);
+        _script->setObjectName(QStringLiteral("fissionHeadNpcScript"));
+        _script->addItem(tr("No script association"), QString{});
+        for (const auto& script : scripts) {
+            if (script.programAvailable) {
+                _script->addItem(QString::fromStdString(script.name), QString::fromStdString(script.name));
+            }
+        }
+        form->addRow(tr("NPC script:"), _script);
+
+        _backgroundGvar = new QComboBox(this);
+        _backgroundGvar->setObjectName(QStringLiteral("fissionHeadBackgroundGvar"));
+        _backgroundGvar->addItem(tr("No dynamic background GVAR"), -1);
+        for (std::size_t i = 0; i < _gvarOptions.size(); ++i) {
+            _backgroundGvar->addItem(std::get<2>(_gvarOptions[i]), static_cast<int>(i));
+        }
+        form->addRow(tr("Dynamic background GVAR:"), _backgroundGvar);
+
+        _staticBackground = new QComboBox(this);
+        _staticBackground->setObjectName(QStringLiteral("fissionHeadStaticBackground"));
+        _staticBackground->addItem(tr("No static fallback background"), QString{});
+        for (const auto& background : backgrounds) {
+            _staticBackground->addItem(QString::fromStdString(background), QString::fromStdString(background));
+        }
+        form->addRow(tr("Static background fallback:"), _staticBackground);
+        layout->addLayout(form);
+
+        auto* note = new QLabel(
+            tr("Head registrations use FISSION's native heads_<mod>.lst format. A dynamic or static "
+               "background is applied only when an NPC script is associated with this head. "
+               "The selected script must already be registered and compiled."), this);
+        note->setWordWrap(true);
+        layout->addWidget(note);
+
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+        buttons->button(QDialogButtonBox::Save)->setObjectName(QStringLiteral("saveFissionHeadDefinitionButton"));
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+            const std::string name = utf8String(_assetName->text().trimmed());
+            if (!project::isValidFissionArtAssetName(name)) {
+                QtDialogs::showError(this, tr("Invalid Head Name"),
+                    tr("Use 1-31 ASCII letters, digits or underscores, without a path or extension."));
+                return;
+            }
+            const bool hasBackgroundGvar = _backgroundGvar->currentData().toInt() != -1;
+            const bool hasStaticBackground = !_staticBackground->currentData().toString().isEmpty();
+            if (_script->currentData().toString().isEmpty() && (hasBackgroundGvar || hasStaticBackground)) {
+                QtDialogs::showError(this, tr("NPC Script Required"),
+                    tr("FISSION applies dialogue backgrounds only when this head is associated with an NPC script."));
+                return;
+            }
+            accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+
+        if (definition != nullptr) {
+            _assetName->setText(QString::fromStdString(definition->assetName));
+            _good->setValue(definition->goodFidgetCount);
+            _neutral->setValue(definition->neutralFidgetCount);
+            _bad->setValue(definition->badFidgetCount);
+            int scriptIndex = _script->findData(QString::fromStdString(definition->npcScript));
+            if (scriptIndex < 0 && !definition->npcScript.empty()) {
+                _script->addItem(tr("Unresolved script: %1").arg(QString::fromStdString(definition->npcScript)),
+                    QString::fromStdString(definition->npcScript));
+                scriptIndex = _script->count() - 1;
+            }
+            if (scriptIndex >= 0) _script->setCurrentIndex(scriptIndex);
+            int gvarIndex = -1;
+            if (definition->backgroundGvar) {
+                const auto key = project::fissionGvarReferenceKey(*definition->backgroundGvar);
+                for (std::size_t i = 0; i < _gvarOptions.size(); ++i) {
+                    if (project::fissionGvarReferenceKey(std::get<0>(_gvarOptions[i])) == key) {
+                        gvarIndex = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (gvarIndex < 0) {
+                    _unresolvedGvar = definition->backgroundGvar;
+                    _backgroundGvar->addItem(tr("Unresolved GVAR: %1")
+                        .arg(QString::fromStdString(definition->backgroundGvar->vanilla
+                            ? std::string("vanilla:") + std::to_string(definition->backgroundGvar->vanillaIndex)
+                            : definition->backgroundGvar->modName + ":" + definition->backgroundGvar->symbol)), -2);
+                    gvarIndex = _backgroundGvar->count() - 1;
+                }
+            }
+            _backgroundGvar->setCurrentIndex(_backgroundGvar->findData(gvarIndex));
+            int bgIndex = _staticBackground->findData(QString::fromStdString(definition->staticBackground));
+            if (bgIndex < 0 && !definition->staticBackground.empty()) {
+                _staticBackground->addItem(tr("Unresolved background: %1").arg(QString::fromStdString(definition->staticBackground)),
+                    QString::fromStdString(definition->staticBackground));
+                bgIndex = _staticBackground->count() - 1;
+            }
+            if (bgIndex >= 0) _staticBackground->setCurrentIndex(bgIndex);
+        }
+    }
+
+    project::FissionHeadDefinition definition() const
+    {
+        project::FissionHeadDefinition result;
+        result.assetName = utf8String(_assetName->text().trimmed());
+        result.goodFidgetCount = _good->value();
+        result.neutralFidgetCount = _neutral->value();
+        result.badFidgetCount = _bad->value();
+        result.npcScript = utf8String(_script->currentData().toString());
+        const int gvarIndex = _backgroundGvar->currentData().toInt();
+        if (gvarIndex >= 0 && static_cast<std::size_t>(gvarIndex) < _gvarOptions.size()) {
+            result.backgroundGvar = std::get<0>(_gvarOptions[static_cast<std::size_t>(gvarIndex)]);
+        } else if (gvarIndex == -2 && _unresolvedGvar) {
+            result.backgroundGvar = _unresolvedGvar;
+        }
+        result.staticBackground = utf8String(_staticBackground->currentData().toString());
+        return result;
+    }
+
+private:
+    std::vector<std::tuple<project::FissionGvarReference, int, QString>> _gvarOptions;
+    QLineEdit* _assetName = nullptr;
+    QSpinBox* _good = nullptr;
+    QSpinBox* _neutral = nullptr;
+    QSpinBox* _bad = nullptr;
+    QComboBox* _script = nullptr;
+    QComboBox* _backgroundGvar = nullptr;
+    QComboBox* _staticBackground = nullptr;
+    std::optional<project::FissionGvarReference> _unresolvedGvar;
+};
+
+bool importFileIntoProject(const project::Project& project, const std::filesystem::path& source,
+    std::string_view relativePath, std::string* error)
+{
+    namespace fs = std::filesystem;
+    const project::ProjectWorkspace& workspace = project.workspace();
+    const auto destination = workspace.resolveContentPath(relativePath);
+    if (!destination || !workspace.isSafeContentPath(*destination)) {
+        if (error) *error = "The destination is not a safe project-content path";
+        return false;
+    }
+    std::error_code ec;
+    const auto sourceStatus = fs::symlink_status(source, ec);
+    if (ec || sourceStatus.type() != fs::file_type::regular) {
+        if (error) *error = "The selected source must be a regular file, not a directory or symbolic link";
+        return false;
+    }
+    if (fs::exists(*destination, ec) || ec) {
+        if (error) *error = "The project destination already exists; MUCK will not overwrite it";
+        return false;
+    }
+    fs::create_directories(destination->parent_path(), ec);
+    if (ec || !workspace.isSafeContentPath(*destination)) {
+        if (error) *error = "Could not create a safe project destination directory";
+        return false;
+    }
+    fs::copy_file(source, *destination, fs::copy_options::none, ec);
+    if (ec) {
+        if (error) *error = "Could not copy the selected resource: " + ec.message();
+        return false;
+    }
+    if (error) error->clear();
+    return true;
+}
+
+bool importDirectoryIntoProject(const project::Project& project, const std::filesystem::path& source,
+    std::string_view relativeRoot, std::size_t* copiedCount, std::string* error)
+{
+    namespace fs = std::filesystem;
+    const project::ProjectWorkspace& workspace = project.workspace();
+    std::error_code ec;
+    const auto sourceStatus = fs::symlink_status(source, ec);
+    if (ec || sourceStatus.type() != fs::file_type::directory) {
+        if (error) *error = "The selected speech source must be a real directory, not a symbolic link";
+        return false;
+    }
+
+    struct CopyItem { fs::path source; std::string relative; };
+    std::vector<CopyItem> files;
+    std::set<std::string> normalizedDestinations;
+    fs::recursive_directory_iterator it(source, fs::directory_options::none, ec), end;
+    if (ec) {
+        if (error) *error = "Could not inspect the selected speech directory: " + ec.message();
+        return false;
+    }
+    for (; it != end; it.increment(ec)) {
+        if (ec) {
+            if (error) *error = "Could not enumerate the selected speech directory: " + ec.message();
+            return false;
+        }
+        const auto status = it->symlink_status(ec);
+        if (ec || status.type() == fs::file_type::symlink) {
+            if (error) *error = "Speech import does not follow symbolic links";
+            return false;
+        }
+        if (status.type() == fs::file_type::directory) continue;
+        if (status.type() != fs::file_type::regular) continue;
+        const fs::path relative = it->path().lexically_relative(source);
+        const std::string relText = relative.generic_string();
+        const std::string filename = lowerAscii(relative.filename().string());
+        if (filename == ".ds_store" || filename == "thumbs.db" || filename == "desktop.ini") {
+            continue;
+        }
+        if (relText.empty() || relText.starts_with("../")) {
+            if (error) *error = "The speech directory contains an invalid relative path";
+            return false;
+        }
+        std::string destinationRelative = std::string(relativeRoot) + "/" + relText;
+        if (!normalizedDestinations.emplace(lowerAscii(destinationRelative)).second) {
+            if (error) *error = "Speech import contains filenames that collide on case-insensitive filesystems: " + destinationRelative;
+            return false;
+        }
+        files.push_back({ it->path(), std::move(destinationRelative) });
+    }
+    if (files.empty()) {
+        if (error) *error = "The selected speech directory contains no regular resource files";
+        return false;
+    }
+
+    for (const auto& file : files) {
+        const auto destination = workspace.resolveContentPath(file.relative);
+        if (!destination || !workspace.isSafeContentPath(*destination) || fs::exists(*destination, ec) || ec) {
+            if (error) *error = "Speech import would overwrite an existing file or leave the project workspace: " + file.relative;
+            return false;
+        }
+    }
+
+    std::vector<fs::path> copied;
+    for (const auto& file : files) {
+        const auto destination = workspace.resolveContentPath(file.relative);
+        if (!destination) continue;
+        fs::create_directories(destination->parent_path(), ec);
+        if (ec || !workspace.isSafeContentPath(*destination)) {
+            for (const auto& path : copied) { std::error_code ignored; fs::remove(path, ignored); }
+            if (error) *error = "Could not create a safe speech destination directory";
+            return false;
+        }
+        fs::copy_file(file.source, *destination, fs::copy_options::none, ec);
+        if (ec) {
+            for (const auto& path : copied) { std::error_code ignored; fs::remove(path, ignored); }
+            if (error) *error = "Could not copy speech resources: " + ec.message();
+            return false;
+        }
+        copied.push_back(*destination);
+    }
+    if (copiedCount) *copiedCount = copied.size();
+    if (error) error->clear();
+    return true;
+}
+
 } // namespace
 
 FissionGameContentProjectDialog::FissionGameContentProjectDialog(
@@ -519,8 +851,8 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
 
     auto* layout = new QVBoxLayout(this);
     auto* intro = new QLabel(
-        tr("Author project GVARs, Pip-Boy quests, and holodisks. MUCK stores symbolic references and generates "
-           "FISSION's hashed runtime indices when the project is saved."), this);
+        tr("Author project GVARs, quests, holodisks, and NPC presentation. MUCK stores symbolic references "
+           "and generates FISSION's native runtime registrations when the project is saved."), this);
     intro->setWordWrap(true);
     layout->addWidget(intro);
 
@@ -648,6 +980,105 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     holodiskLayout->addLayout(holodiskActions);
     _tabs->addTab(holodiskPage, tr("Holodisks"));
 
+    auto* npcPage = new QWidget(_tabs);
+    auto* npcLayout = new QVBoxLayout(npcPage);
+    auto* npcTabs = new QTabWidget(npcPage);
+    npcTabs->setObjectName(QStringLiteral("fissionNpcPresentationTabs"));
+
+    auto* headsPage = new QWidget(npcTabs);
+    auto* headsLayout = new QVBoxLayout(headsPage);
+    _headTable = new QTableWidget(headsPage);
+    _headTable->setObjectName(QStringLiteral("fissionHeadTable"));
+    _headTable->setColumnCount(8);
+    _headTable->setHorizontalHeaderLabels({ tr("Head"), tr("Art Index"), tr("Good"), tr("Neutral"),
+        tr("Bad"), tr("NPC Script"), tr("Background GVAR"), tr("Static Background") });
+    for (int column = 0; column < 7; ++column) {
+        _headTable->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+    }
+    _headTable->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
+    _headTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    _headTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    _headTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    _headTable->setAlternatingRowColors(true);
+    headsLayout->addWidget(_headTable, 1);
+    auto* headActions = new QHBoxLayout();
+    auto* addHeadButton = new QPushButton(tr("Register Head"), headsPage);
+    addHeadButton->setObjectName(QStringLiteral("addFissionHeadButton"));
+    connect(addHeadButton, &QPushButton::clicked, this, [this] { addHead(); });
+    headActions->addWidget(addHeadButton);
+    _editHeadButton = new QPushButton(tr("Edit"), headsPage);
+    _editHeadButton->setObjectName(QStringLiteral("editFissionHeadButton"));
+    _editHeadButton->setEnabled(false);
+    connect(_editHeadButton, &QPushButton::clicked, this, [this] { editHead(); });
+    headActions->addWidget(_editHeadButton);
+    _removeHeadButton = new QPushButton(tr("Remove"), headsPage);
+    _removeHeadButton->setObjectName(QStringLiteral("removeFissionHeadButton"));
+    _removeHeadButton->setEnabled(false);
+    connect(_removeHeadButton, &QPushButton::clicked, this, [this] { removeHead(); });
+    headActions->addWidget(_removeHeadButton);
+    auto* importHeadButton = new QPushButton(tr("Import Head FRM..."), headsPage);
+    importHeadButton->setObjectName(QStringLiteral("importFissionHeadFrmButton"));
+    connect(importHeadButton, &QPushButton::clicked, this, [this] { importHeadArt(); });
+    headActions->addWidget(importHeadButton);
+    _importHeadVoiceButton = new QPushButton(tr("Import Speech Folder..."), headsPage);
+    _importHeadVoiceButton->setObjectName(QStringLiteral("importFissionHeadSpeechButton"));
+    _importHeadVoiceButton->setEnabled(false);
+    connect(_importHeadVoiceButton, &QPushButton::clicked, this, [this] { importHeadVoiceFolder(); });
+    headActions->addWidget(_importHeadVoiceButton);
+    headActions->addStretch();
+    headsLayout->addLayout(headActions);
+    connect(_headTable, &QTableWidget::itemSelectionChanged, this, [this] {
+        const bool selected = selectedHeadIndex() >= 0;
+        _editHeadButton->setEnabled(selected);
+        _removeHeadButton->setEnabled(selected);
+        _importHeadVoiceButton->setEnabled(selected);
+    });
+    npcTabs->addTab(headsPage, tr("Talking Heads"));
+
+    auto* backgroundsPage = new QWidget(npcTabs);
+    auto* backgroundsLayout = new QVBoxLayout(backgroundsPage);
+    _backgroundTable = new QTableWidget(backgroundsPage);
+    _backgroundTable->setObjectName(QStringLiteral("fissionBackgroundTable"));
+    _backgroundTable->setColumnCount(3);
+    _backgroundTable->setHorizontalHeaderLabels({ tr("Background"), tr("Art Index"), tr("Source") });
+    _backgroundTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    _backgroundTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    _backgroundTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    _backgroundTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    _backgroundTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    _backgroundTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    _backgroundTable->setAlternatingRowColors(true);
+    backgroundsLayout->addWidget(_backgroundTable, 1);
+    auto* backgroundActions = new QHBoxLayout();
+    auto* addBackgroundButton = new QPushButton(tr("Register Background"), backgroundsPage);
+    addBackgroundButton->setObjectName(QStringLiteral("addFissionBackgroundButton"));
+    connect(addBackgroundButton, &QPushButton::clicked, this, [this] { addBackground(); });
+    backgroundActions->addWidget(addBackgroundButton);
+    _removeBackgroundButton = new QPushButton(tr("Remove"), backgroundsPage);
+    _removeBackgroundButton->setObjectName(QStringLiteral("removeFissionBackgroundButton"));
+    _removeBackgroundButton->setEnabled(false);
+    connect(_removeBackgroundButton, &QPushButton::clicked, this, [this] { removeBackground(); });
+    backgroundActions->addWidget(_removeBackgroundButton);
+    auto* importBackgroundButton = new QPushButton(tr("Import Background FRM..."), backgroundsPage);
+    importBackgroundButton->setObjectName(QStringLiteral("importFissionBackgroundFrmButton"));
+    connect(importBackgroundButton, &QPushButton::clicked, this, [this] { importBackgroundArt(); });
+    backgroundActions->addWidget(importBackgroundButton);
+    backgroundActions->addStretch();
+    backgroundsLayout->addLayout(backgroundActions);
+    connect(_backgroundTable, &QTableWidget::itemSelectionChanged, this, [this] {
+        _removeBackgroundButton->setEnabled(selectedBackgroundIndex() >= 0);
+    });
+    npcTabs->addTab(backgroundsPage, tr("Dialogue Backgrounds"));
+
+    npcLayout->addWidget(npcTabs, 1);
+    auto* npcNote = new QLabel(
+        tr("FISSION head registrations associate a compiled NPC script with a talking head and optional "
+           "GVAR-driven or static dialogue background. Imported speech resources are copied to "
+           "sound/speech/<head>/; existing files are never overwritten."), npcPage);
+    npcNote->setWordWrap(true);
+    npcLayout->addWidget(npcNote);
+    _tabs->addTab(npcPage, tr("NPC Presentation"));
+
     layout->addWidget(_tabs, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Save)->setObjectName(QStringLiteral("saveFissionGameContentButton"));
@@ -659,11 +1090,15 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
         _tabs->setCurrentIndex(1);
     } else if (initialPage == Page::Holodisks) {
         _tabs->setCurrentIndex(2);
+    } else if (initialPage == Page::NpcPresentation) {
+        _tabs->setCurrentIndex(3);
     }
     refreshGvarOptions();
     refreshGvarTable();
     refreshQuestTable();
     refreshHolodiskTable();
+    refreshHeadTable();
+    refreshBackgroundTable();
 }
 
 void FissionGameContentProjectDialog::refreshGvarOptions()
@@ -1116,6 +1551,319 @@ void FissionGameContentProjectDialog::removeHolodisk()
     refreshHolodiskTable();
 }
 
+void FissionGameContentProjectDialog::refreshHeadTable()
+{
+    if (_headTable == nullptr) return;
+    _headTable->setRowCount(static_cast<int>(_workingCopy.heads.size()));
+    for (std::size_t index = 0; index < _workingCopy.heads.size(); ++index) {
+        const auto& head = _workingCopy.heads[index];
+        auto* name = makeReadOnlyItem(qString(head.assetName));
+        name->setData(Qt::UserRole, static_cast<qulonglong>(index));
+        _headTable->setItem(static_cast<int>(index), 0, name);
+        _headTable->setItem(static_cast<int>(index), 1,
+            makeReadOnlyItem(QString::number(fission::makeArtIndex(head.assetName))));
+        _headTable->setItem(static_cast<int>(index), 2, makeReadOnlyItem(QString::number(head.goodFidgetCount)));
+        _headTable->setItem(static_cast<int>(index), 3, makeReadOnlyItem(QString::number(head.neutralFidgetCount)));
+        _headTable->setItem(static_cast<int>(index), 4, makeReadOnlyItem(QString::number(head.badFidgetCount)));
+        _headTable->setItem(static_cast<int>(index), 5,
+            makeReadOnlyItem(head.npcScript.empty() ? tr("-") : qString(head.npcScript)));
+        QString gvarLabel = tr("-");
+        if (head.backgroundGvar) {
+            gvarLabel = gvarReferenceLabel(*head.backgroundGvar);
+            const auto runtime = resolveGvar(*head.backgroundGvar);
+            if (runtime) gvarLabel += tr(" [%1]").arg(*runtime);
+        }
+        _headTable->setItem(static_cast<int>(index), 6, makeReadOnlyItem(gvarLabel));
+        _headTable->setItem(static_cast<int>(index), 7,
+            makeReadOnlyItem(head.staticBackground.empty() ? tr("-") : qString(head.staticBackground)));
+    }
+    _editHeadButton->setEnabled(selectedHeadIndex() >= 0);
+    _removeHeadButton->setEnabled(selectedHeadIndex() >= 0);
+    _importHeadVoiceButton->setEnabled(selectedHeadIndex() >= 0);
+}
+
+void FissionGameContentProjectDialog::refreshBackgroundTable()
+{
+    if (_backgroundTable == nullptr) return;
+    _backgroundTable->setRowCount(static_cast<int>(_workingCopy.backgrounds.size()));
+    for (std::size_t index = 0; index < _workingCopy.backgrounds.size(); ++index) {
+        const auto& background = _workingCopy.backgrounds[index];
+        auto* name = makeReadOnlyItem(qString(background.assetName));
+        name->setData(Qt::UserRole, static_cast<qulonglong>(index));
+        _backgroundTable->setItem(static_cast<int>(index), 0, name);
+        _backgroundTable->setItem(static_cast<int>(index), 1,
+            makeReadOnlyItem(QString::number(fission::makeArtIndex(background.assetName))));
+        const auto localPath = _project.workspace().resolveContentPath(
+            "art/backgrnd/" + background.assetName + ".frm");
+        const bool local = localPath && std::filesystem::is_regular_file(*localPath);
+        _backgroundTable->setItem(static_cast<int>(index), 2,
+            makeReadOnlyItem(local ? tr("Project") : tr("Mounted resource")));
+    }
+    _removeBackgroundButton->setEnabled(selectedBackgroundIndex() >= 0);
+}
+
+void FissionGameContentProjectDialog::addHead()
+{
+    std::vector<std::tuple<project::FissionGvarReference, int, QString>> gvars;
+    for (const auto& option : _gvarOptions) gvars.emplace_back(option.reference, option.runtimeIndex, option.label);
+    std::vector<std::string> backgrounds;
+    for (const auto& entry : vanillaArtEntries(_resources.files(), "backgrnd")) backgrounds.push_back(entry.first);
+    fission::FissionArtRegistry art;
+    (void)art.rebuild(_resources.files());
+    for (const auto& entry : art.entriesForType(fission::ArtType::BACKGROUND)) backgrounds.push_back(entry.assetBaseName);
+    for (const auto& entry : _workingCopy.backgrounds) backgrounds.push_back(entry.assetName);
+    std::sort(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) { return lowerAscii(a) < lowerAscii(b); });
+    backgrounds.erase(std::unique(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) {
+        return lowerAscii(a) == lowerAscii(b);
+    }), backgrounds.end());
+
+    EditFissionHeadDialog dialog(nullptr, gvars, _resources.fissionScripts(), backgrounds, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const auto added = dialog.definition();
+    const auto duplicate = std::find_if(_workingCopy.heads.begin(), _workingCopy.heads.end(), [&](const auto& current) {
+        return lowerAscii(current.assetName) == lowerAscii(added.assetName);
+    });
+    if (duplicate != _workingCopy.heads.end()) {
+        QtDialogs::showError(this, tr("Head Already Registered"), tr("This head already has a project registration."));
+        return;
+    }
+    auto candidate = _workingCopy;
+    candidate.heads.push_back(added);
+    const auto issues = project::validateFissionGameContentProject(_project.descriptor(), candidate);
+    if (!issues.empty()) {
+        QtDialogs::showError(this, tr("Invalid Head Registration"),
+            tr("%1: %2").arg(qString(issues.front().field), qString(issues.front().message)));
+        return;
+    }
+    _workingCopy = std::move(candidate);
+    refreshHeadTable();
+}
+
+void FissionGameContentProjectDialog::editHead()
+{
+    const int index = selectedHeadIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.heads.size()) return;
+    std::vector<std::tuple<project::FissionGvarReference, int, QString>> gvars;
+    for (const auto& option : _gvarOptions) gvars.emplace_back(option.reference, option.runtimeIndex, option.label);
+    std::vector<std::string> backgrounds;
+    for (const auto& entry : vanillaArtEntries(_resources.files(), "backgrnd")) backgrounds.push_back(entry.first);
+    fission::FissionArtRegistry art;
+    (void)art.rebuild(_resources.files());
+    for (const auto& entry : art.entriesForType(fission::ArtType::BACKGROUND)) backgrounds.push_back(entry.assetBaseName);
+    for (const auto& entry : _workingCopy.backgrounds) backgrounds.push_back(entry.assetName);
+    std::sort(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) { return lowerAscii(a) < lowerAscii(b); });
+    backgrounds.erase(std::unique(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) {
+        return lowerAscii(a) == lowerAscii(b);
+    }), backgrounds.end());
+
+    const auto previous = _workingCopy.heads[static_cast<std::size_t>(index)];
+    EditFissionHeadDialog dialog(&previous, gvars, _resources.fissionScripts(), backgrounds, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const auto updated = dialog.definition();
+    for (std::size_t i = 0; i < _workingCopy.heads.size(); ++i) {
+        if (i != static_cast<std::size_t>(index)
+            && lowerAscii(_workingCopy.heads[i].assetName) == lowerAscii(updated.assetName)) {
+            QtDialogs::showError(this, tr("Head Already Registered"), tr("Another project registration uses this head name."));
+            return;
+        }
+    }
+    auto candidate = _workingCopy;
+    candidate.heads[static_cast<std::size_t>(index)] = updated;
+    const auto issues = project::validateFissionGameContentProject(_project.descriptor(), candidate);
+    if (!issues.empty()) {
+        QtDialogs::showError(this, tr("Invalid Head Registration"),
+            tr("%1: %2").arg(qString(issues.front().field), qString(issues.front().message)));
+        return;
+    }
+    _workingCopy = std::move(candidate);
+    refreshHeadTable();
+    _headTable->selectRow(index);
+}
+
+void FissionGameContentProjectDialog::removeHead()
+{
+    const int index = selectedHeadIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.heads.size()) return;
+    const auto head = _workingCopy.heads[static_cast<std::size_t>(index)];
+    if (QMessageBox::question(this, tr("Remove Head Registration"),
+        tr("Remove the FISSION registration for '%1'? The head FRM and speech resources will remain in the project.")
+            .arg(qString(head.assetName))) != QMessageBox::Yes) return;
+    _workingCopy.heads.erase(_workingCopy.heads.begin() + index);
+    refreshHeadTable();
+}
+
+void FissionGameContentProjectDialog::importHeadArt()
+{
+    const QString selected = QFileDialog::getOpenFileName(this, tr("Import Talking Head FRM"), QString(),
+        tr("Fallout FRM images (*.frm);;All files (*)"));
+    if (selected.isEmpty()) return;
+    const QFileInfo sourceInfo(selected);
+    if (sourceInfo.suffix().compare(QStringLiteral("frm"), Qt::CaseInsensitive) != 0) {
+        QtDialogs::showError(this, tr("Invalid Head Art File"), tr("Select a Fallout FRM resource."));
+        return;
+    }
+    const std::filesystem::path source(selected.toStdString());
+    const std::string assetName = utf8String(sourceInfo.completeBaseName());
+    if (!project::isValidFissionArtAssetName(assetName)) {
+        QtDialogs::showError(this, tr("Invalid Head Filename"),
+            tr("The filename must contain 1-31 ASCII letters, digits or underscores."));
+        return;
+    }
+    if (std::any_of(_workingCopy.heads.begin(), _workingCopy.heads.end(), [&](const auto& head) {
+        return lowerAscii(head.assetName) == lowerAscii(assetName);
+    })) {
+        QtDialogs::showError(this, tr("Head Already Registered"), tr("This head already has a project registration."));
+        return;
+    }
+    std::string relative = "art/heads/" + assetName + ".frm";
+    std::string error;
+    if (!importFileIntoProject(_project, source, relative, &error)) {
+        QtDialogs::showError(this, tr("Could Not Import Head Art"), qString(error));
+        return;
+    }
+    _workingCopy.heads.push_back({ assetName, 0, 0, 0, {}, std::nullopt, {} });
+    refreshHeadTable();
+    _headTable->selectRow(static_cast<int>(_workingCopy.heads.size() - 1));
+    QtDialogs::showInfo(this, tr("Head Art Imported"),
+        tr("Imported '%1' into art/heads and added its FISSION head registration. Set its fidget counts and optional script association before saving.")
+            .arg(QString::fromStdString(assetName)));
+}
+
+void FissionGameContentProjectDialog::importHeadVoiceFolder()
+{
+    const int index = selectedHeadIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.heads.size()) return;
+    const auto& head = _workingCopy.heads[static_cast<std::size_t>(index)];
+    const QString selected = QFileDialog::getExistingDirectory(this, tr("Import Speech Resources for %1")
+        .arg(qString(head.assetName)), QString(), QFileDialog::ShowDirsOnly);
+    if (selected.isEmpty()) return;
+    std::size_t copied = 0;
+    std::string error;
+    if (!importDirectoryIntoProject(_project, std::filesystem::path(selected.toStdString()),
+        "sound/speech/" + head.assetName, &copied, &error)) {
+        QtDialogs::showError(this, tr("Could Not Import Speech Resources"), qString(error));
+        return;
+    }
+    QtDialogs::showInfo(this, tr("Speech Resources Imported"),
+        tr("Imported %1 file(s) into sound/speech/%2. Existing files were not overwritten.")
+            .arg(static_cast<qulonglong>(copied)).arg(qString(head.assetName)));
+}
+
+void FissionGameContentProjectDialog::addBackground()
+{
+    bool accepted = false;
+    const QString entered = QInputDialog::getText(this, tr("Register Dialogue Background"),
+        tr("Background asset name (without extension):"), QLineEdit::Normal, QString(), &accepted).trimmed();
+    if (!accepted) return;
+    const std::string assetName = utf8String(entered);
+    if (!project::isValidFissionArtAssetName(assetName)) {
+        QtDialogs::showError(this, tr("Invalid Background Name"),
+            tr("Use 1-31 ASCII letters, digits or underscores, without a path or extension."));
+        return;
+    }
+    if (std::any_of(_workingCopy.backgrounds.begin(), _workingCopy.backgrounds.end(), [&](const auto& value) {
+        return lowerAscii(value.assetName) == lowerAscii(assetName);
+    })) {
+        QtDialogs::showError(this, tr("Background Already Registered"), tr("This background already has a project registration."));
+        return;
+    }
+    _workingCopy.backgrounds.push_back({ assetName });
+    refreshBackgroundTable();
+}
+
+void FissionGameContentProjectDialog::removeBackground()
+{
+    const int index = selectedBackgroundIndex();
+    if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.backgrounds.size()) return;
+    const auto background = _workingCopy.backgrounds[static_cast<std::size_t>(index)];
+    if (QMessageBox::question(this, tr("Remove Background Registration"),
+        tr("Remove the registration for '%1'? The background FRM and any head references will remain unchanged.")
+            .arg(qString(background.assetName))) != QMessageBox::Yes) return;
+    _workingCopy.backgrounds.erase(_workingCopy.backgrounds.begin() + index);
+    refreshBackgroundTable();
+}
+
+void FissionGameContentProjectDialog::importBackgroundArt()
+{
+    const QString selected = QFileDialog::getOpenFileName(this, tr("Import Dialogue Background FRM"), QString(),
+        tr("Fallout FRM images (*.frm);;All files (*)"));
+    if (selected.isEmpty()) return;
+    const QFileInfo sourceInfo(selected);
+    if (sourceInfo.suffix().compare(QStringLiteral("frm"), Qt::CaseInsensitive) != 0) {
+        QtDialogs::showError(this, tr("Invalid Background Art File"), tr("Select a Fallout FRM resource."));
+        return;
+    }
+    const std::string assetName = utf8String(sourceInfo.completeBaseName());
+    if (!project::isValidFissionArtAssetName(assetName)) {
+        QtDialogs::showError(this, tr("Invalid Background Filename"),
+            tr("The filename must contain 1-31 ASCII letters, digits or underscores."));
+        return;
+    }
+    if (std::any_of(_workingCopy.backgrounds.begin(), _workingCopy.backgrounds.end(), [&](const auto& value) {
+        return lowerAscii(value.assetName) == lowerAscii(assetName);
+    })) {
+        QtDialogs::showError(this, tr("Background Already Registered"), tr("This background already has a project registration."));
+        return;
+    }
+    std::string error;
+    if (!importFileIntoProject(_project, std::filesystem::path(selected.toStdString()),
+        "art/backgrnd/" + assetName + ".frm", &error)) {
+        QtDialogs::showError(this, tr("Could Not Import Background Art"), qString(error));
+        return;
+    }
+    _workingCopy.backgrounds.push_back({ assetName });
+    refreshBackgroundTable();
+}
+
+bool FissionGameContentProjectDialog::artAssetAvailable(fission::ArtType type, std::string_view assetName) const
+{
+    const std::string category = type == fission::ArtType::HEAD ? "heads" : "backgrnd";
+    const auto projectPath = _project.workspace().resolveContentPath(
+        "art/" + category + "/" + std::string(assetName) + ".frm");
+    std::error_code ec;
+    if (projectPath && std::filesystem::is_regular_file(*projectPath, ec) && !ec
+        && _project.workspace().isSafeContentPath(*projectPath)) return true;
+    const std::string_view vanillaCategory = type == fission::ArtType::HEAD ? "heads" : "backgrnd";
+    if (vanillaArtIndex(_resources.files(), vanillaCategory, assetName)) {
+        const std::string vanillaPath = "art/" + category + "/" + std::string(assetName) + ".frm";
+        if (_resources.files().exists(vanillaPath)) return true;
+    }
+
+    fission::FissionArtRegistry art;
+    const auto report = art.rebuild(_resources.files());
+    const int index = fission::makeArtIndex(assetName);
+    if (std::any_of(report.collisions.begin(), report.collisions.end(), [&](const auto& collision) {
+        return collision.type == type && collision.index == index;
+    })) return false;
+    const auto entry = art.findByIndex(type, index);
+    return entry && lowerAscii(entry->assetBaseName) == lowerAscii(assetName)
+        && _resources.files().exists(entry->sourceAssetPath);
+}
+
+std::optional<int> FissionGameContentProjectDialog::resolveBackgroundIndex(std::string_view assetName) const
+{
+    if (!project::isValidFissionArtAssetName(assetName)) return std::nullopt;
+    if (std::any_of(_workingCopy.backgrounds.begin(), _workingCopy.backgrounds.end(), [&](const auto& background) {
+        return lowerAscii(background.assetName) == lowerAscii(assetName);
+    })) {
+        return fission::makeArtIndex(assetName);
+    }
+    if (const auto vanillaIndex = vanillaArtIndex(_resources.files(), "backgrnd", assetName)) {
+        const std::string path = "art/backgrnd/" + std::string(assetName) + ".frm";
+        if (_resources.files().exists(path)) return vanillaIndex;
+    }
+    fission::FissionArtRegistry art;
+    const auto report = art.rebuild(_resources.files());
+    const int index = fission::makeArtIndex(assetName);
+    if (std::any_of(report.collisions.begin(), report.collisions.end(), [&](const auto& collision) {
+        return collision.type == fission::ArtType::BACKGROUND && collision.index == index;
+    })) return std::nullopt;
+    const auto entry = art.findByIndex(fission::ArtType::BACKGROUND, index);
+    if (!entry || lowerAscii(entry->assetBaseName) != lowerAscii(assetName)
+        || !_resources.files().exists(entry->sourceAssetPath)) return std::nullopt;
+    return entry->index;
+}
+
 project::FissionGameContentResolveContext FissionGameContentProjectDialog::makeResolver() const
 {
     project::FissionGameContentResolveContext resolver;
@@ -1148,6 +1896,19 @@ project::FissionGameContentResolveContext FissionGameContentProjectDialog::makeR
             }
         }
         return true;
+    };
+    resolver.isScriptAvailable = [this](std::string_view scriptName) {
+        const auto script = _resources.fissionScriptByName(scriptName);
+        return script.has_value() && script->programAvailable;
+    };
+    resolver.resolveBackgroundIndex = [this](std::string_view assetName) {
+        return resolveBackgroundIndex(assetName);
+    };
+    resolver.isHeadAssetAvailable = [this](std::string_view assetName) {
+        return artAssetAvailable(fission::ArtType::HEAD, assetName);
+    };
+    resolver.isBackgroundAssetAvailable = [this](std::string_view assetName) {
+        return artAssetAvailable(fission::ArtType::BACKGROUND, assetName);
     };
     return resolver;
 }
@@ -1299,6 +2060,51 @@ void FissionGameContentProjectDialog::saveProject()
         }
     }
 
+    fission::FissionArtRegistry artRegistry;
+    const auto artReport = artRegistry.rebuild(_resources.files());
+    for (const auto& head : _workingCopy.heads) {
+        const int index = fission::makeArtIndex(head.assetName);
+        const auto reportedCollision = std::find_if(artReport.collisions.begin(), artReport.collisions.end(), [&](const auto& collision) {
+            return collision.type == fission::ArtType::HEAD && collision.index == index;
+        });
+        if (reportedCollision != artReport.collisions.end()) {
+            QtDialogs::showError(this, tr("Head Art Index Collision"),
+                tr("Head '%1' hashes to art index %2, which has a collision between '%3' and '%4'. "
+                   "Resolve the mounted art collision before saving.")
+                    .arg(qString(head.assetName)).arg(index)
+                    .arg(qString(reportedCollision->previousAssetName), qString(reportedCollision->replacementAssetName)));
+            return;
+        }
+        const auto occupied = artRegistry.findByIndex(fission::ArtType::HEAD, index);
+        if (occupied && lowerAscii(occupied->assetBaseName) != lowerAscii(head.assetName)) {
+            QtDialogs::showError(this, tr("Head Art Index Collision"),
+                tr("Head '%1' hashes to art index %2, already used by '%3'. Rename the asset or resolve the mounted art collision.")
+                    .arg(qString(head.assetName)).arg(index).arg(qString(occupied->assetBaseName)));
+            return;
+        }
+    }
+    for (const auto& background : _workingCopy.backgrounds) {
+        const int index = fission::makeArtIndex(background.assetName);
+        const auto reportedCollision = std::find_if(artReport.collisions.begin(), artReport.collisions.end(), [&](const auto& collision) {
+            return collision.type == fission::ArtType::BACKGROUND && collision.index == index;
+        });
+        if (reportedCollision != artReport.collisions.end()) {
+            QtDialogs::showError(this, tr("Background Art Index Collision"),
+                tr("Background '%1' hashes to art index %2, which has a collision between '%3' and '%4'. "
+                   "Resolve the mounted art collision before saving.")
+                    .arg(qString(background.assetName)).arg(index)
+                    .arg(qString(reportedCollision->previousAssetName), qString(reportedCollision->replacementAssetName)));
+            return;
+        }
+        const auto occupied = artRegistry.findByIndex(fission::ArtType::BACKGROUND, index);
+        if (occupied && lowerAscii(occupied->assetBaseName) != lowerAscii(background.assetName)) {
+            QtDialogs::showError(this, tr("Background Art Index Collision"),
+                tr("Background '%1' hashes to art index %2, already used by '%3'. Rename the asset or resolve the mounted art collision.")
+                    .arg(qString(background.assetName)).arg(index).arg(qString(occupied->assetBaseName)));
+            return;
+        }
+    }
+
     std::string error;
     if (!project::FissionGameContentProjectStore::save(_project, _workingCopy, makeResolver(), &error)) {
         QtDialogs::showError(this, tr("Could Not Save FISSION Game Content"), qString(error));
@@ -1336,6 +2142,16 @@ int FissionGameContentProjectDialog::selectedQuestIndex() const
 int FissionGameContentProjectDialog::selectedHolodiskIndex() const
 {
     return _holodiskTable->currentRow();
+}
+
+int FissionGameContentProjectDialog::selectedHeadIndex() const
+{
+    return _headTable != nullptr ? _headTable->currentRow() : -1;
+}
+
+int FissionGameContentProjectDialog::selectedBackgroundIndex() const
+{
+    return _backgroundTable != nullptr ? _backgroundTable->currentRow() : -1;
 }
 
 } // namespace geck

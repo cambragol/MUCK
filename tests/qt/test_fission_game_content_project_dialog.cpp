@@ -17,6 +17,7 @@
 #include <QTimer>
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 using namespace geck;
@@ -90,7 +91,8 @@ TEST_CASE("FISSION game content dialog retains symbolic Quest references and loc
     REQUIRE(editHolodisk != nullptr);
     REQUIRE(findReferences != nullptr);
 
-    CHECK(tabs->count() == 3);
+    CHECK(tabs->count() == 4);
+    CHECK(tabs->tabText(3) == QStringLiteral("NPC Presentation"));
     CHECK(tabs->currentIndex() == 1);
     REQUIRE(gvarTable->rowCount() == 2);
     CHECK(gvarTable->item(0, 0)->text() == QStringLiteral("QUEST_STAGE"));
@@ -209,4 +211,74 @@ TEST_CASE("FISSION game content dialog retains symbolic Quest references and loc
     CHECK(offsetWasLocked);
     CHECK(areaReferenceWasRetained);
     CHECK(gvarReferenceWasRetained);
+}
+
+TEST_CASE("FISSION NPC presentation manager registers talking heads in the shared project model",
+    "[qt][project][fission][game-content][npc-presentation]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "NpcPresentationProject";
+    project::Project projectModel = project::Project::create(makeDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(projectModel.createWorkspace(&error));
+
+    project::FissionGameContentProject content;
+    const std::filesystem::path gameData =
+        std::filesystem::path(temporary.path().toStdString()) / "MountedGameData";
+    std::filesystem::create_directories(gameData / "art" / "backgrnd");
+    {
+        std::ofstream list(gameData / "art" / "backgrnd" / "backgrnd.lst");
+        REQUIRE(list.is_open());
+        list << "vault_default.frm\n";
+    }
+    resource::GameResources resources;
+    resources.files().addDataPath(gameData);
+    FissionGameContentProjectDialog dialog(
+        projectModel, content, resources, FissionGameContentProjectDialog::Page::NpcPresentation);
+
+    auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("fissionGameContentTabs"));
+    auto* headTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionHeadTable"));
+    auto* backgroundTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionBackgroundTable"));
+    auto* addHead = dialog.findChild<QPushButton*>(QStringLiteral("addFissionHeadButton"));
+    REQUIRE(tabs != nullptr);
+    REQUIRE(headTable != nullptr);
+    REQUIRE(backgroundTable != nullptr);
+    REQUIRE(addHead != nullptr);
+    CHECK(tabs->count() == 4);
+    CHECK(tabs->currentIndex() == 3);
+    CHECK(headTable->rowCount() == 0);
+    CHECK(backgroundTable->rowCount() == 0);
+
+    bool observedDialog = false;
+    bool vanillaBackgroundWasAvailable = false;
+    QTimer::singleShot(0, [&] {
+        QWidget* modal = QApplication::activeModalWidget();
+        if (modal == nullptr) return;
+        auto* name = modal->findChild<QLineEdit*>(QStringLiteral("fissionHeadAssetName"));
+        auto* good = modal->findChild<QSpinBox*>(QStringLiteral("fissionHeadGoodFidgets"));
+        auto* neutral = modal->findChild<QSpinBox*>(QStringLiteral("fissionHeadNeutralFidgets"));
+        auto* bad = modal->findChild<QSpinBox*>(QStringLiteral("fissionHeadBadFidgets"));
+        auto* script = modal->findChild<QComboBox*>(QStringLiteral("fissionHeadNpcScript"));
+        auto* background = modal->findChild<QComboBox*>(QStringLiteral("fissionHeadStaticBackground"));
+        auto* buttons = modal->findChild<QDialogButtonBox*>();
+        if (!name || !good || !neutral || !bad || !script || !background || !buttons) return;
+        observedDialog = true;
+        vanillaBackgroundWasAvailable = background->findData(QStringLiteral("vault_default")) >= 0;
+        name->setText(QStringLiteral("vault_head"));
+        good->setValue(3);
+        neutral->setValue(2);
+        bad->setValue(1);
+        buttons->button(QDialogButtonBox::Save)->click();
+    });
+    addHead->click();
+
+    CHECK(observedDialog);
+    CHECK(vanillaBackgroundWasAvailable);
+    REQUIRE(headTable->rowCount() == 1);
+    CHECK(headTable->item(0, 0)->text() == QStringLiteral("vault_head"));
+    CHECK(headTable->item(0, 2)->text() == QStringLiteral("3"));
+    CHECK(headTable->item(0, 3)->text() == QStringLiteral("2"));
+    CHECK(headTable->item(0, 4)->text() == QStringLiteral("1"));
 }

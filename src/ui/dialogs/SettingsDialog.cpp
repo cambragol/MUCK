@@ -119,10 +119,12 @@ void SettingsDialog::setupModToolsTab() {
         "with Python. Left empty, gecko uses the map workflow folder beside MUCK.exe, or else the nearest "
         "folder above MUCK.exe that has them, and the Python that comes with gecko (the python folder "
         "beside MUCK.exe), or else python from PATH.\n\n"
-        "This is not a data path: the mod folder is your project, not game data. Data paths stay on the "
-        "General tab. What Apply New Art deploys (base\\mods\\foc in the mod folder) needs no data path: "
-        "M.U.C.K. puts it on top of the game by itself. Once the tools have made their working copy of "
-        "Fallout 2, M.U.C.K. offers to read the game from it (with the Restoration Project, where it is installed).");
+        "This is not a data path: the mod folder is your project, not game data. Default Game Data Sources "
+        "stay on the General tab and apply only when no MUCK Project is active. What Apply New Art deploys "
+        "(base\\mods\\foc in the mod folder) needs no data path: M.U.C.K. puts it on top of the "
+        "standalone game by itself. Once the tools have made their working copy of Fallout 2, M.U.C.K. may "
+        "offer to use it as the standalone game's default sources. This never changes an active Project's "
+        "Target Installation or resource stack.");
     intro->setWordWrap(true);
     layout->addWidget(intro);
 
@@ -423,32 +425,16 @@ void SettingsDialog::loadSettings() {
 }
 
 QString SettingsDialog::noGameDataMessage() {
-    return "No data path holds a game yet. Press Add Path..., then Add Folder..., and choose your Fallout 2 "
-           "folder, the one with master.dat in it (or fill in the Game Location below).";
+    return "No default game data sources configured. These are optional when working in a Project, "
+           "because each Project selects its own Target Installation. Add a game folder or DAT archive "
+           "here only when you also want standalone, non-project map editing.";
 }
 
 void SettingsDialog::saveSettings() {
     auto& settings = *_settings;
 
     auto dataPaths = _dataPathsWidget->getDataPaths();
-    // The Game Location sits right under the data paths, and filling it in instead of adding a data
-    // path is the easiest first-run mistake there is: gecko then has no game to read. When no data
-    // path gives it one, the install named there becomes the base game's data paths, as Add Path
-    // would have listed them.
-    QString adoptedGame;
-    if (!util::providesGameData(dataPaths)) {
-        const std::filesystem::path location = _gameLocationWidget->getDataDirectory().empty()
-            ? _gameLocationWidget->getExecutableLocation()
-            : _gameLocationWidget->getDataDirectory();
-        const auto gamePaths = util::gameLocationDataPaths(location);
-        if (!gamePaths.empty()) {
-            dataPaths = util::withBaseGameDataPaths(dataPaths, gamePaths, Application::getResourcesPath());
-            _dataPathsWidget->setDataPaths(dataPaths);
-            adoptedGame = QDir::toNativeSeparators(QString::fromStdU16String(gamePaths.back().u16string()));
-            spdlog::info("No data path gave M.U.C.K. a game; added the Game Location's install: {}", adoptedGame.toStdString());
-        }
-    }
-    bool pathsHaveChanged = dataPaths != _originalDataPaths;
+    const bool pathsHaveChanged = dataPaths != _originalDataPaths;
     settings.setDataPaths(dataPaths);
     // After setDataPaths (which drops an unlisted marker), and deliberately NOT part of
     // pathsHaveChanged: moving the save target changes where writes land, not what is mounted,
@@ -482,14 +468,10 @@ void SettingsDialog::saveSettings() {
     _originalDataPaths = dataPaths;
     _hasChanges = false;
 
-    if (!adoptedGame.isEmpty()) {
-        setMainStatus("Settings saved. The game data of the Game Location (" + adoptedGame
-                + ") is now a data path too, so M.U.C.K. can read it.",
-            "success");
-    } else if (!util::providesGameData(dataPaths)) {
-        setMainStatus(noGameDataMessage(), "warning");
+    if (!util::providesGameData(dataPaths)) {
+        setMainStatus(noGameDataMessage(), "info");
     } else {
-        setMainStatus("Settings saved successfully", "success");
+        setMainStatus("Default game data sources saved successfully", "success");
     }
     spdlog::debug("Settings saved from preferences dialog");
 

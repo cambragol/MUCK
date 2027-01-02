@@ -85,6 +85,10 @@ public:
 
     void updateMapInfo(Map* map);
 
+    /// Open a filesystem map through the same project-activation path as File > Open.
+    /// Used for command-line startup maps so a map inside a Project cannot bypass its target installation.
+    void openMapFile(const std::filesystem::path& mapPath);
+
     void startGameLoop();
     void stopGameLoop();
 
@@ -196,6 +200,7 @@ private slots:
     void showFissionGvarProjectDialog();
     void showFissionQuestProjectDialog();
     void showFissionHolodiskProjectDialog();
+    void showFissionNpcPresentationProjectDialog();
     void showOpenProjectDialog();
     void openLastProject();
     void showProjectPropertiesDialog();
@@ -261,6 +266,9 @@ private:
         QPointer<QMenu> menu;
         QPointer<QDockWidget> dock;
     };
+
+    /// Active project when the current map belongs to its maps/ folder, including a new unsaved map.
+    const project::Project* projectForCurrentMap() const;
 
     void setupUI();
     void setupMenuBar();
@@ -344,6 +352,9 @@ private:
     void replaceDockPanelWidget(QDockWidget* dock, QWidget* panel, QSizePolicy::Policy verticalPolicy);
     void rebuildResourcePanels();
     void rebuildGameResourcesFromSettings();
+    [[nodiscard]] bool ensureProjectTargetInstallation(project::Project& candidate,
+        std::vector<std::filesystem::path>& dataPaths);
+    [[nodiscard]] std::vector<std::filesystem::path> baseGameDataPathsForCurrentContext() const;
     void mountExternalResourceSource(const QString& sourcePath);
     void unmountExternalResourceSource(const QString& sourceId);
     void restoreExternalResourceSourcesForActiveProject();
@@ -383,6 +394,7 @@ private:
     std::shared_ptr<resource::ExternalResourceSourceManager> _externalResourceSources;
     std::vector<project::ExternalResourceSourceDefinition> _externalResourceSourceDefinitions;
     std::optional<project::Project> _activeProject;
+    std::vector<std::filesystem::path> _activeProjectTargetDataPaths;
     std::unique_ptr<GameLauncher> _gameLauncher;
     std::unique_ptr<ExternalEditorLauncher> _externalEditorLauncher;
     std::unique_ptr<ScriptSourceService> _scriptSourceService;
@@ -411,6 +423,7 @@ private:
     QAction* _fissionGvarProjectAction = nullptr;
     QAction* _fissionQuestProjectAction = nullptr;
     QAction* _fissionHolodiskProjectAction = nullptr;
+    QAction* _fissionNpcPresentationProjectAction = nullptr;
     QAction* _saveMapAction = nullptr;
     QAction* _saveMapAsAction = nullptr;
     QAction* _closeMapAction = nullptr;

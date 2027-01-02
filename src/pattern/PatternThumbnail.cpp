@@ -5,6 +5,7 @@
 
 #include <SFML/Graphics/Sprite.hpp>
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QFileInfo>
 
@@ -14,25 +15,49 @@
 #include "pattern/PatternSprite.h"
 #include "pattern/PatternStamper.h"
 #include "pattern/ThumbnailComposer.h"
+#include "resource/GameResources.h"
+#include "resource/MapCompleteness.h"
 #include "ui/rendering/ThumbnailRenderer.h"
 
 namespace geck::pattern {
 
 namespace {
 
-    // In-memory cache key, invalidated by the source file's mtime. Only a handful of
-    // small thumbnails are live at a time, so they are rendered on demand and kept in
-    // the shared in-memory cache rather than written to disk.
-    QString cacheKey(const QString& sourcePath, int size) {
-        const qint64 mtime = QFileInfo(sourcePath).lastModified().toSecsSinceEpoch();
-        return sourcePath + '|' + QString::number(mtime) + '|' + QString::number(size);
+    // Pattern IDs are meaningful only inside a particular resource set. A bundled stamp can
+    // be previewed against its own source game's isolated resources, while project-eligible
+    // stamps are drawn against Project + Target & Dependencies. Never reuse one context's
+    // thumbnail in another, even when the JSON path and mtime are identical.
+    QString resourceSetKey(resource::GameResources& resources) {
+        QByteArray identity = QByteArray::number(static_cast<qulonglong>(reinterpret_cast<quintptr>(&resources)));
+        identity += '\n';
+        for (const auto& mount : resources.files().mounts()) {
+            const QString source = QString::fromStdString(mount.sourcePath.lexically_normal().generic_string());
+            const QFileInfo sourceInfo(source);
+            identity += QByteArray::number(static_cast<int>(mount.kind));
+            identity += ':';
+            identity += source.toUtf8();
+            identity += ':';
+            identity += QByteArray::number(sourceInfo.lastModified().toMSecsSinceEpoch());
+            identity += ':';
+            identity += QByteArray::number(sourceInfo.size());
+            identity += '\n'; // Preserve mount order: later mounts override earlier ones.
+        }
+        return QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+    }
+
+    // The cache is keyed by both the pattern file and the resource context that interprets its IDs.
+    QString cacheKey(const QString& sourcePath, resource::GameResources& resources, int size) {
+        const QFileInfo sourceInfo(sourcePath);
+        const qint64 mtime = sourceInfo.lastModified().toMSecsSinceEpoch();
+        return sourcePath + '|' + QString::number(mtime) + '|' + QString::number(sourceInfo.size())
+            + '|' + QString::number(size) + '|' + resourceSetKey(resources);
     }
 
 } // namespace
 
 QPixmap PatternThumbnail::forPattern(const Pattern& pattern, const QString& sourcePath,
     resource::GameResources& resources, const HexagonGrid& hexgrid, int size) {
-    const QString key = sourcePath.isEmpty() ? QString() : cacheKey(sourcePath, size);
+    const QString key = sourcePath.isEmpty() ? QString() : cacheKey(sourcePath, resources, size);
     if (auto hit = ThumbnailRenderer::cached(key)) {
         return *hit;
     }
@@ -56,6 +81,13 @@ QPixmap PatternThumbnail::forPattern(const Pattern& pattern, const QString& sour
 
     std::vector<std::shared_ptr<Object>> objects;
     for (const PatternStamper::ObjectPlacement& op : plan.objects) {
+        // A stamp may come from another game, or the mounted data may be incomplete.
+        // Check availability quietly before asking the sprite builder to load the FRM:
+        // buildSpriteObject reports failed lookups, which would otherwise flood the log
+        // once for every unavailable object in every thumbnail.
+        if (!resource::objectArtDraws(resources, op.frmPid)) {
+            continue;
+        }
         if (auto object = buildSpriteObject(resources, hexgrid, op.frmPid, op.hex, op.direction)) {
             objects.push_back(std::move(object));
         }

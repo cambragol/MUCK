@@ -58,6 +58,15 @@ bool validMessageText(std::string_view value)
         && value.find('}') == std::string_view::npos;
 }
 
+bool validScriptBasename(std::string_view value) noexcept
+{
+    return !value.empty() && value.size() <= 13
+        && std::all_of(value.begin(), value.end(), [](unsigned char ch) {
+            return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                || (ch >= '0' && ch <= '9') || ch == '_';
+        });
+}
+
 std::vector<std::string> splitHolodiskBody(std::string_view body)
 {
     std::vector<std::string> lines;
@@ -186,6 +195,33 @@ std::optional<std::string> fissionHolodiskMessagesProjectRelativePath(
         return std::nullopt;
     }
     return "text/english/game/holodisk_" + std::string(modName) + "_" + std::string(blockKey) + ".msg";
+}
+
+std::optional<std::string> fissionHeadListProjectRelativePath(std::string_view modName)
+{
+    if (!isValidFissionModName(std::string(modName))) {
+        return std::nullopt;
+    }
+    return "art/heads/heads_" + std::string(modName) + ".lst";
+}
+
+std::optional<std::string> fissionBackgroundListProjectRelativePath(std::string_view modName)
+{
+    if (!isValidFissionModName(std::string(modName))) {
+        return std::nullopt;
+    }
+    return "art/backgrnd/backgrnd_" + std::string(modName) + ".lst";
+}
+
+bool isValidFissionArtAssetName(std::string_view assetName) noexcept
+{
+    if (assetName.empty() || assetName.size() > 31) {
+        return false;
+    }
+    return std::all_of(assetName.begin(), assetName.end(), [](unsigned char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+            || (ch >= '0' && ch <= '9') || ch == '_';
+    });
 }
 
 std::vector<FissionGameContentProjectIssue> validateFissionGameContentProject(
@@ -370,6 +406,77 @@ std::vector<FissionGameContentProjectIssue> validateFissionGameContentProject(
             }
         }
     }
+
+    std::unordered_set<std::string> backgroundNames;
+    std::unordered_map<int, std::string> backgroundIndices;
+    for (std::size_t index = 0; index < content.backgrounds.size(); ++index) {
+        const FissionBackgroundDefinition& background = content.backgrounds[index];
+        const std::string field = "backgrounds[" + std::to_string(index) + "]";
+        if (!isValidFissionArtAssetName(background.assetName)) {
+            addIssue(issues, field + ".assetName",
+                "Background asset names must be 1-31 ASCII letters, digits or underscores, without paths or extensions");
+            continue;
+        }
+        const std::string normalized = lowerAscii(background.assetName);
+        if (!backgroundNames.emplace(normalized).second) {
+            addIssue(issues, field + ".assetName", "Background asset names must be unique within the project, ignoring case");
+        }
+        const int artIndex = fission::makeArtIndex(background.assetName);
+        const auto [existing, inserted] = backgroundIndices.emplace(artIndex, background.assetName);
+        if (!inserted && lowerAscii(existing->second) != normalized) {
+            addIssue(issues, field + ".assetName",
+                "This background name hashes to the same FISSION art index as '" + existing->second + "'");
+        }
+    }
+
+    std::unordered_set<std::string> headNames;
+    std::unordered_set<std::string> headScripts;
+    std::unordered_map<int, std::string> headIndices;
+    for (std::size_t index = 0; index < content.heads.size(); ++index) {
+        const FissionHeadDefinition& head = content.heads[index];
+        const std::string field = "heads[" + std::to_string(index) + "]";
+        if (!isValidFissionArtAssetName(head.assetName)) {
+            addIssue(issues, field + ".assetName",
+                "Head asset names must be 1-31 ASCII letters, digits or underscores, without paths or extensions");
+            continue;
+        }
+        const std::string normalizedName = lowerAscii(head.assetName);
+        if (!headNames.emplace(normalizedName).second) {
+            addIssue(issues, field + ".assetName", "Head asset names must be unique within the project, ignoring case");
+        }
+        const int artIndex = fission::makeArtIndex(head.assetName);
+        const auto [existingIndex, indexInserted] = headIndices.emplace(artIndex, head.assetName);
+        if (!indexInserted && lowerAscii(existingIndex->second) != normalizedName) {
+            addIssue(issues, field + ".assetName",
+                "This head name hashes to the same FISSION art index as '" + existingIndex->second + "'");
+        }
+        if (head.goodFidgetCount < 0 || head.neutralFidgetCount < 0 || head.badFidgetCount < 0) {
+            addIssue(issues, field + ".fidgets", "Head fidget counts cannot be negative");
+        }
+        if (!head.npcScript.empty()) {
+            if (!validScriptBasename(head.npcScript)) {
+                addIssue(issues, field + ".npcScript", "NPC script names must be 1-13 ASCII letters, digits or underscores");
+            } else if (!headScripts.emplace(lowerAscii(head.npcScript)).second) {
+                addIssue(issues, field + ".npcScript",
+                    "A FISSION NPC script can only be associated with one head in this project");
+            }
+        }
+        if (head.backgroundGvar) {
+            if (!validGvarReference(descriptor, *head.backgroundGvar, symbols)) {
+                addIssue(issues, field + ".backgroundGvar",
+                    "A head background GVAR must reference a valid vanilla GVAR, project GVAR, or declared dependency GVAR");
+            }
+        }
+        if (!head.staticBackground.empty()) {
+            if (!isValidFissionArtAssetName(head.staticBackground)) {
+                addIssue(issues, field + ".staticBackground", "Static background must be a valid FISSION background asset name");
+            }
+        }
+        if ((head.backgroundGvar || !head.staticBackground.empty()) && head.npcScript.empty()) {
+            addIssue(issues, field + ".npcScript",
+                "FISSION only applies dynamic or static dialogue backgrounds when an npc_script is specified");
+        }
+    }
     return issues;
 }
 
@@ -384,9 +491,10 @@ std::optional<FissionGameContentProjectFiles> serializeFissionGameContentProject
         setError(error, issues.front().field + ": " + issues.front().message);
         return std::nullopt;
     }
-    if ((!content.gvars.empty() || !content.quests.empty() || !content.holodisks.empty())
+    if ((!content.gvars.empty() || !content.quests.empty() || !content.holodisks.empty()
+            || std::any_of(content.heads.begin(), content.heads.end(), [](const auto& head) { return head.backgroundGvar.has_value(); }))
         && !resolver.resolveGvarIndex) {
-        setError(error, "A FISSION GVAR resolver is required to generate GVAR, Quest, or holodisk content");
+        setError(error, "A FISSION GVAR resolver is required to generate GVAR, Quest, holodisk, or NPC background content");
         return std::nullopt;
     }
     if (!content.quests.empty() && !resolver.resolveAreaId) {
@@ -397,12 +505,27 @@ std::optional<FissionGameContentProjectFiles> serializeFissionGameContentProject
         setError(error, "A FISSION Pip-Boy message-block collision check is required to generate holodisks");
         return std::nullopt;
     }
+    if (!content.heads.empty() && (!resolver.isScriptAvailable || !resolver.isHeadAssetAvailable)) {
+        setError(error, "FISSION script and head-art resolvers are required to generate head registrations");
+        return std::nullopt;
+    }
+    if (!content.backgrounds.empty() && !resolver.isBackgroundAssetAvailable) {
+        setError(error, "A FISSION background-art resolver is required to generate background registrations");
+        return std::nullopt;
+    }
+    if (std::any_of(content.heads.begin(), content.heads.end(), [](const auto& head) { return !head.staticBackground.empty(); })
+        && !resolver.resolveBackgroundIndex) {
+        setError(error, "A FISSION background-index resolver is required for static head backgrounds");
+        return std::nullopt;
+    }
 
     const auto gvarPath = fissionGvarProjectRelativePath(descriptor.internalName);
     const auto questPath = fissionQuestProjectRelativePath(descriptor.internalName);
     const auto messagesPath = fissionQuestMessagesProjectRelativePath(descriptor.internalName);
     const auto holodiskPath = fissionHolodiskProjectRelativePath(descriptor.internalName);
-    if (!gvarPath || !questPath || !messagesPath || !holodiskPath) {
+    const auto headPath = fissionHeadListProjectRelativePath(descriptor.internalName);
+    const auto backgroundPath = fissionBackgroundListProjectRelativePath(descriptor.internalName);
+    if (!gvarPath || !questPath || !messagesPath || !holodiskPath || !headPath || !backgroundPath) {
         setError(error, "Could not determine the FISSION game-content output paths");
         return std::nullopt;
     }
@@ -493,6 +616,52 @@ std::optional<FissionGameContentProjectFiles> serializeFissionGameContentProject
         holodiskMessageFiles.push_back({ *holodiskMessagesPath, writer::serializeMsg(holodiskFile) });
     }
 
+    std::ostringstream headsList;
+    for (const FissionHeadDefinition& head : content.heads) {
+        if (!resolver.isHeadAssetAvailable(head.assetName)) {
+            setError(error, "Head art asset '" + head.assetName
+                + "' is not present in the project or mounted FISSION resources");
+            return std::nullopt;
+        }
+        headsList << head.assetName << ',' << head.goodFidgetCount << ','
+            << head.neutralFidgetCount << ',' << head.badFidgetCount;
+        if (!head.npcScript.empty()) {
+            if (!resolver.isScriptAvailable(head.npcScript)) {
+                setError(error, "NPC script '" + head.npcScript + "' does not resolve through the FISSION script registry");
+                return std::nullopt;
+            }
+            headsList << " npc_script=" << head.npcScript;
+        }
+        if (head.backgroundGvar) {
+            const auto gvarIndex = resolver.resolveGvarIndex(*head.backgroundGvar);
+            if (!gvarIndex || *gvarIndex < 0) {
+                setError(error, "Could not resolve the background GVAR for head '" + head.assetName + "'");
+                return std::nullopt;
+            }
+            headsList << " bg_gvar=" << *gvarIndex;
+        }
+        if (!head.staticBackground.empty()) {
+            const auto backgroundIndex = resolver.resolveBackgroundIndex(head.staticBackground);
+            if (!backgroundIndex || *backgroundIndex < 0) {
+                setError(error, "Could not resolve static background '" + head.staticBackground
+                    + "' for head '" + head.assetName + "'");
+                return std::nullopt;
+            }
+            headsList << " background=" << *backgroundIndex;
+        }
+        headsList << '\n';
+    }
+
+    std::ostringstream backgroundsList;
+    for (const FissionBackgroundDefinition& background : content.backgrounds) {
+        if (!resolver.isBackgroundAssetAvailable(background.assetName)) {
+            setError(error, "Background art asset '" + background.assetName
+                + "' is not present in the project or mounted FISSION resources");
+            return std::nullopt;
+        }
+        backgroundsList << background.assetName << '\n';
+    }
+
     Msg messageFile(*messagesPath, std::move(questMessages));
     FissionGameContentProjectFiles result;
     result.files.push_back({ *gvarPath, serializeGvars(content) });
@@ -502,6 +671,12 @@ std::optional<FissionGameContentProjectFiles> serializeFissionGameContentProject
     result.files.insert(result.files.end(),
         std::make_move_iterator(holodiskMessageFiles.begin()),
         std::make_move_iterator(holodiskMessageFiles.end()));
+    if (!content.heads.empty()) {
+        result.files.push_back({ *headPath, headsList.str() });
+    }
+    if (!content.backgrounds.empty()) {
+        result.files.push_back({ *backgroundPath, backgroundsList.str() });
+    }
     if (error != nullptr) {
         error->clear();
     }

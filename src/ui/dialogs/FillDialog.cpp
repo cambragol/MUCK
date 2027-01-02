@@ -50,9 +50,10 @@ namespace {
 #endif
 } // namespace
 
-FillDialog::FillDialog(EditorWidget& editor, QWidget* parent)
+FillDialog::FillDialog(EditorWidget& editor, QWidget* parent, const project::Project* projectContext)
     : QDialog(parent)
     , _editor(&editor)
+    , _projectContext(projectContext)
     , _area(editor.selectionFillArea()) {
     setWindowTitle(QStringLiteral("Fill Selection"));
     resize(620, 520);
@@ -254,7 +255,7 @@ void FillDialog::runPreview() {
 
 #ifdef GECK_SCRIPTING_ENABLED
     if (const ScriptResult result
-        = _editor->previewLuaFill(_area, _scriptSource, static_cast<uint32_t>(_seed->value()), paramValues());
+        = _editor->previewLuaFill(_area, _scriptSource, static_cast<uint32_t>(_seed->value()), paramValues(), _projectContext);
         !result.ok) {
         // previewLuaFill already posted the error to the status bar and cleared the ghost.
         _summary->setText(QStringLiteral("Script error: %1").arg(QString::fromStdString(result.error)));

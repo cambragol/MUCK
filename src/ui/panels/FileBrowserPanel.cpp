@@ -1670,8 +1670,10 @@ void FileBrowserPanel::applyDefaultColumnVisibility() {
     }
 }
 
-void FileBrowserPanel::setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies, bool fissionModProject) {
+void FileBrowserPanel::setProjectContext(const std::filesystem::path& root, const std::vector<std::string>& dependencies,
+    bool fissionModProject, const std::vector<std::filesystem::path>& baseGameDataPaths) {
     _projectRoot = root;
+    _baseGameDataPaths = baseGameDataPaths;
     _projectDependencies = dependencies;
     _isFissionModProject = fissionModProject;
     _projectOnlyCheckBox->setEnabled(!_projectRoot.empty());
@@ -1858,8 +1860,9 @@ bool FileBrowserPanel::importExternalFile(const QString& filePath, const QString
 std::vector<std::filesystem::path> FileBrowserPanel::getNativeDirectoryPaths() const {
     std::vector<std::filesystem::path> nativeDirectories;
 
-    auto& settings = *_settings;
-    auto dataPaths = settings.getDataPaths();
+    // An open Project supplies its own base installation. Do not expose global standalone
+    // Preferences paths as if they were part of this Project's native resource scope.
+    auto dataPaths = _projectRoot.empty() ? _settings->getDataPaths() : _baseGameDataPaths;
 
     for (const auto& path : dataPaths) {
         if (std::filesystem::exists(path) && std::filesystem::is_directory(path)) {

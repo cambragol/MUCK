@@ -52,10 +52,33 @@ struct FissionHolodiskDefinition {
     std::string body;
 };
 
+/// FISSION head registration metadata. The art asset itself lives at
+/// art/heads/<assetName>.frm; this record generates the mod-specific heads list.
+/// npcScript is a scripts.lst basename, not a path or a compiled filename.
+/// backgroundGvar and staticBackground are symbolic authoring references; MUCK
+/// resolves them to FISSION's runtime indices when generating the list.
+struct FissionHeadDefinition {
+    std::string assetName;
+    int goodFidgetCount = 0;
+    int neutralFidgetCount = 0;
+    int badFidgetCount = 0;
+    std::string npcScript;
+    std::optional<FissionGvarReference> backgroundGvar;
+    std::string staticBackground;
+};
+
+/// A project-owned background art registration. The asset lives at
+/// art/backgrnd/<assetName>.frm and its stable index is derived from its name.
+struct FissionBackgroundDefinition {
+    std::string assetName;
+};
+
 struct FissionGameContentProject {
     std::vector<FissionGvarDefinition> gvars;
     std::vector<FissionQuestDefinition> quests;
     std::vector<FissionHolodiskDefinition> holodisks;
+    std::vector<FissionHeadDefinition> heads;
+    std::vector<FissionBackgroundDefinition> backgrounds;
 };
 
 struct FissionGameContentProjectIssue {
@@ -81,6 +104,14 @@ struct FissionGameContentResolveContext {
     /// occupies this mod/key hash. Existing blocks owned by this project may
     /// be treated as available so edits can replace their own generated data.
     std::function<bool(std::string_view)> isPipboyBlockAvailable;
+    /// Head script basenames must already resolve through FISSION's script registry.
+    std::function<bool(std::string_view)> isScriptAvailable;
+    /// Resolve a registered background asset name to its stable FISSION art index.
+    std::function<std::optional<int>(std::string_view)> resolveBackgroundIndex;
+    /// Confirms that a head asset is present in the project or an active mounted layer.
+    std::function<bool(std::string_view)> isHeadAssetAvailable;
+    /// Confirms that a background asset is present in the project or an active mounted layer.
+    std::function<bool(std::string_view)> isBackgroundAssetAvailable;
 };
 
 [[nodiscard]] bool isValidFissionGvarSymbol(std::string_view symbol) noexcept;
@@ -102,5 +133,8 @@ struct FissionGameContentResolveContext {
 [[nodiscard]] std::optional<std::string> fissionHolodiskProjectRelativePath(std::string_view modName);
 [[nodiscard]] std::optional<std::string> fissionHolodiskMessagesProjectRelativePath(
     std::string_view modName, std::string_view blockKey);
+[[nodiscard]] std::optional<std::string> fissionHeadListProjectRelativePath(std::string_view modName);
+[[nodiscard]] std::optional<std::string> fissionBackgroundListProjectRelativePath(std::string_view modName);
+[[nodiscard]] bool isValidFissionArtAssetName(std::string_view assetName) noexcept;
 
 } // namespace geck::project

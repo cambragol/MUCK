@@ -317,3 +317,38 @@ TEST_CASE("FISSION extended tile art FIDs resolve through the shared art registr
 
     fs::remove_all(root, ec);
 }
+
+
+TEST_CASE("FISSION art registry reads head fidget, script and dialogue background metadata", "[fission][art][head][metadata]")
+{
+    const fs::path root = testRoot("fission_art_registry_head_metadata");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    writeFile(root / "art/heads/heads_testmod.lst",
+        "vault_head,3,2,1 npc_script=guardtalk bg_gvar=4567 background=4890\n");
+    writeFile(root / "art/backgrnd/backgrnd_testmod.lst", "vault_bg.frm\n");
+
+    DataFileSystem files;
+    files.addDataPath(root);
+    FissionArtRegistry registry;
+    const auto report = registry.rebuild(files);
+    CHECK(report.entriesLoaded == 2);
+    CHECK(report.collisions.empty());
+
+    const auto head = registry.findByIndex(ArtType::HEAD, makeArtIndex("vault_head"));
+    REQUIRE(head.has_value());
+    CHECK(head->goodFidgetCount == 3);
+    CHECK(head->neutralFidgetCount == 2);
+    CHECK(head->badFidgetCount == 1);
+    CHECK(head->npcScript == "guardtalk");
+    REQUIRE(head->backgroundGvarIndex.has_value());
+    CHECK(*head->backgroundGvarIndex == 4567);
+    REQUIRE(head->staticBackgroundIndex.has_value());
+    CHECK(*head->staticBackgroundIndex == 4890);
+
+    const auto background = registry.findByIndex(ArtType::BACKGROUND, makeArtIndex("vault_bg"));
+    REQUIRE(background.has_value());
+    CHECK(background->assetBaseName == "vault_bg");
+
+    fs::remove_all(root, ec);
+}

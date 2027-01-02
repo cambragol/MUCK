@@ -20,7 +20,8 @@ class DataPathLoader : public Loader {
 public:
     explicit DataPathLoader(std::shared_ptr<resource::GameResources> resources,
         const std::vector<std::filesystem::path>& dataPaths,
-        const std::vector<std::filesystem::path>& projectPaths = {});
+        const std::vector<std::filesystem::path>& projectPaths = {},
+        bool requireEssentialLists = true);
     ~DataPathLoader() override;
 
     void init() override;
@@ -34,6 +35,7 @@ private:
     std::shared_ptr<resource::GameResources> _resources;
     std::vector<std::filesystem::path> _dataPaths;
     std::vector<std::filesystem::path> _projectPaths;
+    bool _requireEssentialLists = true;
     std::atomic<bool> _done{ false };
     bool _hasError{ false };
     std::string _errorMessage;

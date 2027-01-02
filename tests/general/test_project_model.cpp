@@ -3,6 +3,7 @@
 #include "project/Project.h"
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -20,6 +21,8 @@ TEST_CASE("Project target profiles distinguish FISSION mods from total conversio
     const TargetProfile* fission1 = findTargetProfile("fission-fallout1");
     REQUIRE(fission1 != nullptr);
     CHECK(fission1->game == GameId::Fallout1);
+    CHECK(fission1->baseGame == TargetGameId::Fallout1);
+    CHECK(fission1->sourceGameKey == "fallout1");
     CHECK(fission1->runtime == RuntimeId::Fission);
     CHECK(fission1->packageKind == PackageKind::FissionMod);
     CHECK(fission1->supportsFissionRegistries);
@@ -28,6 +31,8 @@ TEST_CASE("Project target profiles distinguish FISSION mods from total conversio
     const TargetProfile* fission2 = findTargetProfile(TargetProfileId::FissionFallout2);
     REQUIRE(fission2 != nullptr);
     CHECK(fission2->game == GameId::Fallout2);
+    CHECK(fission2->baseGame == TargetGameId::Fallout2);
+    CHECK(fission2->sourceGameKey == "fallout2");
     CHECK(fission2->runtime == RuntimeId::Fission);
     CHECK(fission2->packageKind == PackageKind::FissionMod);
     CHECK(fission2->supportsIndependentMods);
@@ -35,6 +40,8 @@ TEST_CASE("Project target profiles distinguish FISSION mods from total conversio
     const TargetProfile* sonora = findTargetProfile("fission-sonora");
     REQUIRE(sonora != nullptr);
     CHECK(sonora->game == GameId::Fallout2);
+    CHECK(sonora->baseGame == TargetGameId::FalloutSonora);
+    CHECK(sonora->sourceGameKey == "sonora");
     CHECK(sonora->runtime == RuntimeId::Fission);
     CHECK(sonora->packageKind == PackageKind::FissionMod);
     CHECK(sonora->supportsFissionRegistries);
@@ -44,6 +51,8 @@ TEST_CASE("Project target profiles distinguish FISSION mods from total conversio
     const TargetProfile* nevada = findTargetProfile("fission-nevada");
     REQUIRE(nevada != nullptr);
     CHECK(nevada->game == GameId::Fallout2);
+    CHECK(nevada->baseGame == TargetGameId::FalloutNevada);
+    CHECK(nevada->sourceGameKey == "nevada");
     CHECK(nevada->runtime == RuntimeId::Fission);
     CHECK(nevada->packageKind == PackageKind::FissionMod);
     CHECK(nevada->supportsFissionRegistries);
@@ -52,6 +61,8 @@ TEST_CASE("Project target profiles distinguish FISSION mods from total conversio
 
     const TargetProfile* fallout2 = findTargetProfile("fallout2");
     REQUIRE(fallout2 != nullptr);
+    CHECK(fallout2->baseGame == TargetGameId::Fallout2);
+    CHECK(fallout2->sourceGameKey == "fallout2");
     CHECK(fallout2->runtime == RuntimeId::Fallout2);
     CHECK(fallout2->packageKind == PackageKind::TotalConversion);
     CHECK_FALSE(fallout2->supportsFissionRegistries);
@@ -59,11 +70,18 @@ TEST_CASE("Project target profiles distinguish FISSION mods from total conversio
 
     const TargetProfile* fallout2ce = findTargetProfile("fallout2-ce");
     REQUIRE(fallout2ce != nullptr);
+    CHECK(fallout2ce->baseGame == TargetGameId::Fallout2);
+    CHECK(fallout2ce->sourceGameKey == "fallout2");
     CHECK(fallout2ce->runtime == RuntimeId::Fallout2CE);
     CHECK(fallout2ce->packageKind == PackageKind::TotalConversion);
     CHECK_FALSE(fallout2ce->supportsIndependentMods);
 
     CHECK(findTargetProfile("future-runtime") == nullptr);
+    CHECK(findTargetGame("sonora") != nullptr);
+    CHECK(findTargetGame("sonora")->id == TargetGameId::FalloutSonora);
+    CHECK(findTargetGame("nevada") != nullptr);
+    CHECK(findTargetGame("nevada")->id == TargetGameId::FalloutNevada);
+    CHECK(findTargetGame("unknown") == nullptr);
 }
 
 TEST_CASE("Project descriptor generates and validates a stable project ID", "[project][descriptor]")
@@ -156,6 +174,72 @@ TEST_CASE("Project workspace maps content paths to identical archive paths", "[p
     CHECK(workspace.editorDataPath() == fs::absolute(root) / ".muck");
 }
 
+
+TEST_CASE("Project workspace identifies map files inside the project maps directory", "[project][workspace]")
+{
+    const fs::path root = fs::path(GECK_TEST_TMP_DIR) / "project_root_containing_map";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "MAPS" / "Town");
+    std::ofstream(root / "project.muck") << "descriptor";
+    const fs::path mapPath = root / "MAPS" / "Town" / "town.map";
+    std::ofstream(mapPath, std::ios::binary) << "map";
+
+    fs::path relative;
+    const auto foundRoot = ProjectWorkspace::rootContainingMap(mapPath, relative);
+    REQUIRE(foundRoot.has_value());
+    CHECK(*foundRoot == fs::absolute(root).lexically_normal());
+    CHECK(relative == fs::path("MAPS") / "Town" / "town.map");
+
+    fs::path outsideRelative;
+    CHECK_FALSE(ProjectWorkspace::rootContainingMap(root / "project.muck", outsideRelative).has_value());
+    CHECK_FALSE(ProjectWorkspace::rootContainingMap(root / "unowned.map", outsideRelative).has_value());
+
+    const fs::path external = fs::path(GECK_TEST_TMP_DIR) / "project_root_containing_map_external";
+    fs::create_directories(external);
+    const fs::path externalMap = external / "outside.map";
+    std::ofstream(externalMap, std::ios::binary) << "outside";
+    fs::create_directory_symlink(external, root / "MAPS" / "External", ec);
+    if (!ec) {
+        CHECK_FALSE(ProjectWorkspace::rootContainingMap(root / "MAPS" / "External" / "outside.map", outsideRelative).has_value());
+    } else {
+        INFO("Directory symlinks are unavailable on this test host: " + ec.message());
+    }
+
+    fs::remove_all(root, ec);
+    fs::remove_all(external, ec);
+}
+
+TEST_CASE("Project workspace accepts canonical paths beneath a symlinked workspace root", "[project][workspace]")
+{
+    const fs::path realRoot = fs::path(GECK_TEST_TMP_DIR) / "project_model_canonical_root_real";
+    const fs::path aliasRoot = fs::path(GECK_TEST_TMP_DIR) / "project_model_canonical_root_alias";
+    std::error_code ec;
+    fs::remove_all(realRoot, ec);
+    fs::remove(aliasRoot, ec);
+    fs::create_directories(realRoot / ".muck" / "patterns" / "Custom");
+
+    fs::create_directory_symlink(realRoot, aliasRoot, ec);
+    if (ec) {
+        INFO("Directory symlinks are unavailable on this test host: " + ec.message());
+        fs::remove_all(realRoot, ec);
+        return;
+    }
+
+    const ProjectWorkspace workspace(aliasRoot);
+    const fs::path canonicalCustom = fs::canonical(realRoot / ".muck" / "patterns" / "Custom");
+    CHECK(workspace.isSafeContentPath(aliasRoot / ".muck" / "patterns" / "Custom"));
+    CHECK(workspace.isSafeContentPath(canonicalCustom));
+
+    const fs::path outside = fs::path(GECK_TEST_TMP_DIR) / "project_model_canonical_root_outside";
+    fs::remove_all(outside, ec);
+    fs::create_directories(outside);
+    CHECK_FALSE(workspace.isSafeContentPath(outside / "outside.txt"));
+
+    fs::remove(aliasRoot, ec);
+    fs::remove_all(realRoot, ec);
+    fs::remove_all(outside, ec);
+}
 
 TEST_CASE("Project workspace rejects content paths whose parent escapes through a symlink", "[project][workspace]")
 {

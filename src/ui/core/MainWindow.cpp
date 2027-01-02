@@ -37,6 +37,7 @@
 #include "util/Constants.h"
 #include "ui/dialogs/SettingsDialog.h"
 #include "ui/dialogs/NewProjectDialog.h"
+#include "ui/dialogs/TargetInstallationDialog.h"
 #include "ui/dialogs/NewFissionMapDialog.h"
 #include "ui/dialogs/FissionMapProjectDialog.h"
 #include "ui/dialogs/FissionPrototypeProjectDialog.h"
@@ -74,6 +75,7 @@
 #include "project/FissionProtoProjectStore.h"
 #include "project/FissionScriptProjectStore.h"
 #include "project/FissionGameContentProjectStore.h"
+#include "project/TargetInstallation.h"
 #include "project/FissionProtoProject.h"
 #include "project/FissionProjectResourcePolicy.h"
 #include "fission/FissionIds.h"
@@ -96,6 +98,7 @@
 #include "format/msg/Msg.h"
 #include "format/pro/Pro.h"
 #include "resource/ResourcePaths.h"
+#include "resource/TargetInstallationValidator.h"
 #include "resource/ScriptSourceLocator.h"
 #include "util/ProHelper.h"
 #include "format/map/MapObject.h"
@@ -155,6 +158,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QSpinBox>
+#include <QSaveFile>
 #include <SFML/Window/Event.hpp>
 #include <spdlog/spdlog.h>
 
@@ -180,28 +184,6 @@ namespace {
             }
         }
         return true;
-    }
-
-    std::optional<std::filesystem::path> projectRootContainingMap(
-        const std::filesystem::path& mapPath, std::filesystem::path& relativeMapPath) {
-        for (std::filesystem::path directory = mapPath.parent_path(); !directory.empty();) {
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(directory / "project.muck", ec)) {
-                if (relativePathWithin(directory, mapPath, relativeMapPath)) {
-                    auto first = relativeMapPath.begin();
-                    if (first != relativeMapPath.end() && lowerAscii(first->string()) == "maps") {
-                        return directory;
-                    }
-                }
-                return std::nullopt;
-            }
-            const std::filesystem::path parent = directory.parent_path();
-            if (parent == directory) {
-                break;
-            }
-            directory = parent;
-        }
-        return std::nullopt;
     }
 
     std::optional<std::filesystem::path> mountedVfsPathForFile(
@@ -443,10 +425,11 @@ void MainWindow::connectMenuSignals() {
             refreshCompleteness();
         } catch (const std::exception& e) {
             spdlog::error("Failed to create a new map: {}", e.what());
+            const QString setupHint = _activeProject
+                ? tr("Check Project > Properties and verify this project's Base Game Installation.")
+                : tr("Configure Default Game Data Sources in Preferences and try again.");
             QtDialogs::showError(this, "Missing Game Files",
-                QString("Could not create a new map:\n%1\n\nConfigure the Fallout 2 data files "
-                        "(master.dat) in Preferences and try again.")
-                    .arg(e.what()));
+                QString("Could not create a new map:\n%1\n\n%2").arg(QString::fromUtf8(e.what()), setupHint));
         }
     });
     connect(this, &MainWindow::openMapRequested, [this]() {
@@ -454,7 +437,7 @@ void MainWindow::connectMenuSignals() {
             _currentEditorWidget->openMap();
         } else {
             // No editor yet: handle the open directly
-            QString mapPath = QtDialogs::openMapFile(this, "Choose Fallout 2 map to load");
+            QString mapPath = QtDialogs::openMapFile(this, "Choose map to load");
             if (!mapPath.isEmpty()) {
                 handleMapLoadRequest(mapPath.toStdString(), true); // Force filesystem for File menu
             }
@@ -709,6 +692,11 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showFissionHolodiskProjectDialog, QKeySequence(),
         "Create and manage FISSION Pip-Boy holodisks for this project");
     _fissionHolodiskProjectAction->setEnabled(false);
+    _fissionNpcPresentationProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "NPC &Heads and Backgrounds...",
+        &MainWindow::showFissionNpcPresentationProjectDialog, QKeySequence(),
+        "Register FISSION talking heads, NPC script associations, dialogue backgrounds and speech resources");
+    _fissionNpcPresentationProjectAction->setEnabled(false);
 
     _editMenu = _menuBar->addMenu("&Edit");
     addMenuAction(_editMenu, ":/icons/actions/select-all.svg", "Select &All", &MainWindow::selectAllRequested, QKeySequence("Ctrl+A"), "Select all items of current type");
@@ -1627,7 +1615,7 @@ void MainWindow::wireScriptConsole() {
             _scriptConsole->showResult(false, QString(), tr("Open a map before running a script."));
             return;
         }
-        const ScriptResult result = _currentEditorWidget->runScript(source.toStdString());
+        const ScriptResult result = _currentEditorWidget->runScript(source.toStdString(), projectForCurrentMap());
         _scriptConsole->showResult(result.ok, QString::fromStdString(result.output), QString::fromStdString(result.error));
     });
 }
@@ -1770,7 +1758,7 @@ void MainWindow::startThumbnailPrewarm() {
         _thumbnailPrewarmer = nullptr;
     }
 
-    auto dataPaths = _settings->getDataPaths();
+    auto dataPaths = baseGameDataPathsForCurrentContext();
     util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
     const auto projectPaths = activeProjectResourcePaths();
     dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
@@ -1855,6 +1843,9 @@ void MainWindow::setupDockWidgets() {
     };
 
     _mapInfoPanel = new MapInfoPanel(*_resourcesShared, _settings);
+    _mapInfoPanel->setProjectWorkspace(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject && _activeProject->isFissionMod());
     _mapInfoDock = createDock("Map Information", "MapInfoDock", _mapInfoPanel, Qt::RightDockWidgetArea, QSizePolicy::Preferred, ui::constants::dock::MIN_HEIGHT_SMALL);
 
     _selectionPanel = new SelectionPanel(*_resourcesShared);
@@ -1878,7 +1869,8 @@ void MainWindow::setupDockWidgets() {
     _fileBrowserPanel->setProjectContext(
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
-        _activeProject && _activeProject->isFissionMod());
+        _activeProject && _activeProject->isFissionMod(),
+        baseGameDataPathsForCurrentContext());
     _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     _fileBrowserDock = createDock("Virtual File System Browser", "FileBrowserDock", _fileBrowserPanel, Qt::LeftDockWidgetArea, QSizePolicy::Expanding, ui::constants::dock::MIN_HEIGHT_LARGE);
     // The VFB is tabified with the palettes. Do not let its wide filter controls impose
@@ -2256,6 +2248,9 @@ void MainWindow::replaceDockPanelWidget(QDockWidget* dock, QWidget* panel, QSize
 
 void MainWindow::rebuildResourcePanels() {
     _mapInfoPanel = new MapInfoPanel(*_resourcesShared, _settings);
+    _mapInfoPanel->setProjectWorkspace(
+        _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
+        _activeProject && _activeProject->isFissionMod());
     replaceDockPanelWidget(_mapInfoDock, _mapInfoPanel, QSizePolicy::Preferred);
 
     _scriptsPanel = new ScriptsPanel(*_resourcesShared);
@@ -2279,7 +2274,8 @@ void MainWindow::rebuildResourcePanels() {
     _fileBrowserPanel->setProjectContext(
         _activeProject ? _activeProject->workspace().rootPath() : std::filesystem::path{},
         _activeProject ? _activeProject->descriptor().dependencies : std::vector<std::string>{},
-        _activeProject && _activeProject->isFissionMod());
+        _activeProject && _activeProject->isFissionMod(),
+        baseGameDataPathsForCurrentContext());
     _fileBrowserPanel->setExternalResourceSourceManager(_externalResourceSources.get());
     replaceDockPanelWidget(_fileBrowserDock, _fileBrowserPanel, QSizePolicy::Expanding);
     connectFileBrowserSignals();
@@ -2292,8 +2288,8 @@ void MainWindow::rebuildResourcePanels() {
 }
 
 void MainWindow::offerToReadWorkingCopy(const std::filesystem::path& root) {
-    if (!_settings || _settings->isBrowsingAnotherGame()) {
-        return; // a launcher has gecko on another game: its data paths go back when it closes
+    if (!_settings || _settings->isBrowsingAnotherGame() || _activeProject) {
+        return; // project target resources are isolated from the global Mod Tools working copy
     }
     const std::vector<std::filesystem::path> paths = ModToolsRunner::workingCopyDataPaths(root);
     if (paths.empty() || paths == _settings->getDataPaths()) {
@@ -2346,13 +2342,15 @@ void MainWindow::rebuildGameResourcesFromSettings() {
         return;
     }
 
-    auto dataPaths = _settings->getDataPaths();
-    // Same fallback as Application::loadDataPaths: the bundled resources must survive a data-path
-    // change, or every later map load fails on editor art the game data does not ship.
+    auto dataPaths = baseGameDataPathsForCurrentContext();
+    // Bundled MUCK art remains the lowest-priority fallback in both standalone and project sessions.
     util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
-    // and what the mod tools mount on top (their deployed mod and overlay), as at startup
-    dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths), ModToolsRunner::resolveRoot(_settings->getModToolsRoot()),
-        _settings->isBrowsingAnotherGame());
+    // Global Mod Tools deployments belong only to the standalone Preferences environment.
+    // A project must never inherit a different target's deployed mod or working-copy overlay.
+    if (!_activeProject) {
+        dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths),
+            ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->isBrowsingAnotherGame());
+    }
 
     if (hasActiveMap()) {
         closeCurrentMap();
@@ -2363,7 +2361,8 @@ void MainWindow::rebuildGameResourcesFromSettings() {
     loadingWidget->setWindowTitle("Reloading Game Data");
 
     const auto projectPaths = activeProjectResourcePaths();
-    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths, projectPaths);
+    const bool requireEssentialLists = _activeProject.has_value() || util::providesGameData(dataPaths);
+    auto loader = std::make_unique<DataPathLoader>(newResources, dataPaths, projectPaths, requireEssentialLists);
     DataPathLoader* loaderPtr = loader.get();
     loadingWidget->addLoader(std::move(loader));
     loadingWidget->exec();
@@ -2487,6 +2486,61 @@ void MainWindow::setMapModified(bool modified) {
     }
     _mapModified = modified;
     updateWindowTitle(); // refresh the "*" in the title (and the native marker)
+}
+
+std::vector<std::filesystem::path> MainWindow::baseGameDataPathsForCurrentContext() const
+{
+    if (_activeProject) {
+        return _activeProjectTargetDataPaths;
+    }
+    return _settings ? _settings->getDataPaths() : std::vector<std::filesystem::path>{};
+}
+
+bool MainWindow::ensureProjectTargetInstallation(
+    project::Project& candidate,
+    std::vector<std::filesystem::path>& dataPaths)
+{
+    const project::TargetProfile& profile = candidate.targetProfile();
+    std::string loadError;
+    auto existing = project::TargetInstallationStore::load(candidate.workspace(), &loadError);
+
+    if (existing && existing->game == profile.baseGame) {
+        const auto report = resource::validateTargetInstallation(existing->rootPath, profile);
+        if (report.valid) {
+            existing->rootPath = report.rootPath;
+            dataPaths = report.dataPaths;
+            return true;
+        }
+        spdlog::warn("Project '{}' target installation needs attention: {}",
+            candidate.descriptor().displayName, report.error);
+    } else if (existing) {
+        loadError = "The saved base-game identity does not match the project's selected target profile";
+    }
+
+    TargetInstallationDialog dialog(candidate.descriptor().target, existing, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    auto selected = dialog.takeInstallation();
+    if (!selected || selected->game != profile.baseGame) {
+        QtDialogs::showError(this, tr("Invalid Project Target"),
+            tr("The selected installation identity does not match this project's target profile."));
+        return false;
+    }
+
+    const auto report = resource::validateTargetInstallation(selected->rootPath, profile);
+    if (!report.valid) {
+        QtDialogs::showError(this, tr("Invalid Target Installation"), QString::fromStdString(report.error));
+        return false;
+    }
+    selected->rootPath = report.rootPath;
+    std::string saveError;
+    if (!project::TargetInstallationStore::save(candidate.workspace(), *selected, &saveError)) {
+        QtDialogs::showError(this, tr("Could Not Save Target Installation"), QString::fromStdString(saveError));
+        return false;
+    }
+    dataPaths = report.dataPaths;
+    return true;
 }
 
 std::vector<std::filesystem::path> MainWindow::activeProjectResourcePaths() const {
@@ -3310,6 +3364,12 @@ void MainWindow::updateElevationMenu(Map* map) {
         hasElevation1, hasElevation2, hasElevation3);
 }
 
+void MainWindow::openMapFile(const std::filesystem::path& mapPath)
+{
+    const std::u8string utf8 = mapPath.u8string();
+    handleMapLoadRequest(std::string(utf8.begin(), utf8.end()), true);
+}
+
 void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool forceFilesystem) {
     std::string mapPath = requestedPath;
 
@@ -3321,7 +3381,7 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
             std::filesystem::path(requestedPath), ec).lexically_normal();
         if (!ec && std::filesystem::is_regular_file(selectedPath, ec)) {
             std::filesystem::path relativeProjectMap;
-            const auto projectRoot = projectRootContainingMap(selectedPath, relativeProjectMap);
+            const auto projectRoot = project::ProjectWorkspace::rootContainingMap(selectedPath, relativeProjectMap);
             if (projectRoot) {
                 const std::filesystem::path normalizedRoot = std::filesystem::absolute(*projectRoot).lexically_normal();
                 const bool alreadyActive = _activeProject
@@ -3334,11 +3394,16 @@ void MainWindow::handleMapLoadRequest(const std::string& requestedPath, bool for
                             QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
                         return;
                     }
+                    std::vector<std::filesystem::path> targetDataPaths;
+                    if (!ensureProjectTargetInstallation(*opened, targetDataPaths)) {
+                        return;
+                    }
                     if (!prepareForProjectSwitch()) {
                         return;
                     }
                     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
                     _activeProject = std::move(opened);
+                    _activeProjectTargetDataPaths = std::move(targetDataPaths);
                     restoreExternalResourceSourcesForActiveProject();
                     rebuildGameResourcesFromSettings();
                     updateProjectActions();
@@ -3701,7 +3766,8 @@ void MainWindow::refreshFileBrowser() {
         _objectPalettePanel->setProjectContext(projectRoot, fissionModName);
     }
     if (_fileBrowserPanel) {
-        _fileBrowserPanel->setProjectContext(projectRoot, dependencies, _activeProject && _activeProject->isFissionMod());
+        _fileBrowserPanel->setProjectContext(projectRoot, dependencies, _activeProject && _activeProject->isFissionMod(),
+            baseGameDataPathsForCurrentContext());
         spdlog::debug("Refreshing file browser after data loading");
         _fileBrowserPanel->refreshFileList();
     }
@@ -3753,6 +3819,39 @@ void MainWindow::closeCurrentMap() {
 
 bool MainWindow::hasActiveMap() const {
     return _currentEditorWidget != nullptr;
+}
+
+const project::Project* MainWindow::projectForCurrentMap() const {
+    if (!_activeProject || !_currentEditorWidget || !_currentEditorWidget->getMap()) {
+        return nullptr;
+    }
+    const std::filesystem::path authoredMapPath = _currentEditorWidget->getMap()->path();
+    // A new, not-yet-saved document starts with this sentinel path. While a project is
+    // active it is still being authored for that project, so keep its Pattern Library,
+    // script stamps and fill previews project-scoped before the first save.
+    if (authoredMapPath == std::filesystem::path("newmap.map")) {
+        return &*_activeProject;
+    }
+
+    std::error_code ec;
+    const auto mapPath = std::filesystem::weakly_canonical(authoredMapPath, ec);
+    if (ec || !_activeProject->workspace().isSafeContentPath(mapPath)) {
+        return nullptr;
+    }
+    ec.clear();
+    const auto projectRoot = std::filesystem::canonical(_activeProject->workspace().rootPath(), ec);
+    if (ec) {
+        return nullptr;
+    }
+    std::filesystem::path relativeMap;
+    if (!relativePathWithin(projectRoot, mapPath, relativeMap)) {
+        return nullptr;
+    }
+    const auto first = relativeMap.begin();
+    if (first == relativeMap.end() || lowerAscii(first->generic_string()) != "maps") {
+        return nullptr;
+    }
+    return &*_activeProject;
 }
 
 void MainWindow::createFissionProjectMap() {
@@ -3905,10 +4004,15 @@ void MainWindow::showNewProjectDialog() {
         return;
     }
 
+    std::vector<std::filesystem::path> targetDataPaths;
+    if (!ensureProjectTargetInstallation(*created, targetDataPaths)) {
+        return;
+    }
     if (!prepareForProjectSwitch()) {
         return;
     }
     _activeProject = std::move(created);
+    _activeProjectTargetDataPaths = std::move(targetDataPaths);
     restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
@@ -3988,12 +4092,17 @@ void MainWindow::openProjectAtPath(const QString& selectedPath) {
         return;
     }
 
+    std::vector<std::filesystem::path> targetDataPaths;
+    if (!ensureProjectTargetInstallation(*opened, targetDataPaths)) {
+        return;
+    }
     if (!prepareForProjectSwitch()) {
         return;
     }
     const QString projectName = QString::fromStdString(opened->descriptor().displayName);
     const std::u8string pathUtf8 = opened->workspace().rootPath().u8string();
     _activeProject = std::move(opened);
+    _activeProjectTargetDataPaths = std::move(targetDataPaths);
     restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
@@ -4367,17 +4476,53 @@ void MainWindow::showFissionHolodiskProjectDialog() {
         .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
 }
 
+void MainWindow::showFissionNpcPresentationProjectDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionArtRegistry();
+    (void)_resourcesShared->rebuildFissionScriptRegistry();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    (void)_resourcesShared->rebuildFissionCityRegistry();
+    (void)_resourcesShared->rebuildFissionPipboyRegistry();
+
+    std::string error;
+    const auto existing = project::FissionGameContentProjectStore::load(*_activeProject, &error);
+    if (!existing) {
+        QtDialogs::showError(this, tr("Project NPC Presentation"),
+            QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    FissionGameContentProjectDialog dialog(
+        *_activeProject, *existing, *_resourcesShared,
+        FissionGameContentProjectDialog::Page::NpcPresentation, this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
+        return;
+    }
+
+    _resourcesShared->files().refresh();
+    (void)_resourcesShared->rebuildFissionArtRegistry();
+    (void)_resourcesShared->rebuildFissionScriptRegistry();
+    (void)_resourcesShared->rebuildFissionGvarRegistry();
+    refreshFileBrowser();
+    showStatusMessage(tr("Saved FISSION NPC presentation for '%1'.")
+        .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
+}
+
 void MainWindow::showProjectPropertiesDialog() {
     if (!_activeProject) {
         return;
     }
 
-    ProjectPropertiesDialog dialog(_activeProject->descriptor(), this);
+    ProjectPropertiesDialog dialog(_activeProject->descriptor(), _activeProject->workspace(), this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
     std::optional<project::ProjectDescriptor> updatedDescriptor = dialog.takeUpdatedDescriptor();
+    std::optional<project::TargetInstallation> updatedInstallation = dialog.takeUpdatedTargetInstallation();
     if (!updatedDescriptor) {
         return;
     }
@@ -4386,13 +4531,70 @@ void MainWindow::showProjectPropertiesDialog() {
         project::Project updated = project::Project::create(
             std::move(*updatedDescriptor), _activeProject->workspace().rootPath());
         std::string error;
+        std::optional<std::vector<std::filesystem::path>> updatedTargetDataPaths;
+        std::optional<project::TargetInstallation> previousInstallation;
+        bool targetInstallationRecordUpdated = false;
+        if (updatedInstallation) {
+            const auto report = resource::validateTargetInstallation(updatedInstallation->rootPath, updated.targetProfile());
+            if (!report.valid || updatedInstallation->game != updated.targetProfile().baseGame) {
+                QtDialogs::showError(this, tr("Invalid Target Installation"),
+                    QString::fromStdString(report.valid
+                        ? "The selected installation identity does not match the project's target profile"
+                        : report.error));
+                return;
+            }
+            updatedInstallation->rootPath = report.rootPath;
+            previousInstallation = project::TargetInstallationStore::load(_activeProject->workspace(), &error);
+            if (!previousInstallation) {
+                QMessageBox::warning(this, tr("Could Not Preserve Target Installation"),
+                    QString::fromStdString(error.empty()
+                        ? "The project's existing target installation record could not be read."
+                        : error));
+                return;
+            }
+
+            // Re-selecting the same verified installation is not a resource-context change.
+            // Avoid closing the current map or rebuilding every resource panel unnecessarily.
+            if (*previousInstallation == *updatedInstallation) {
+                updatedInstallation.reset();
+                previousInstallation.reset();
+            } else {
+                // Persist the new local record before asking to close the current map. If the
+                // write fails, the editor remains exactly as it was. If the user cancels the
+                // map-save prompt, restore the old record before returning.
+                if (!project::TargetInstallationStore::save(updated.workspace(), *updatedInstallation, &error)) {
+                    QMessageBox::warning(this, tr("Could Not Save Target Installation"), QString::fromStdString(error));
+                    return;
+                }
+                targetInstallationRecordUpdated = true;
+                if (hasActiveMap() && !prepareForProjectSwitch()) {
+                    std::string restoreError;
+                    if (!project::TargetInstallationStore::save(updated.workspace(), *previousInstallation, &restoreError)) {
+                        QtDialogs::showError(this, tr("Could Not Restore Target Installation"),
+                            QString::fromStdString("The installation change was cancelled, but the previous record could not be restored: " + restoreError));
+                    }
+                    return;
+                }
+                updatedTargetDataPaths = report.dataPaths;
+            }
+        }
         if (!updated.save(&error)) {
+            if (targetInstallationRecordUpdated && previousInstallation) {
+                std::string restoreError;
+                if (!project::TargetInstallationStore::save(updated.workspace(), *previousInstallation, &restoreError)) {
+                    error += "\nThe previous target installation could not be restored: " + restoreError;
+                }
+            }
             QMessageBox::warning(this, tr("Could Not Save Project Properties"),
                 QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
             return;
         }
 
         _activeProject = std::move(updated);
+        if (updatedTargetDataPaths) {
+            _activeProjectTargetDataPaths = std::move(*updatedTargetDataPaths);
+            rebuildGameResourcesFromSettings();
+        }
         updateProjectActions();
         updateWindowTitle();
         recordLastProject(*_activeProject);
@@ -4414,6 +4616,7 @@ void MainWindow::closeActiveProject() {
     }
     const QString projectName = QString::fromStdString(_activeProject->descriptor().displayName);
     _activeProject.reset();
+    _activeProjectTargetDataPaths.clear();
     restoreExternalResourceSourcesForActiveProject();
     rebuildGameResourcesFromSettings();
     updateProjectActions();
@@ -4447,14 +4650,19 @@ void MainWindow::updateProjectActions() {
     if (_fissionHolodiskProjectAction != nullptr) {
         _fissionHolodiskProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
+    if (_fissionNpcPresentationProjectAction != nullptr) {
+        _fissionNpcPresentationProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
 }
 
 void MainWindow::showPreferences() {
     SettingsDialog dialog(_settings, this);
 
     connect(&dialog, &SettingsDialog::settingsSaved, this, [this](bool dataPathsChanged) {
-        if (dataPathsChanged) {
+        if (dataPathsChanged && !_activeProject) {
             rebuildGameResourcesFromSettings();
+        } else if (dataPathsChanged && _activeProject) {
+            showStatusMessage(tr("Default game data sources were updated. They will be used when no project is open; this project remains on its configured target installation."));
         }
         applySelectionColorsToEditor();
 
@@ -4967,11 +5175,16 @@ void MainWindow::connectOtherGames() {
                 best = path;
             }
         };
-        for (const auto& path : _settings->getDataPaths()) {
-            consider(path);
+        // Mod Tools' working-copy workflow is specifically Fallout 2-oriented. A project's
+        // target may be Sonora, Nevada, or Fallout 1, so never offer project target resources
+        // as the implicit Fallout 2 source. Only standalone Preferences can supply this hint.
+        if (!_activeProject) {
+            for (const auto& path : _settings->getDataPaths()) {
+                consider(path);
+            }
+            consider(_settings->getGameDataDirectory());
+            consider(_settings->getExecutableGameLocation().parent_path());
         }
-        consider(_settings->getGameDataDirectory());
-        consider(_settings->getExecutableGameLocation().parent_path());
         return QString::fromStdU16String(best.u16string());
     });
     ModToolsRunner::setWorkingCopyMadeHook([window = QPointer<MainWindow>(this)](const std::filesystem::path& root) {
@@ -6551,10 +6764,75 @@ void MainWindow::showSavePatternDialog() {
         return;
     }
 
+    const project::Project* projectContext = projectForCurrentMap();
+    const bool projectOwnedMap = projectContext != nullptr;
+    QString saveDirectory = pattern::PatternLibrary::customDir();
+    std::filesystem::path projectPatternsRoot;
+    if (projectOwnedMap) {
+        const std::filesystem::path editorRoot = projectContext->workspace().editorDataPath();
+        projectPatternsRoot = editorRoot / "patterns";
+        const std::filesystem::path projectPatterns = projectPatternsRoot / "Custom";
+        if (!projectContext->workspace().isSafeContentPath(projectPatterns)) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "The project pattern folder resolves outside the project's private .muck data directory.");
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(projectPatterns, ec);
+        if (ec) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                QString("Could not create the project pattern folder: %1").arg(QString::fromStdString(ec.message())));
+            return;
+        }
+        const auto canonicalProjectRoot = std::filesystem::canonical(
+            projectContext->workspace().rootPath(), ec);
+        if (ec) {
+            QtDialogs::showError(this, "Save Selection as Pattern", "The project workspace could not be resolved safely.");
+            return;
+        }
+        ec.clear();
+        const auto canonicalEditorRoot = std::filesystem::canonical(editorRoot, ec);
+        if (ec) {
+            QtDialogs::showError(this, "Save Selection as Pattern", "The project's private editor-data folder could not be resolved safely.");
+            return;
+        }
+        ec.clear();
+        const auto canonicalPatterns = std::filesystem::canonical(projectPatterns, ec);
+        std::filesystem::path relativeEditor;
+        std::filesystem::path relativePatterns;
+        if (ec || !relativePathWithin(canonicalProjectRoot, canonicalEditorRoot, relativeEditor)
+            || relativeEditor.generic_string() != ".muck"
+            || !relativePathWithin(canonicalEditorRoot, canonicalPatterns, relativePatterns)
+            || relativePatterns.generic_string() != "patterns/Custom") {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "The project pattern folder resolves outside the project's private .muck data directory.");
+            return;
+        }
+        saveDirectory = QString::fromStdString(projectPatterns.string());
+    }
+
     const QString path = QFileDialog::getSaveFileName(
-        this, "Save Selection as Pattern", pattern::PatternLibrary::customDir(), "M.U.C.K. Pattern (*.json)");
+        this, "Save Selection as Pattern", saveDirectory, "M.U.C.K. Pattern (*.json)");
     if (path.isEmpty()) {
         return;
+    }
+    if (projectOwnedMap) {
+        const std::filesystem::path selectedPath(path.toStdString());
+        std::error_code ec;
+        const auto canonicalPatternsRoot = std::filesystem::weakly_canonical(projectPatternsRoot, ec);
+        if (ec || !projectContext->workspace().isSafeContentPath(selectedPath)) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "The selected pattern path is not a safe project-private location.");
+            return;
+        }
+        ec.clear();
+        const auto canonicalSelectedPath = std::filesystem::weakly_canonical(selectedPath, ec);
+        std::filesystem::path relativeSelected;
+        if (ec || !relativePathWithin(canonicalPatternsRoot, canonicalSelectedPath, relativeSelected)) {
+            QtDialogs::showError(this, "Save Selection as Pattern",
+                "Project patterns must be saved inside the project's private .muck/patterns folder.");
+            return;
+        }
     }
 
     const std::string name = QFileInfo(path).completeBaseName().toStdString();
@@ -6564,13 +6842,26 @@ void MainWindow::showSavePatternDialog() {
         showStatusMessage("Nothing selected to save as a pattern.");
         return;
     }
+    if (projectOwnedMap) {
+        const auto& target = _activeProject->targetProfile();
+        pattern->origin = pattern::PatternOrigin{
+            std::string(target.sourceGameKey),
+            std::string(target.key),
+            projectContext->descriptor().projectId,
+            projectContext->descriptor().internalName,
+        };
+    }
 
-    QFile file(path);
+    QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         showStatusMessage("Failed to write pattern file.");
         return;
     }
-    file.write(pattern::PatternSerializer::serialize(*pattern));
+    const QByteArray serialized = pattern::PatternSerializer::serialize(*pattern);
+    if (file.write(serialized) != serialized.size() || !file.commit()) {
+        showStatusMessage("Failed to save the pattern completely.");
+        return;
+    }
     showStatusMessage(QString("Saved pattern '%1' (%2 variant).")
             .arg(QString::fromStdString(pattern->name))
             .arg(pattern->variants.size()));
@@ -6586,6 +6877,12 @@ void MainWindow::showStampPatternDialog() {
     }
 
     PatternBrowserDialog dialog(*_resourcesShared, this);
+    if (const project::Project* projectContext = projectForCurrentMap()) {
+        if (!dialog.setProjectContext(*projectContext)) {
+            // A project map must never fall back to the unscoped global Pattern Library.
+            return;
+        }
+    }
     if (modToolsConfigured()) {
         // The stamps that came with gecko and were cut from another game: drawn with that game's data,
         // converted into the mod when picked.
@@ -6637,7 +6934,7 @@ void MainWindow::showFillDialog() {
     }
     // The dialog drives the editor's preview/apply over the current selection; closing it clears any
     // live ghost (its destructor calls clearFillPreview).
-    FillDialog dialog(*_currentEditorWidget, this);
+    FillDialog dialog(*_currentEditorWidget, this, projectForCurrentMap());
     dialog.exec();
 }
 
@@ -6675,8 +6972,12 @@ void MainWindow::showMapBrowserDialog() {
         resource::GameResources* resources = _resourcesShared.get();
         std::vector<std::filesystem::path> dataPaths;
         if (game.isEmpty()) {
-            dataPaths = _settings->getDataPaths();
+            dataPaths = baseGameDataPathsForCurrentContext();
             util::ensureFallbackDataPath(dataPaths, Application::getResourcesPath());
+            if (!_activeProject) {
+                dataPaths = ModToolsRunner::withToolsData(std::move(dataPaths),
+                    ModToolsRunner::resolveRoot(_settings->getModToolsRoot()), _settings->isBrowsingAnotherGame());
+            }
             const auto projectPaths = activeProjectResourcePaths();
             dataPaths.insert(dataPaths.end(), projectPaths.begin(), projectPaths.end());
         } else {

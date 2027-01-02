@@ -5,6 +5,9 @@
 
 #include "pattern/Pattern.h"
 #include "pattern/PatternSerializer.h"
+#include "pattern/PatternProjectCompatibility.h"
+#include "project/ProjectDescriptor.h"
+#include "project/ProjectTarget.h"
 
 using namespace geck::pattern;
 
@@ -209,6 +212,90 @@ TEST_CASE("PatternSerializer rejects malformed and out-of-spec input", "[pattern
     SECTION("a direction outside 0..5 is rejected") {
         checkRejected(variantDoc(R"("objects": [ { "dxHex": 0, "dyHex": 0, "proPid": 1, "frmPid": 2, "direction": 6 } ])"), "direction");
     }
+}
+
+
+TEST_CASE("PatternSerializer round-trips source-game and project provenance", "[pattern][provenance]") {
+    Pattern p;
+    p.name = "sonora_wall";
+    p.version = 1; // provenance upgrades the serialized document to version 2
+    p.origin = PatternOrigin{
+        "sonora",
+        "fission-sonora",
+        "01234567-89ab-4cde-8fab-0123456789ab",
+        "SonoraBase",
+    };
+    PatternVariant variant;
+    variant.anchorHex = 1234;
+    p.variants.push_back(variant);
+
+    const QByteArray json = PatternSerializer::serialize(p);
+    CHECK(json.contains("\"version\": 2"));
+    CHECK(json.contains("\"sourceGameKey\": \"sonora\""));
+
+    QString error;
+    const auto parsed = PatternSerializer::deserialize(json, &error);
+    INFO("error: " << error.toStdString());
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->origin.has_value());
+    CHECK(parsed->version == 2);
+    CHECK(parsed->origin->sourceGameKey == "sonora");
+    CHECK(parsed->origin->sourceTargetProfileKey == "fission-sonora");
+    CHECK(parsed->origin->sourceProjectId == "01234567-89ab-4cde-8fab-0123456789ab");
+    CHECK(parsed->origin->sourceProjectInternalName == "SonoraBase");
+}
+
+TEST_CASE("PatternSerializer rejects inconsistent provenance metadata", "[pattern][provenance]") {
+    SECTION("version 1 cannot carry version 2 provenance") {
+        checkRejected(QByteArray(R"({"name":"x","version":1,"origin":{"sourceGameKey":"fallout2"},"variants":[{"anchorHex":0}]})"), "version 2");
+    }
+    SECTION("a project ID requires a project internal name") {
+        checkRejected(QByteArray(R"({"name":"x","version":2,"origin":{"sourceGameKey":"fallout2","sourceProjectId":"01234567-89ab-4cde-8fab-0123456789ab"},"variants":[{"anchorHex":0}]})"), "both sourceProjectId");
+    }
+    SECTION("the source target and source game must agree") {
+        checkRejected(QByteArray(R"({"name":"x","version":2,"origin":{"sourceGameKey":"fallout2","sourceTargetProfileKey":"fission-sonora"},"variants":[{"anchorHex":0}]})"), "does not match sourceGameKey");
+    }
+}
+
+TEST_CASE("Project pattern compatibility distinguishes source games and project dependencies", "[pattern][project][provenance]") {
+    geck::project::ProjectDescriptor descriptor;
+    descriptor.projectId = "01234567-89ab-4cde-8fab-0123456789ab";
+    descriptor.displayName = "Sonora Mod";
+    descriptor.internalName = "SonoraMod";
+    descriptor.target = geck::project::TargetProfileId::FissionSonora;
+
+    Pattern stamp;
+    stamp.name = "same_project";
+    stamp.origin = PatternOrigin{
+        "sonora", "fission-sonora", descriptor.projectId, descriptor.internalName
+    };
+    CHECK(checkProjectPatternCompatibility(stamp, descriptor).status == ProjectPatternCompatibilityStatus::Compatible);
+
+    stamp.origin->sourceProjectId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    CHECK(checkProjectPatternCompatibility(stamp, descriptor).status == ProjectPatternCompatibilityStatus::MissingProjectDependency);
+
+    stamp.origin = PatternOrigin{ "fallout2", "fallout2", {}, {} };
+    CHECK(checkProjectPatternCompatibility(stamp, descriptor).status == ProjectPatternCompatibilityStatus::DifferentSourceGame);
+
+    // The source game namespace is distinct from the runtime target profile. A Fallout 2
+    // stamp can be used by another Fallout 2 runtime target when its actual references resolve.
+    geck::project::ProjectDescriptor fallout2CeDescriptor = descriptor;
+    fallout2CeDescriptor.target = geck::project::TargetProfileId::Fallout2CE;
+    stamp.origin = PatternOrigin{ "fallout2", "fission-fallout2", {}, {} };
+    CHECK(checkProjectPatternCompatibility(stamp, fallout2CeDescriptor).compatible());
+
+    stamp.origin = PatternOrigin{ "sonora", "future-unknown-target", {}, {} };
+    CHECK(checkProjectPatternCompatibility(stamp, descriptor).status == ProjectPatternCompatibilityStatus::InvalidOriginMetadata);
+
+    stamp.origin = PatternOrigin{
+        "sonora", "fission-sonora", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "SharedSonora"
+    };
+    CHECK(checkProjectPatternCompatibility(stamp, descriptor).status == ProjectPatternCompatibilityStatus::MissingProjectDependency);
+    descriptor.dependencies.push_back("sharedsonora");
+    CHECK(checkProjectPatternCompatibility(stamp, descriptor).status == ProjectPatternCompatibilityStatus::Compatible);
+
+    stamp.origin.reset();
+    CHECK(checkProjectPatternCompatibility(stamp, descriptor).status == ProjectPatternCompatibilityStatus::UnknownOrigin);
 }
 
 TEST_CASE("PatternSerializer round-trips FISSION extended tile art IDs", "[pattern][fission]") {

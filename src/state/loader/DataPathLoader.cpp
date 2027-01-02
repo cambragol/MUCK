@@ -9,10 +9,12 @@ namespace geck {
 
 DataPathLoader::DataPathLoader(std::shared_ptr<resource::GameResources> resources,
     const std::vector<std::filesystem::path>& dataPaths,
-    const std::vector<std::filesystem::path>& projectPaths)
+    const std::vector<std::filesystem::path>& projectPaths,
+    bool requireEssentialLists)
     : _resources(std::move(resources))
     , _dataPaths(dataPaths)
-    , _projectPaths(projectPaths) {
+    , _projectPaths(projectPaths)
+    , _requireEssentialLists(requireEssentialLists) {
 }
 
 DataPathLoader::~DataPathLoader() {
@@ -58,27 +60,35 @@ void DataPathLoader::load() {
         }
     }
 
-    try {
-        setProgress("Loading resource lists");
-        _percentDone = 90;
-        const auto listsStart = std::chrono::steady_clock::now();
-        ResourceInitializer::loadEssentialLstFiles(*_resources);
-        spdlog::info("DataPathLoader: essential resource lists loaded in {}ms",
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - listsStart).count());
-    } catch (const std::exception& e) {
-        spdlog::error("DataPathLoader: Failed to initialize essential resource lists: {}", e.what());
-        if (!_errorMessage.empty()) {
-            _errorMessage += "\n\n";
+    if (_requireEssentialLists) {
+        try {
+            setProgress("Loading resource lists");
+            _percentDone = 90;
+            const auto listsStart = std::chrono::steady_clock::now();
+            ResourceInitializer::loadEssentialLstFiles(*_resources);
+            spdlog::info("DataPathLoader: essential resource lists loaded in {}ms",
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - listsStart).count());
+        } catch (const std::exception& e) {
+            spdlog::error("DataPathLoader: Failed to initialize essential resource lists: {}", e.what());
+            if (!_errorMessage.empty()) {
+                _errorMessage += "\n\n";
+            }
+            _errorMessage += "Failed to initialize essential resource lists:\n";
+            _errorMessage += e.what();
+            _hasError = true;
         }
-        _errorMessage += "Failed to initialize essential resource lists:\n";
-        _errorMessage += e.what();
-        _hasError = true;
+    } else {
+        setProgress("Loading bundled editor resources");
+        _percentDone = 90;
+        spdlog::info("DataPathLoader: no standalone game configured; essential game lists will be loaded with the active project target");
     }
 
     if (_hasError) {
         setStatus("Loaded with errors");
-    } else {
+    } else if (_requireEssentialLists) {
         setStatus("All data loaded successfully");
+    } else {
+        setStatus("Editor resources loaded; no standalone game selected");
     }
 
     _percentDone = 100;

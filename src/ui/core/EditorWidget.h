@@ -54,6 +54,9 @@ namespace geck {
 namespace resource {
     class GameResources;
 }
+namespace project {
+    class Project;
+}
 
 // Forward declarations
 class RenderingEngine;
@@ -96,7 +99,7 @@ public:
 #ifdef GECK_SCRIPTING_ENABLED
     // Runs a Luau generation script against the current map at the current elevation. The whole run
     // is one undo entry; returns the script's print() output plus any compile/runtime error.
-    ScriptResult runScript(const std::string& source);
+    ScriptResult runScript(const std::string& source, const project::Project* projectContext = nullptr);
 #endif
 
     // Qt6 menu integration - visibility controls
@@ -297,7 +300,8 @@ public:
     // its api calls record instead of committing, so the result previews and applies as one undo entry.
     /// @p params: the script's own controls (the Fill dialog's sliders and choices), as args.
     ScriptResult previewLuaFill(const EditArea& area, const std::string& source, uint32_t seed,
-        const std::map<std::string, std::string>& params = {});
+        const std::map<std::string, std::string>& params = {},
+        const project::Project* projectContext = nullptr);
 #endif
 
     // Object refresh methods

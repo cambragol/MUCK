@@ -24,6 +24,7 @@ set(GECK_APP_SOURCES
     pattern/ThumbnailComposer.cpp
     pattern/PatternThumbnail.h
     pattern/PatternThumbnail.cpp
+    pattern/PatternProjectCompatibility.h
     # Area-fill editor side: the fill-script library locator (a peer of the pattern equivalents above).
     pattern/FillLibrary.h
     pattern/FillLibrary.cpp
@@ -113,6 +114,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/SettingsDialog.cpp
     ui/dialogs/NewProjectDialog.h
     ui/dialogs/NewProjectDialog.cpp
+    ui/dialogs/TargetInstallationDialog.h
+    ui/dialogs/TargetInstallationDialog.cpp
     ui/dialogs/NewFissionMapDialog.h
     ui/dialogs/NewFissionMapDialog.cpp
     ui/dialogs/FissionMapProjectDialog.h
@@ -618,6 +621,8 @@ add_library(gecko_resource STATIC
 
     resource/ResourceInitializer.h
     resource/ResourceInitializer.cpp
+    resource/TargetInstallationValidator.h
+    resource/TargetInstallationValidator.cpp
 
     resource/ConfigLoad.h
     resource/MapNameResolver.h
@@ -668,6 +673,8 @@ add_library(gecko_project STATIC
     project/ProjectDescriptorStore.cpp
     project/ProjectTarget.h
     project/ProjectTarget.cpp
+    project/TargetInstallation.h
+    project/TargetInstallation.cpp
     project/ProjectWorkspace.h
     project/ProjectWorkspace.cpp
 )
@@ -906,7 +913,7 @@ if(GECK_BUILD_CLI)
         cli/GvarRefs.cpp
         cli/MapEditTools.h
         cli/MapEditTools.cpp)
-    target_link_libraries(gecko_cli PUBLIC gecko::editing nlohmann_json::nlohmann_json)
+    target_link_libraries(gecko_cli PUBLIC gecko::editing gecko::project nlohmann_json::nlohmann_json)
 
     add_executable(gecko-cli cli/main.cpp)
     target_link_libraries(gecko-cli PRIVATE gecko_cli)
