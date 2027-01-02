@@ -5,24 +5,36 @@
 #include "fission/FissionGvarReferences.h"
 #include "project/FissionGameContentProjectStore.h"
 #include "resource/GameResources.h"
+#include "resource/ExternalResourceSourceManager.h"
+#include "ui/Settings.h"
+#include "ui/panels/FileBrowserPanel.h"
+#include "ui/theme/ThemeManager.h"
+#include "format/frm/Frm.h"
 #include "ui/QtDialogs.h"
 
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QDir>
 #include <QHeaderView>
+#include <QImage>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QInputDialog>
 #include <QPlainTextEdit>
+#include <QPixmap>
+#include <QSplitter>
+#include <QTreeView>
+#include <QItemSelectionModel>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QSize>
+#include <QSizePolicy>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -551,9 +563,240 @@ std::vector<std::pair<std::string, int>> effectiveAreas(resource::GameResources&
     return result;
 }
 
+class MountedFrmPickerDialog final : public QDialog {
+public:
+    MountedFrmPickerDialog(
+        const project::Project& project,
+        std::shared_ptr<resource::GameResources> activeResources,
+        std::shared_ptr<Settings> settings,
+        resource::ExternalResourceSourceManager* externalSources,
+        const std::vector<std::filesystem::path>& baseGameDataPaths,
+        std::string category,
+        bool importMode,
+        const std::vector<std::string>& excludedAssetNames,
+        QWidget* parent)
+        : QDialog(parent)
+        , _project(project)
+        , _activeResources(std::move(activeResources))
+        , _externalSources(externalSources)
+        , _category(std::move(category))
+    {
+        setObjectName(QStringLiteral("mountedFrmPickerDialog"));
+        setWindowTitle(importMode
+            ? tr("Import %1 FRM from Mounted Resources").arg(qString(_category == "heads" ? "Talking Head" : "Dialogue Background"))
+            : tr("Select Existing %1 FRM").arg(qString(_category == "heads" ? "Talking Head" : "Dialogue Background")));
+        setModal(true);
+        resize(1120, 720);
+        setMinimumSize(900, 560);
+
+        auto* layout = new QVBoxLayout(this);
+        auto* intro = new QLabel(importMode
+            ? tr("Choose a mounted FRM and explicitly import a copy into this project's art/%1 folder. The source resource is never modified. Mount additional reference sources in the main Virtual File Browser before opening this picker.").arg(qString(_category))
+            : tr("Choose an existing FRM from this project's resources or its Target & Dependencies. Registration does not copy or modify the resource."), this);
+        intro->setWordWrap(true);
+        layout->addWidget(intro);
+
+        auto* splitter = new QSplitter(Qt::Horizontal, this);
+        _browser = new FileBrowserPanel(_activeResources, settings, splitter);
+        _browser->setObjectName(QStringLiteral("fissionMountedFrmVfb"));
+        _browser->setProjectContext(
+            _project.workspace().rootPath(),
+            _project.descriptor().dependencies,
+            _project.isFissionMod(),
+            baseGameDataPaths);
+        _browser->setResourcePickerMode(
+            QStringLiteral("art/%1").arg(qString(_category)),
+            importMode, importMode, excludedAssetNames);
+        _browser->setResourcePickerDestinationValidator([this](const std::filesystem::path& destination) {
+            return _project.workspace().isSafeContentPath(destination);
+        });
+        if (externalSources != nullptr) {
+            _browser->setExternalResourceSourceManager(externalSources);
+        } else {
+            _browser->refreshFileList();
+        }
+        _browser->setMinimumWidth(560);
+        _browser->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        splitter->addWidget(_browser);
+
+        auto* previewPanel = new QWidget(splitter);
+        auto* previewLayout = new QVBoxLayout(previewPanel);
+        auto* previewGroup = new QGroupBox(tr("FRM Preview"), previewPanel);
+        auto* previewGroupLayout = new QVBoxLayout(previewGroup);
+        _previewLabel = new QLabel(tr("Select an FRM to preview it."), previewGroup);
+        _previewLabel->setObjectName(QStringLiteral("mountedFrmPreview"));
+        _previewLabel->setAlignment(Qt::AlignCenter);
+        _previewLabel->setMinimumSize(280, 280);
+        _previewLabel->setStyleSheet(ui::theme::styles::previewArea());
+        _previewLabel->setScaledContents(false);
+        previewGroupLayout->addWidget(_previewLabel, 1);
+        previewLayout->addWidget(previewGroup, 1);
+        _sourceLabel = new QLabel(previewPanel);
+        _sourceLabel->setObjectName(QStringLiteral("mountedFrmSourceDetails"));
+        _sourceLabel->setWordWrap(true);
+        _sourceLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        previewLayout->addWidget(_sourceLabel);
+        previewPanel->setMinimumWidth(300);
+        splitter->addWidget(previewPanel);
+        splitter->setStretchFactor(0, 3);
+        splitter->setStretchFactor(1, 2);
+        layout->addWidget(splitter, 1);
+
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+        if (!importMode) {
+            _selectButton = buttons->addButton(tr("Select"), QDialogButtonBox::AcceptRole);
+            _selectButton->setObjectName(QStringLiteral("selectMountedFrmButton"));
+            _selectButton->setEnabled(false);
+            connect(_selectButton, &QPushButton::clicked, this, [this] { selectCurrentResource(); });
+        }
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+
+        connect(_browser, &FileBrowserPanel::fileSelected, this, [this](const QString&) {
+            updatePreview();
+        });
+        connect(_browser, &FileBrowserPanel::projectResourceImported, this,
+            [this](const QString& relativePath) { importedResourceReady(relativePath); });
+
+        if (auto* tree = _browser->findChild<QTreeView*>(QStringLiteral("fileBrowserResourcePickerTree"))) {
+            connect(tree->selectionModel(), &QItemSelectionModel::currentChanged, this,
+                [this](const QModelIndex&, const QModelIndex&) { updateSelectionState(); });
+        }
+    }
+
+    [[nodiscard]] std::optional<std::string> selectedAssetName() const
+    {
+        return _selectedAssetName.empty() ? std::nullopt : std::optional<std::string>(_selectedAssetName);
+    }
+
+private:
+    void updateSelectionState()
+    {
+        const auto entry = _browser->selectedResourceEntry();
+        if (_selectButton != nullptr) {
+            _selectButton->setEnabled(entry.has_value());
+        }
+        updatePreview();
+    }
+
+    void updatePreview()
+    {
+        const auto entry = _browser->selectedResourceEntry();
+        if (!entry) {
+            _previewLabel->setPixmap(QPixmap());
+            _previewLabel->setText(tr("Select an FRM to preview it."));
+            _sourceLabel->clear();
+            return;
+        }
+
+        resource::GameResources* owner = nullptr;
+        if (entry->external) {
+            owner = _externalSources != nullptr
+                ? _externalSources->resources(entry->externalSourceId.toStdString()) : nullptr;
+        } else {
+            owner = _activeResources.get();
+        }
+        _sourceLabel->setText(tr("%1\n%2")
+            .arg(entry->source, entry->resourcePath));
+        _previewLabel->setPixmap(QPixmap());
+        _previewLabel->setText(tr("Preview unavailable"));
+        if (owner == nullptr) {
+            return;
+        }
+
+        try {
+            const std::string resourcePath = entry->resourcePath.toStdString();
+            const auto& texture = owner->textures().get(resourcePath);
+            const auto image = texture.copyToImage();
+            QImage preview(image.getPixelsPtr(), static_cast<int>(image.getSize().x),
+                static_cast<int>(image.getSize().y), QImage::Format_RGBA8888);
+            preview = preview.copy();
+
+            try {
+                const auto frm = owner->repository().load<Frm>(resourcePath);
+                if (frm && !frm->directions().empty() && !frm->directions()[0].frames().empty()) {
+                    const auto& firstFrame = frm->directions()[0].frames()[0];
+                    const int width = static_cast<int>(firstFrame.width());
+                    const int height = static_cast<int>(firstFrame.height());
+                    if (width > 0 && height > 0 && width <= preview.width() && height <= preview.height()) {
+                        preview = preview.copy(0, 0, width, height);
+                    }
+                }
+            } catch (const std::exception&) {
+                // A simple one-frame FRM can still be previewed from its decoded texture.
+            }
+
+            QPixmap pixmap = QPixmap::fromImage(preview);
+            if (!pixmap.isNull()) {
+                _previewLabel->setPixmap(pixmap.scaled(
+                    _previewLabel->size().expandedTo(QSize(200, 200)),
+                    Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                _previewLabel->setText(QString());
+            }
+        } catch (const std::exception& e) {
+            spdlog::debug("MountedFrmPickerDialog: could not preview {}: {}",
+                entry->resourcePath.toStdString(), e.what());
+        }
+    }
+
+    void selectCurrentResource()
+    {
+        const auto entry = _browser->selectedResourceEntry();
+        if (!entry) {
+            return;
+        }
+        const std::string assetName = std::filesystem::path(entry->resourcePath.toStdString()).stem().string();
+        if (!project::isValidFissionArtAssetName(assetName)) {
+            _sourceLabel->setText(tr("The selected filename is not a valid FISSION art asset name."));
+            return;
+        }
+        _selectedAssetName = assetName;
+        accept();
+    }
+
+    void importedResourceReady(const QString& relativePath)
+    {
+        const std::filesystem::path relative(relativePath.toStdString());
+        const std::string expectedParent = "art/" + _category;
+        const std::string extension = lowerAscii(relative.extension().string());
+        const std::string assetName = relative.stem().string();
+        const bool safePath = !relative.is_absolute() && relative.parent_path().generic_string() == expectedParent
+            && extension == ".frm" && project::isValidFissionArtAssetName(assetName);
+        if (!safePath) {
+            rollbackImportedPath(relativePath);
+            QMessageBox::warning(this, tr("Invalid Imported FRM"),
+                tr("The selected resource must be a direct-child FRM with a valid FISSION asset name."));
+            return;
+        }
+        _selectedAssetName = assetName;
+        accept();
+    }
+
+    void rollbackImportedPath(const QString& relativePath)
+    {
+        const auto destination = _project.workspace().resolveContentPath(relativePath.toStdString());
+        if (destination && _project.workspace().isSafeContentPath(*destination)) {
+            std::error_code ec;
+            std::filesystem::remove(*destination, ec);
+            _activeResources->files().refresh();
+        }
+    }
+
+    const project::Project& _project;
+    std::shared_ptr<resource::GameResources> _activeResources;
+    resource::ExternalResourceSourceManager* _externalSources = nullptr;
+    std::string _category;
+    FileBrowserPanel* _browser = nullptr;
+    QLabel* _previewLabel = nullptr;
+    QLabel* _sourceLabel = nullptr;
+    QPushButton* _selectButton = nullptr;
+    std::string _selectedAssetName;
+};
+
 class EditFissionHeadDialog final : public QDialog {
 public:
     EditFissionHeadDialog(
+        const std::string& selectedAssetName,
         const project::FissionHeadDefinition* definition,
         const std::vector<std::tuple<project::FissionGvarReference, int, QString>>& gvars,
         const std::vector<fission::FissionScriptEntry>& scripts,
@@ -563,6 +806,7 @@ public:
         , _gvarOptions(gvars)
     {
         const bool isNew = definition == nullptr;
+        setObjectName(QStringLiteral("editFissionHeadDialog"));
         setWindowTitle(isNew ? tr("Register FISSION Head") : tr("Edit FISSION Head"));
         setModal(true);
         resize(640, 420);
@@ -572,7 +816,10 @@ public:
         _assetName = new QLineEdit(this);
         _assetName->setObjectName(QStringLiteral("fissionHeadAssetName"));
         _assetName->setMaxLength(31);
-        form->addRow(tr("Head asset name (without extension):"), _assetName);
+        _assetName->setReadOnly(true);
+        _assetName->setText(QString::fromStdString(selectedAssetName));
+        _assetName->setToolTip(tr("Selected from the Virtual File Browser. Choose a different resource using Register Existing Head."));
+        form->addRow(tr("Selected head asset:"), _assetName);
 
         _good = new QSpinBox(this);
         _good->setObjectName(QStringLiteral("fissionHeadGoodFidgets"));
@@ -643,7 +890,6 @@ public:
         layout->addWidget(buttons);
 
         if (definition != nullptr) {
-            _assetName->setText(QString::fromStdString(definition->assetName));
             _good->setValue(definition->goodFidgetCount);
             _neutral->setValue(definition->neutralFidgetCount);
             _bad->setValue(definition->badFidgetCount);
@@ -1002,7 +1248,7 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     _headTable->setAlternatingRowColors(true);
     headsLayout->addWidget(_headTable, 1);
     auto* headActions = new QHBoxLayout();
-    auto* addHeadButton = new QPushButton(tr("Register Head"), headsPage);
+    auto* addHeadButton = new QPushButton(tr("Register Existing Head..."), headsPage);
     addHeadButton->setObjectName(QStringLiteral("addFissionHeadButton"));
     connect(addHeadButton, &QPushButton::clicked, this, [this] { addHead(); });
     headActions->addWidget(addHeadButton);
@@ -1016,10 +1262,14 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     _removeHeadButton->setEnabled(false);
     connect(_removeHeadButton, &QPushButton::clicked, this, [this] { removeHead(); });
     headActions->addWidget(_removeHeadButton);
-    auto* importHeadButton = new QPushButton(tr("Import Head FRM..."), headsPage);
+    auto* importHeadButton = new QPushButton(tr("Import from Mounted Resources..."), headsPage);
     importHeadButton->setObjectName(QStringLiteral("importFissionHeadFrmButton"));
     connect(importHeadButton, &QPushButton::clicked, this, [this] { importHeadArt(); });
     headActions->addWidget(importHeadButton);
+    auto* importHeadDiskButton = new QPushButton(tr("Import from Disk..."), headsPage);
+    importHeadDiskButton->setObjectName(QStringLiteral("importFissionHeadFrmFromDiskButton"));
+    connect(importHeadDiskButton, &QPushButton::clicked, this, [this] { importHeadArtFromDisk(); });
+    headActions->addWidget(importHeadDiskButton);
     _importHeadVoiceButton = new QPushButton(tr("Import Speech Folder..."), headsPage);
     _importHeadVoiceButton->setObjectName(QStringLiteral("importFissionHeadSpeechButton"));
     _importHeadVoiceButton->setEnabled(false);
@@ -1050,7 +1300,7 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     _backgroundTable->setAlternatingRowColors(true);
     backgroundsLayout->addWidget(_backgroundTable, 1);
     auto* backgroundActions = new QHBoxLayout();
-    auto* addBackgroundButton = new QPushButton(tr("Register Background"), backgroundsPage);
+    auto* addBackgroundButton = new QPushButton(tr("Register Existing Background..."), backgroundsPage);
     addBackgroundButton->setObjectName(QStringLiteral("addFissionBackgroundButton"));
     connect(addBackgroundButton, &QPushButton::clicked, this, [this] { addBackground(); });
     backgroundActions->addWidget(addBackgroundButton);
@@ -1059,10 +1309,14 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     _removeBackgroundButton->setEnabled(false);
     connect(_removeBackgroundButton, &QPushButton::clicked, this, [this] { removeBackground(); });
     backgroundActions->addWidget(_removeBackgroundButton);
-    auto* importBackgroundButton = new QPushButton(tr("Import Background FRM..."), backgroundsPage);
+    auto* importBackgroundButton = new QPushButton(tr("Import from Mounted Resources..."), backgroundsPage);
     importBackgroundButton->setObjectName(QStringLiteral("importFissionBackgroundFrmButton"));
     connect(importBackgroundButton, &QPushButton::clicked, this, [this] { importBackgroundArt(); });
     backgroundActions->addWidget(importBackgroundButton);
+    auto* importBackgroundDiskButton = new QPushButton(tr("Import from Disk..."), backgroundsPage);
+    importBackgroundDiskButton->setObjectName(QStringLiteral("importFissionBackgroundFrmFromDiskButton"));
+    connect(importBackgroundDiskButton, &QPushButton::clicked, this, [this] { importBackgroundArtFromDisk(); });
+    backgroundActions->addWidget(importBackgroundDiskButton);
     backgroundActions->addStretch();
     backgroundsLayout->addLayout(backgroundActions);
     connect(_backgroundTable, &QTableWidget::itemSelectionChanged, this, [this] {
@@ -1072,9 +1326,9 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
 
     npcLayout->addWidget(npcTabs, 1);
     auto* npcNote = new QLabel(
-        tr("FISSION head registrations associate a compiled NPC script with a talking head and optional "
-           "GVAR-driven or static dialogue background. Imported speech resources are copied to "
-           "sound/speech/<head>/; existing files are never overwritten."), npcPage);
+        tr("Register existing art from Project + Target & Dependencies without copying it. To adopt art from "
+           "another mounted source, use Import from Mounted Resources; loose files can be imported from disk. "
+           "Head registrations associate compiled NPC scripts with fidget counts and optional dialogue backgrounds."), npcPage);
     npcNote->setWordWrap(true);
     npcLayout->addWidget(npcNote);
     _tabs->addTab(npcPage, tr("NPC Presentation"));
@@ -1602,8 +1856,70 @@ void FissionGameContentProjectDialog::refreshBackgroundTable()
     _removeBackgroundButton->setEnabled(selectedBackgroundIndex() >= 0);
 }
 
+void FissionGameContentProjectDialog::setResourceBrowserContext(
+    std::shared_ptr<Settings> settings,
+    std::shared_ptr<resource::GameResources> activeResources,
+    resource::ExternalResourceSourceManager* externalSources,
+    std::vector<std::filesystem::path> baseGameDataPaths)
+{
+    _settings = std::move(settings);
+    _resourcesShared = std::move(activeResources);
+    _externalResourceSources = externalSources;
+    _baseGameDataPaths = std::move(baseGameDataPaths);
+}
+
+std::optional<std::string> FissionGameContentProjectDialog::selectExistingArtName(std::string_view category)
+{
+    if (!_settings || !_resourcesShared) {
+        QtDialogs::showError(this, tr("Resource Browser Unavailable"),
+            tr("The active project's Virtual File Browser context was not supplied. Open the NPC Presentation manager from the active Project menu."));
+        return std::nullopt;
+    }
+    std::vector<std::string> excluded;
+    if (category == "heads") {
+        for (const auto& head : _workingCopy.heads) excluded.push_back(head.assetName);
+    } else {
+        for (const auto& background : _workingCopy.backgrounds) excluded.push_back(background.assetName);
+    }
+    MountedFrmPickerDialog picker(_project, _resourcesShared, _settings, _externalResourceSources,
+        _baseGameDataPaths, std::string(category), false, excluded, this);
+    if (picker.exec() != QDialog::Accepted) return std::nullopt;
+    return picker.selectedAssetName();
+}
+
+std::optional<std::string> FissionGameContentProjectDialog::importMountedArt(std::string_view category)
+{
+    if (!_settings || !_resourcesShared) {
+        QtDialogs::showError(this, tr("Resource Browser Unavailable"),
+            tr("The active project's Virtual File Browser context was not supplied. Open the NPC Presentation manager from the active Project menu."));
+        return std::nullopt;
+    }
+
+    // Validate the destination before the VFB copies anything. This rejects an art
+    // directory (or parent) that is a symlink outside the project workspace.
+    const auto artDirectory = _project.workspace().resolveContentPath("art/" + std::string(category));
+    if (!artDirectory || !_project.workspace().isSafeContentPath(*artDirectory)) {
+        QtDialogs::showError(this, tr("Unsafe Project Art Directory"),
+            tr("The project's art/%1 directory is not a safe location inside the project workspace.").arg(qString(category)));
+        return std::nullopt;
+    }
+
+    std::vector<std::string> excluded;
+    if (category == "heads") {
+        for (const auto& head : _workingCopy.heads) excluded.push_back(head.assetName);
+    } else {
+        for (const auto& background : _workingCopy.backgrounds) excluded.push_back(background.assetName);
+    }
+    MountedFrmPickerDialog picker(_project, _resourcesShared, _settings, _externalResourceSources,
+        _baseGameDataPaths, std::string(category), true, excluded, this);
+    if (picker.exec() != QDialog::Accepted) return std::nullopt;
+    return picker.selectedAssetName();
+}
+
 void FissionGameContentProjectDialog::addHead()
 {
+    const auto assetName = selectExistingArtName("heads");
+    if (!assetName) return;
     std::vector<std::tuple<project::FissionGvarReference, int, QString>> gvars;
     for (const auto& option : _gvarOptions) gvars.emplace_back(option.reference, option.runtimeIndex, option.label);
     std::vector<std::string> backgrounds;
@@ -1617,7 +1933,7 @@ void FissionGameContentProjectDialog::addHead()
         return lowerAscii(a) == lowerAscii(b);
     }), backgrounds.end());
 
-    EditFissionHeadDialog dialog(nullptr, gvars, _resources.fissionScripts(), backgrounds, this);
+    EditFissionHeadDialog dialog(*assetName, nullptr, gvars, _resources.fissionScripts(), backgrounds, this);
     if (dialog.exec() != QDialog::Accepted) return;
     const auto added = dialog.definition();
     const auto duplicate = std::find_if(_workingCopy.heads.begin(), _workingCopy.heads.end(), [&](const auto& current) {
@@ -1657,7 +1973,7 @@ void FissionGameContentProjectDialog::editHead()
     }), backgrounds.end());
 
     const auto previous = _workingCopy.heads[static_cast<std::size_t>(index)];
-    EditFissionHeadDialog dialog(&previous, gvars, _resources.fissionScripts(), backgrounds, this);
+    EditFissionHeadDialog dialog(previous.assetName, &previous, gvars, _resources.fissionScripts(), backgrounds, this);
     if (dialog.exec() != QDialog::Accepted) return;
     const auto updated = dialog.definition();
     for (std::size_t i = 0; i < _workingCopy.heads.size(); ++i) {
@@ -1694,7 +2010,16 @@ void FissionGameContentProjectDialog::removeHead()
 
 void FissionGameContentProjectDialog::importHeadArt()
 {
-    const QString selected = QFileDialog::getOpenFileName(this, tr("Import Talking Head FRM"), QString(),
+    const auto imported = importMountedArt("heads");
+    if (!imported) return;
+    _workingCopy.heads.push_back({ *imported, 0, 0, 0, {}, std::nullopt, {} });
+    refreshHeadTable();
+    _headTable->selectRow(static_cast<int>(_workingCopy.heads.size() - 1));
+}
+
+void FissionGameContentProjectDialog::importHeadArtFromDisk()
+{
+    const QString selected = QFileDialog::getOpenFileName(this, tr("Import Talking Head FRM from Disk"), QString(),
         tr("Fallout FRM images (*.frm);;All files (*)"));
     if (selected.isEmpty()) return;
     const QFileInfo sourceInfo(selected);
@@ -1724,9 +2049,6 @@ void FissionGameContentProjectDialog::importHeadArt()
     _workingCopy.heads.push_back({ assetName, 0, 0, 0, {}, std::nullopt, {} });
     refreshHeadTable();
     _headTable->selectRow(static_cast<int>(_workingCopy.heads.size() - 1));
-    QtDialogs::showInfo(this, tr("Head Art Imported"),
-        tr("Imported '%1' into art/heads and added its FISSION head registration. Set its fidget counts and optional script association before saving.")
-            .arg(QString::fromStdString(assetName)));
 }
 
 void FissionGameContentProjectDialog::importHeadVoiceFolder()
@@ -1751,23 +2073,15 @@ void FissionGameContentProjectDialog::importHeadVoiceFolder()
 
 void FissionGameContentProjectDialog::addBackground()
 {
-    bool accepted = false;
-    const QString entered = QInputDialog::getText(this, tr("Register Dialogue Background"),
-        tr("Background asset name (without extension):"), QLineEdit::Normal, QString(), &accepted).trimmed();
-    if (!accepted) return;
-    const std::string assetName = utf8String(entered);
-    if (!project::isValidFissionArtAssetName(assetName)) {
-        QtDialogs::showError(this, tr("Invalid Background Name"),
-            tr("Use 1-31 ASCII letters, digits or underscores, without a path or extension."));
-        return;
-    }
+    const auto assetName = selectExistingArtName("backgrnd");
+    if (!assetName) return;
     if (std::any_of(_workingCopy.backgrounds.begin(), _workingCopy.backgrounds.end(), [&](const auto& value) {
-        return lowerAscii(value.assetName) == lowerAscii(assetName);
+        return lowerAscii(value.assetName) == lowerAscii(*assetName);
     })) {
         QtDialogs::showError(this, tr("Background Already Registered"), tr("This background already has a project registration."));
         return;
     }
-    _workingCopy.backgrounds.push_back({ assetName });
+    _workingCopy.backgrounds.push_back({ *assetName });
     refreshBackgroundTable();
 }
 
@@ -1785,7 +2099,16 @@ void FissionGameContentProjectDialog::removeBackground()
 
 void FissionGameContentProjectDialog::importBackgroundArt()
 {
-    const QString selected = QFileDialog::getOpenFileName(this, tr("Import Dialogue Background FRM"), QString(),
+    const auto imported = importMountedArt("backgrnd");
+    if (!imported) return;
+    _workingCopy.backgrounds.push_back({ *imported });
+    refreshBackgroundTable();
+    _backgroundTable->selectRow(static_cast<int>(_workingCopy.backgrounds.size() - 1));
+}
+
+void FissionGameContentProjectDialog::importBackgroundArtFromDisk()
+{
+    const QString selected = QFileDialog::getOpenFileName(this, tr("Import Dialogue Background FRM from Disk"), QString(),
         tr("Fallout FRM images (*.frm);;All files (*)"));
     if (selected.isEmpty()) return;
     const QFileInfo sourceInfo(selected);

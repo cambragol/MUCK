@@ -4,6 +4,8 @@
 #include <QString>
 
 #include <optional>
+#include <filesystem>
+#include <memory>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -17,9 +19,12 @@ class QPushButton;
 class QTableWidget;
 class QTabWidget;
 
+namespace geck { class Settings; }
+
 namespace geck {
 namespace resource {
 class GameResources;
+class ExternalResourceSourceManager;
 }
 
 /// FISSION project authoring for GVARs, Pip-Boy quests, holodisks, and NPC
@@ -41,6 +46,14 @@ public:
         QWidget* parent = nullptr);
 
     [[nodiscard]] bool changed() const noexcept { return _changed; }
+
+    /// Supply the same active-project services used by the Virtual File Browser. Required
+    /// for the source-aware FRM pickers on the NPC Presentation page.
+    void setResourceBrowserContext(
+        std::shared_ptr<Settings> settings,
+        std::shared_ptr<resource::GameResources> activeResources,
+        resource::ExternalResourceSourceManager* externalSources,
+        std::vector<std::filesystem::path> baseGameDataPaths);
 
 private:
     struct GvarOption {
@@ -69,10 +82,14 @@ private:
     void editHead();
     void removeHead();
     void importHeadArt();
+    void importHeadArtFromDisk();
     void importHeadVoiceFolder();
     void addBackground();
     void removeBackground();
     void importBackgroundArt();
+    void importBackgroundArtFromDisk();
+    [[nodiscard]] std::optional<std::string> selectExistingArtName(std::string_view category);
+    [[nodiscard]] std::optional<std::string> importMountedArt(std::string_view category);
     void saveProject();
     [[nodiscard]] project::FissionGameContentResolveContext makeResolver() const;
     [[nodiscard]] std::optional<int> resolveGvar(const project::FissionGvarReference& reference) const;
@@ -88,6 +105,10 @@ private:
 
     const project::Project& _project;
     resource::GameResources& _resources;
+    std::shared_ptr<resource::GameResources> _resourcesShared;
+    std::shared_ptr<Settings> _settings;
+    resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
+    std::vector<std::filesystem::path> _baseGameDataPaths;
     project::FissionGameContentProject _workingCopy;
     std::vector<GvarOption> _gvarOptions;
     QTabWidget* _tabs = nullptr;

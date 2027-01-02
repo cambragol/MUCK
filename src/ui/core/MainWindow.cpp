@@ -4498,6 +4498,8 @@ void MainWindow::showFissionNpcPresentationProjectDialog() {
     FissionGameContentProjectDialog dialog(
         *_activeProject, *existing, *_resourcesShared,
         FissionGameContentProjectDialog::Page::NpcPresentation, this);
+    dialog.setResourceBrowserContext(
+        _settings, _resourcesShared, _externalResourceSources.get(), baseGameDataPathsForCurrentContext());
     if (dialog.exec() != QDialog::Accepted || !dialog.changed()) {
         return;
     }
