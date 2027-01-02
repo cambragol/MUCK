@@ -669,6 +669,10 @@ add_library(gecko_project STATIC
     project/FissionScriptProject.cpp
     project/FissionScriptProjectStore.h
     project/FissionScriptProjectStore.cpp
+    project/FissionDialogueProject.h
+    project/FissionDialogueProject.cpp
+    project/FissionDialogueProjectStore.h
+    project/FissionDialogueProjectStore.cpp
     project/ProjectDescriptor.h
     project/ProjectDescriptor.cpp
     project/ProjectDescriptorStore.h
