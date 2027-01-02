@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace geck::resource {
@@ -14,6 +15,8 @@ struct ScriptSourceInRoot {
     std::filesystem::path sourceRoot; // the marked root it was found under (the editor's workspace folder)
     std::filesystem::path file;       // native path to the <name>.ssl within that root
 };
+
+using ScriptSourceRootIndex = std::unordered_map<std::string, std::vector<ScriptSourceInRoot>>;
 
 /// Find `<baseName>.ssl` (case-insensitive) anywhere under the given native source roots, searched
 /// in order. The RP organizes sources by area (scripts_src/<area>/<name>.ssl) with the compiled
@@ -38,6 +41,8 @@ struct ScriptFileLocation {
     bool insideDat = false;         // the winning mount is a DAT archive (read-only)
 };
 
+using ScriptSourceIndex = std::unordered_map<std::string, std::vector<ScriptFileLocation>>;
+
 /// The bare program name a scripts.lst entry denotes: "ARTEMPLE.INT ; comment" -> "artemple".
 /// Lowercased, matching the path convention of the shipped DATs (and the derived
 /// scripts/<name>.int / scripts/<name>.ssl probe paths). Empty when the entry is blank.
@@ -46,6 +51,18 @@ std::string scriptBaseName(const std::string& lstEntry);
 /// The .ssl source for `baseName`, probing scripts/<base>.ssl then scripts/source/<base>.ssl
 /// (both layouts appear in modder toolchains). nullopt when no mounted source exists.
 std::optional<ScriptFileLocation> locateScriptSource(const DataFileSystem& files, const std::string& baseName);
+
+/// Index matching SSL files from a mounted VFS in one enumeration. When `baseNames` is empty,
+/// every mounted SSL is indexed; otherwise only the requested case-insensitive stems are kept.
+/// This is intended for catalogue views that resolve many scripts at once.
+ScriptSourceIndex indexScriptSources(const DataFileSystem& files,
+    const std::vector<std::string>& baseNames = {});
+
+/// Index SSL files under the common source-tree directories of one external game root.
+/// Each tree is traversed once, rather than once per script name.
+ScriptSourceRootIndex indexScriptSourcesInExternalRoot(
+    const std::filesystem::path& externalRoot,
+    const std::vector<std::string>& baseNames = {});
 
 /// Find every mounted .ssl whose filename stem matches `baseName` (case-insensitive).
 /// Unlike locateScriptSource(), this also searches source-tree layouts such as BIS_mapper

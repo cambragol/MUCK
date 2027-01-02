@@ -259,6 +259,44 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "FISSION SSL dependency importer replaces an explicitly selected imported compiled program transactionally",
+    "[qt][project][fission][scripts][dependency][import][replace]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path workspaceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ReplaceImportedProgramProject";
+    project::Project project = project::Project::create(makeSourceEditorDescriptor(), workspaceRoot);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    const std::filesystem::path sourceRoot =
+        std::filesystem::path(temporary.path().toStdString()) / "ExternalSource";
+    auto plan = makeExecutableImportPlan(project, sourceRoot, true);
+    const std::filesystem::path programPath = workspaceRoot / "scripts" / "import_test.int";
+    std::filesystem::create_directories(programPath.parent_path());
+    {
+        std::ofstream importedProgram(programPath, std::ios::binary);
+        REQUIRE(importedProgram.is_open());
+        importedProgram << "compiled program copied from the reference game";
+    }
+
+    const auto refused = FissionScriptDependencyImporter::execute(plan, project);
+    CHECK_FALSE(refused.success);
+    CHECK(refused.error.find("already occupied") != std::string::npos);
+    CHECK(readTextFile(programPath) == "compiled program copied from the reference game");
+
+    const auto replaced = FissionScriptDependencyImporter::execute(plan, project, {}, true);
+    INFO(replaced.compilation.output);
+    INFO(replaced.compilation.error);
+    INFO(replaced.error);
+    REQUIRE(replaced.success);
+    CHECK(readTextFile(programPath) != "compiled program copied from the reference game");
+    CHECK(std::filesystem::is_regular_file(workspaceRoot / "scripts" / "import_test.ssl"));
+    CHECK(std::filesystem::is_regular_file(workspaceRoot / "headers" / "import_test.h"));
+}
+
+TEST_CASE(
     "FISSION SSL dependency importer rolls back without touching the project when staging compilation fails",
     "[qt][project][fission][scripts][dependency][import]")
 {

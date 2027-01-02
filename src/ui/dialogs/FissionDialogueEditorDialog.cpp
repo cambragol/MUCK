@@ -1,6 +1,7 @@
 #include "FissionDialogueEditorDialog.h"
 
 #include "project/FissionDialogueProjectStore.h"
+#include "project/FissionScriptProject.h"
 #include "project/FissionGameContentProjectStore.h"
 #include "ui/dialogs/DialogueScreenWidget.h"
 #include "ui/dialogs/FissionDialoguePreviewAssets.h"
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <optional>
+#include <system_error>
 #include <utility>
 
 namespace geck {
@@ -257,7 +259,19 @@ FissionDialogueEditorDialog::FissionDialogueEditorDialog(
         _nodeList->setCurrentRow(0);
         loadCurrentNode();
     }
-    setStatus(tr("Project dialogue is stored separately from your SSL source. Save generates the native message file and a managed SSL include."));
+    const auto sourceRelative = project::fissionScriptSourceRelativePath(_scriptName);
+    const auto sourcePath = sourceRelative ? _project.workspace().resolveContentPath(*sourceRelative) : std::nullopt;
+    std::error_code sourceError;
+    bool hasProjectSource = false;
+    if (sourcePath && _project.workspace().isSafeContentPath(*sourcePath)) {
+        const auto sourceStatus = std::filesystem::symlink_status(*sourcePath, sourceError);
+        hasProjectSource = !sourceError && sourceStatus.type() == std::filesystem::file_type::regular;
+    }
+    if (hasProjectSource) {
+        setStatus(tr("Project dialogue is stored separately from your SSL source. Save generates the native message file and a managed SSL include."));
+    } else {
+        setStatus(tr("No editable SSL source is present in this project. You can still preview dialogue and generate its native .msg file; the compiled .int and talk_p_proc remain unchanged."));
+    }
 }
 
 void FissionDialogueEditorDialog::loadPreviewAssets(const project::FissionHeadDefinition* head)

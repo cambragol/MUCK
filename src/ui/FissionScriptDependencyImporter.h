@@ -33,13 +33,16 @@ struct FissionScriptImportResult {
 /// Executes the currently supported portion of a FISSION SSL dependency plan.
 /// All source files are copied and rewritten in a temporary project, compiled
 /// there, and only then committed to the real project as one rollback-capable
-/// operation together with GVAR and script registration metadata.
+/// operation together with GVAR and script registration metadata. Replacing an
+/// existing compiled program is allowed only when the caller explicitly opts in;
+/// the current bytes are checked again and backed up during the transaction.
 class FissionScriptDependencyImporter final {
 public:
     [[nodiscard]] static FissionScriptImportResult execute(
         const fission::FissionScriptDependencyImportPlan& plan,
         const project::Project& targetProject,
-        const FissionScriptImportTargetValidator& validateTarget = {});
+        const FissionScriptImportTargetValidator& validateTarget = {},
+        bool replaceExistingProgram = false);
 };
 
 } // namespace geck

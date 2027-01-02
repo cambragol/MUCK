@@ -14,6 +14,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLineEdit>
+#include <QLabel>
 #include <QPushButton>
 #include <QSize>
 #include <QTemporaryDir>
@@ -170,6 +171,41 @@ TEST_CASE("FISSION dialogue preview loads Fallout interface, head and background
     head.neutralFidgetCount = 1;
     const auto sonoraAssets = geck::loadFissionDialoguePreviewAssets(resources, &head);
     CHECK(sonoraAssets.headLoaded);
+}
+
+
+TEST_CASE("FISSION Dialogue Studio can author message data for a compiled-only target script", "[qt][project][fission][dialogue][compiled-only]")
+{
+    QTemporaryDir temporary;
+    REQUIRE(temporary.isValid());
+    const std::filesystem::path root = std::filesystem::path(temporary.path().toStdString()) / "CompiledOnlyDialogueProject";
+    auto project = geck::project::Project::create(makeDialogueEditorDescriptor(), root);
+    std::string error;
+    REQUIRE(project.createWorkspace(&error));
+
+    geck::FissionDialogueEditorDialog dialog(project, "vanilla_guard", 37, QStringLiteral("Vanilla Guard"));
+    REQUIRE(dialog.isReady());
+    CHECK_FALSE(std::filesystem::exists(root / "scripts" / "vanilla_guard.ssl"));
+    const auto* status = dialog.findChild<QLabel*>(QStringLiteral("fissionDialogueStatus"));
+    REQUIRE(status != nullptr);
+    CHECK(status->text().contains(QStringLiteral("No editable SSL source")));
+
+    // A new conversation starts with an intentionally empty reply. The native
+    // MSG serializer requires actual reply text, so populate it before saving.
+    auto* reply = dialog.findChild<QLineEdit*>(QStringLiteral("fissionDialogueReplyText"));
+    REQUIRE(reply != nullptr);
+    reply->setText(QStringLiteral("I am on guard duty."));
+
+    auto* save = dialog.findChild<QPushButton*>(QStringLiteral("saveFissionDialogueButton"));
+    REQUIRE(save != nullptr);
+    save->click();
+
+    const auto* saveStatus = dialog.findChild<QLabel*>(QStringLiteral("fissionDialogueStatus"));
+    REQUIRE(saveStatus != nullptr);
+    CHECK(saveStatus->text().contains(QStringLiteral("Saved project dialogue")));
+    CHECK(std::filesystem::is_regular_file(root / "text" / "english" / "dialog" / "vanilla_guard.msg"));
+    CHECK(std::filesystem::is_regular_file(root / "scripts" / "vanilla_guard_dialogue.ssl"));
+    CHECK_FALSE(std::filesystem::exists(root / "scripts" / "vanilla_guard.ssl"));
 }
 
 TEST_CASE("FISSION Dialogue Studio edits project data and preserves the main SSL source", "[qt][project][fission][dialogue]")

@@ -6,8 +6,10 @@
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <system_error>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 
 namespace geck::resource {
@@ -130,18 +132,21 @@ std::optional<ScriptFileLocation> locateScriptSource(const DataFileSystem& files
         { "scripts/" + baseName + ".ssl", "scripts/source/" + baseName + ".ssl" });
 }
 
-std::vector<ScriptFileLocation> findScriptSources(const DataFileSystem& files, const std::string& baseName) {
-    std::vector<ScriptFileLocation> matches;
-    if (baseName.empty()) {
-        return matches;
+ScriptSourceIndex indexScriptSources(const DataFileSystem& files, const std::vector<std::string>& baseNames) {
+    ScriptSourceIndex index;
+    std::unordered_set<std::string> wanted;
+    wanted.reserve(baseNames.size());
+    for (const auto& name : baseNames) {
+        if (!name.empty()) wanted.insert(toLower(name));
     }
 
-    const std::string wanted = toLower(baseName);
+    // Enumerate the VFS only once. Calling findScriptSources() for every entry in
+    // scripts.lst repeatedly copied and sorted the entire mounted file catalogue,
+    // which made opening Dialogue Studio effectively O(scripts * mounted files).
     for (const std::filesystem::path& listedPath : files.list("*")) {
-        if (toLower(listedPath.extension().string()) != ".ssl"
-            || toLower(listedPath.stem().string()) != wanted) {
-            continue;
-        }
+        if (toLower(listedPath.extension().string()) != ".ssl") continue;
+        const std::string baseName = toLower(listedPath.stem().string());
+        if (baseName.empty() || (!wanted.empty() && !wanted.contains(baseName))) continue;
 
         // DataFileSystem::list() returns root-qualified VFS paths (for example,
         // "/BIS_mapper/scripts/foo.ssl"). ScriptFileLocation exposes VFS paths
@@ -163,9 +168,99 @@ std::vector<ScriptFileLocation> findScriptSources(const DataFileSystem& files, c
             // through DataFileSystem but cannot be edited in place.
             location.insideDat = true;
         }
-        matches.push_back(std::move(location));
+        index[baseName].push_back(std::move(location));
     }
-    return matches;
+
+    for (auto& [name, matches] : index) {
+        (void)name;
+        std::sort(matches.begin(), matches.end(), [](const auto& left, const auto& right) {
+            return left.vfsPath.generic_string() < right.vfsPath.generic_string();
+        });
+    }
+    return index;
+}
+
+ScriptSourceRootIndex indexScriptSourcesInExternalRoot(
+    const std::filesystem::path& externalRoot, const std::vector<std::string>& baseNames) {
+    ScriptSourceRootIndex index;
+    if (externalRoot.empty()) return index;
+
+    std::unordered_set<std::string> wanted;
+    wanted.reserve(baseNames.size());
+    for (const auto& name : baseNames) {
+        if (!name.empty()) wanted.insert(toLower(name));
+    }
+
+    struct SearchRoot {
+        std::filesystem::path scanPath;
+        std::filesystem::path sourceRoot;
+    };
+    std::vector<SearchRoot> searchRoots;
+    std::unordered_set<std::string> visitedRoots;
+    const auto addSearchRoot = [&](const std::filesystem::path& scanRelative,
+                                   const std::filesystem::path& sourceRelative) {
+        const auto scanPath = resolveDirectoryIgnoreCase(externalRoot, scanRelative);
+        const auto sourceRoot = resolveDirectoryIgnoreCase(externalRoot, sourceRelative);
+        if (!scanPath || !sourceRoot) return;
+        std::error_code canonicalError;
+        const auto canonicalRoot = std::filesystem::weakly_canonical(*scanPath, canonicalError);
+        const std::string rootKey = (canonicalError ? scanPath->lexically_normal() : canonicalRoot).generic_string();
+        if (!visitedRoots.insert(toLower(rootKey)).second) return;
+        searchRoots.push_back({*scanPath, *sourceRoot});
+    };
+
+    addSearchRoot("scripts", "scripts");
+    addSearchRoot("scripts_src", "scripts_src");
+    addSearchRoot("BIS_mapper/FS_scripts", "BIS_mapper");
+    addSearchRoot("BIS_mapper/scripts", "BIS_mapper");
+    addSearchRoot("data/scripts", "data/scripts");
+    addSearchRoot("data/scripts_src", "data/scripts_src");
+    addSearchRoot("data/BIS_mapper/FS_scripts", "data/BIS_mapper");
+    addSearchRoot("data/BIS_mapper/scripts", "data/BIS_mapper");
+
+    // Preserve support for less common BIS_mapper layouts, but avoid walking the
+    // whole mapper tree when the standard script subdirectories are present.
+    for (const auto& [broadRelative, specificA, specificB] : {
+             std::tuple<std::filesystem::path, std::filesystem::path, std::filesystem::path>{
+                 "BIS_mapper", "BIS_mapper/FS_scripts", "BIS_mapper/scripts"},
+             {"data/BIS_mapper", "data/BIS_mapper/FS_scripts", "data/BIS_mapper/scripts"}}) {
+        if (resolveDirectoryIgnoreCase(externalRoot, specificA)
+            || resolveDirectoryIgnoreCase(externalRoot, specificB)) continue;
+        addSearchRoot(broadRelative, broadRelative);
+    }
+
+    for (const auto& searchRoot : searchRoots) {
+        std::error_code ec;
+        auto it = std::filesystem::recursive_directory_iterator(searchRoot.scanPath,
+            std::filesystem::directory_options::skip_permission_denied, ec);
+        const std::filesystem::recursive_directory_iterator end;
+        while (!ec && it != end) {
+            std::error_code fileError;
+            if (it->is_regular_file(fileError) && !fileError
+                && toLower(it->path().extension().string()) == ".ssl") {
+                const std::string baseName = toLower(it->path().stem().string());
+                if (!baseName.empty() && (wanted.empty() || wanted.contains(baseName))) {
+                    index[baseName].push_back(ScriptSourceInRoot{searchRoot.sourceRoot, it->path()});
+                }
+            }
+            it.increment(ec);
+        }
+    }
+
+    for (auto& [name, matches] : index) {
+        (void)name;
+        std::sort(matches.begin(), matches.end(), [](const auto& left, const auto& right) {
+            return left.file.generic_string() < right.file.generic_string();
+        });
+    }
+    return index;
+}
+
+std::vector<ScriptFileLocation> findScriptSources(const DataFileSystem& files, const std::string& baseName) {
+    if (baseName.empty()) return {};
+    auto index = indexScriptSources(files, {baseName});
+    const auto found = index.find(toLower(baseName));
+    return found == index.end() ? std::vector<ScriptFileLocation>{} : std::move(found->second);
 }
 
 std::optional<ScriptSourceInRoot> findScriptSourceInRoots(const std::vector<std::filesystem::path>& sourceRoots,
@@ -214,41 +309,14 @@ std::optional<ScriptSourceInRoot> findScriptSourceInExternalRoot(
     // ExternalResourceSourceManager mounts data/ rather than the installation root.
     // Several conversions keep their SSL source trees alongside data/, so those
     // directories must be searched independently of the runtime resource VFS.
-    static const std::vector<std::filesystem::path> sourceDirectories = {
-        "scripts",
-        "scripts_src",
-        "BIS_mapper",
-        "data/scripts",
-        "data/scripts_src",
-        "data/BIS_mapper",
-    };
-
-    std::vector<ScriptSourceInRoot> matches;
-    bool hasNestedAmbiguity = false;
-    for (const auto& relativeDirectory : sourceDirectories) {
-        const auto root = resolveDirectoryIgnoreCase(externalRoot, relativeDirectory);
-        if (!root) {
-            continue;
-        }
-
-        bool rootAmbiguous = false;
-        const auto match = findScriptSourceInRoots({ *root }, baseName, &rootAmbiguous);
-        hasNestedAmbiguity = hasNestedAmbiguity || rootAmbiguous;
-        if (match) {
-            matches.push_back(*match);
-        }
-    }
-
-    if (matches.size() > 1 || hasNestedAmbiguity) {
-        if (ambiguous != nullptr) {
-            *ambiguous = true;
-        }
+    const auto index = indexScriptSourcesInExternalRoot(externalRoot, {baseName});
+    const auto found = index.find(toLower(baseName));
+    if (found == index.end() || found->second.empty()) return std::nullopt;
+    if (found->second.size() > 1) {
+        if (ambiguous != nullptr) *ambiguous = true;
         return std::nullopt;
     }
-    if (matches.empty()) {
-        return std::nullopt;
-    }
-    return matches.front();
+    return found->second.front();
 }
 
 } // namespace geck::resource

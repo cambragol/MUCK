@@ -401,7 +401,7 @@ bool installFiles(
         }
         if (install.mayReplace) {
             if (exists != install.expectedOriginalContents.has_value()) {
-                error = "The target GVAR registry changed while the import was being prepared: "
+                error = "The target project file changed while the import was being prepared: "
                     + install.destination.generic_string();
                 rollbackInstalls(committed, createdDirectories);
                 return false;
@@ -411,7 +411,7 @@ bool installFiles(
                 std::string readError;
                 if (!readFile(install.destination, currentContents, readError)
                     || currentContents != *install.expectedOriginalContents) {
-                    error = "The target GVAR registry changed while the import was being prepared: "
+                    error = "The target project file changed while the import was being prepared: "
                         + install.destination.generic_string();
                     rollbackInstalls(committed, createdDirectories);
                     return false;
@@ -451,7 +451,7 @@ bool installFiles(
                 const std::string backupError = ec.message();
                 std::error_code cleanupError;
                 fs::remove(temporaryPath, cleanupError);
-                error = "Could not preserve existing GVAR registry before update: " + backupError;
+                error = "Could not preserve the existing project file before update: " + backupError;
                 rollbackInstalls(committed, createdDirectories);
                 return false;
             }
@@ -484,7 +484,8 @@ void cleanupBackups(const std::vector<CommittedInstall>& committed)
 FissionScriptImportResult FissionScriptDependencyImporter::execute(
     const fission::FissionScriptDependencyImportPlan& plan,
     const project::Project& targetProject,
-    const FissionScriptImportTargetValidator& validateTarget)
+    const FissionScriptImportTargetValidator& validateTarget,
+    bool replaceExistingProgram)
 {
     FissionScriptImportResult result;
     if (!targetProject.isFissionMod()) {
@@ -548,9 +549,29 @@ FissionScriptImportResult FissionScriptDependencyImporter::execute(
         setError(result, std::move(error));
         return result;
     }
-    if (fs::exists(*programPath)) {
-        setError(result, "The target compiled script path is already occupied: " + expectedProgramPath.value());
+    std::optional<std::string> expectedExistingProgram;
+    std::error_code programStatusError;
+    const fs::file_status programStatus = fs::symlink_status(*programPath, programStatusError);
+    const bool programExists = !programStatusError && programStatus.type() != fs::file_type::not_found;
+    if (programStatusError != std::errc::no_such_file_or_directory && programStatusError) {
+        setError(result, "Could not inspect the target compiled script path: " + programStatusError.message());
         return result;
+    }
+    if (programExists) {
+        if (!replaceExistingProgram) {
+            setError(result, "The target compiled script path is already occupied: " + expectedProgramPath.value());
+            return result;
+        }
+        if (programStatus.type() != fs::file_type::regular) {
+            setError(result, "The existing compiled script path is not a regular file: " + expectedProgramPath.value());
+            return result;
+        }
+        std::string existingProgram;
+        if (!readFile(*programPath, existingProgram, error)) {
+            setError(result, "The existing compiled script could not be preserved: " + error);
+            return result;
+        }
+        expectedExistingProgram = std::move(existingProgram);
     }
 
     if (lowerAscii(scriptItem->sourcePath.stem().string()) != lowerAscii(plan.scriptName)) {
@@ -702,7 +723,7 @@ FissionScriptImportResult FissionScriptDependencyImporter::execute(
         setError(result, "The staged compiler output is missing: " + error);
         return result;
     }
-    installs.push_back({ *programPath, std::move(bytecode), false, std::nullopt });
+    installs.push_back({ *programPath, std::move(bytecode), replaceExistingProgram, expectedExistingProgram });
 
     for (const auto& [pathKey, entries] : gvarEntries) {
         if (entries.empty()) continue;

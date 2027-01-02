@@ -182,7 +182,7 @@ void FissionScriptProjectDialog::setupUi()
 
     auto* layout = new QVBoxLayout(this);
     auto* intro = new QLabel(
-        tr("Manage the scripts registered by this FISSION mod. Script names determine their source filenames and runtime indices, so names cannot be changed after creation."),
+        tr("Manage scripts registered by this FISSION mod. Target-game and mounted dependency scripts are not registered here; browse those in Project > Dialogue Studio. Script names determine mod-script source filenames and runtime indices, so names cannot be changed after creation."),
         this);
     intro->setWordWrap(true);
     layout->addWidget(intro);

@@ -120,6 +120,10 @@ TEST_CASE("findScriptSources searches mounted source-tree layouts and reports ev
 
     const auto matches = resource::findScriptSources(files, "SONORA_TEST");
     REQUIRE(matches.size() == 2);
+    const auto indexed = resource::indexScriptSources(files, {"SONORA_TEST", "missing_script"});
+    REQUIRE(indexed.contains("sonora_test"));
+    CHECK(indexed.at("sonora_test").size() == 2);
+    CHECK_FALSE(indexed.contains("missing_script"));
     CHECK(matches[0].vfsPath.generic_string() == "BIS_mapper/scripts/sonora_test.ssl");
     CHECK(matches[1].vfsPath.generic_string() == "scripts_src/newreno/Sonora_Test.SSL");
     CHECK_FALSE(matches[0].insideDat);
@@ -144,6 +148,10 @@ TEST_CASE("findScriptSourceInExternalRoot searches source trees beside the mount
     bool ambiguous = false;
     const auto match = resource::findScriptSourceInExternalRoot(base, "zihdisk", &ambiguous);
     REQUIRE(match.has_value());
+    const auto indexed = resource::indexScriptSourcesInExternalRoot(base, {"zihdisk", "missing_script"});
+    REQUIRE(indexed.contains("zihdisk"));
+    CHECK(indexed.at("zihdisk").size() == 1);
+    CHECK_FALSE(indexed.contains("missing_script"));
     CHECK_FALSE(ambiguous);
     CHECK(fs::equivalent(match->sourceRoot, sourceRoot));
     CHECK(fs::equivalent(match->file, script));
@@ -154,6 +162,9 @@ TEST_CASE("findScriptSourceInExternalRoot searches source trees beside the mount
     const auto ambiguousMatch = resource::findScriptSourceInExternalRoot(base, "ZIHDisk", &ambiguous);
     CHECK_FALSE(ambiguousMatch.has_value());
     CHECK(ambiguous);
+    const auto ambiguousIndex = resource::indexScriptSourcesInExternalRoot(base, {"ZIHDisk"});
+    REQUIRE(ambiguousIndex.contains("zihdisk"));
+    CHECK(ambiguousIndex.at("zihdisk").size() == 2);
 
     fs::remove_all(base);
 }
