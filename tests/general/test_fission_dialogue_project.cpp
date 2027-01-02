@@ -55,8 +55,9 @@ TEST_CASE("FISSION dialogue project generates native script messages and an isol
     CHECK(error.empty());
     REQUIRE(files->files.size() == 2);
 
-    const auto* messages = findFile(*files, "dialog/guardtalk.msg");
+    const auto* messages = findFile(*files, "text/english/dialog/guardtalk.msg");
     REQUIRE(messages != nullptr);
+    CHECK(findFile(*files, "dialog/guardtalk.msg") == nullptr);
     CHECK(messages->contents ==
         "{100}{guard_hello}{What do you want?}\n"
         "{101}{}{Ask about the town.}\n"

@@ -67,7 +67,7 @@ struct FissionDialogueProjectFiles {
 [[nodiscard]] std::vector<FissionDialogueProjectIssue> validateFissionDialogueProject(
     const FissionDialogueProject& dialogue);
 
-/// Generate the native dialog/<script>.msg and scripts/<script>_dialogue.ssl
+/// Generate the native text/english/dialog/<script>.msg and scripts/<script>_dialogue.ssl
 /// files. FISSION addresses a script's dialogue message list as its zero-based
 /// program index + 1.
 [[nodiscard]] std::optional<FissionDialogueProjectFiles> serializeFissionDialogueProject(

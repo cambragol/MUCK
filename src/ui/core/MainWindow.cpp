@@ -57,6 +57,7 @@
 #include "ui/dialogs/MakeCritterDialog.h"
 #include "ui/dialogs/MakeTalkingHeadDialog.h"
 #include "ui/dialogs/DialogueEditorDialog.h"
+#include "ui/dialogs/FissionDialogueEditorDialog.h"
 #include "ui/assets/ModAssetAction.h"
 #include "ui/assets/ModToolsRunner.h"
 #include "ui/theme/ThemeManager.h"
@@ -677,6 +678,11 @@ void MainWindow::setupMenuBar() {
         &MainWindow::showFissionScriptProjectDialog, QKeySequence(),
         "Create and manage scripts registered by this FISSION mod");
     _fissionScriptProjectAction->setEnabled(false);
+    _fissionDialogueProjectAction = addMenuAction(
+        _projectMenu, ":/icons/actions/properties.svg", "Dialogue &Studio...",
+        &MainWindow::showFissionDialogueStudioDialog, QKeySequence(),
+        "Open the visual dialogue editor for a registered FISSION script");
+    _fissionDialogueProjectAction->setEnabled(false);
     _fissionGvarProjectAction = addMenuAction(
         _projectMenu, ":/icons/actions/properties.svg", "&GVARs...",
         &MainWindow::showFissionGvarProjectDialog, QKeySequence(),
@@ -4476,6 +4482,67 @@ void MainWindow::showFissionHolodiskProjectDialog() {
         .arg(QString::fromStdString(_activeProject->descriptor().displayName)));
 }
 
+void MainWindow::showFissionDialogueStudioDialog() {
+    if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
+        return;
+    }
+
+    std::string error;
+    const auto scriptProject = project::FissionScriptProjectStore::load(*_activeProject, &error);
+    if (!scriptProject) {
+        QtDialogs::showError(this, tr("FISSION Dialogue Studio"), QString::fromUtf8(error.data(), static_cast<qsizetype>(error.size())));
+        return;
+    }
+
+    (void)_resourcesShared->rebuildFissionScriptRegistry();
+    QStringList choices;
+    std::vector<project::FissionScriptDefinition> editableScripts;
+    for (const auto& script : scriptProject->scripts) {
+        if (!script.sourceAvailable) {
+            continue;
+        }
+        const auto registered = _resourcesShared->fissionScriptByName(script.name);
+        if (!registered) {
+            continue;
+        }
+        choices << (script.description.empty()
+            ? QString::fromStdString(script.name)
+            : QStringLiteral("%1 - %2").arg(QString::fromStdString(script.name), QString::fromStdString(script.description)));
+        editableScripts.push_back(script);
+    }
+
+    if (choices.isEmpty()) {
+        QtDialogs::showWarning(this, tr("FISSION Dialogue Studio"),
+            tr("This project has no registered scripts with editable SSL source. Create or import a source script in Project > Scripts first."));
+        return;
+    }
+
+    bool accepted = false;
+    const QString selected = QInputDialog::getItem(this, tr("FISSION Dialogue Studio"),
+        tr("Choose the registered script whose dialogue you want to edit:"), choices, 0, false, &accepted);
+    if (!accepted) {
+        return;
+    }
+    const int selectedIndex = choices.indexOf(selected);
+    if (selectedIndex < 0 || selectedIndex >= static_cast<int>(editableScripts.size())) {
+        return;
+    }
+
+    const auto& script = editableScripts[static_cast<std::size_t>(selectedIndex)];
+    const auto registered = _resourcesShared->fissionScriptByName(script.name);
+    if (!registered) {
+        QtDialogs::showError(this, tr("FISSION Dialogue Studio"),
+            tr("Script '%1' is not present in the active FISSION script catalogue.").arg(QString::fromStdString(script.name)));
+        return;
+    }
+
+    const QString displayName = script.description.empty()
+        ? QString::fromStdString(script.name)
+        : QStringLiteral("%1 (%2)").arg(QString::fromStdString(script.description), QString::fromStdString(script.name));
+    FissionDialogueEditorDialog dialog(*_activeProject, script.name, registered->index, displayName, this);
+    dialog.exec();
+}
+
 void MainWindow::showFissionNpcPresentationProjectDialog() {
     if (!_activeProject || !_activeProject->isFissionMod() || !_resourcesShared) {
         return;
@@ -4641,6 +4708,9 @@ void MainWindow::updateProjectActions() {
     }
     if (_fissionScriptProjectAction != nullptr) {
         _fissionScriptProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
+    }
+    if (_fissionDialogueProjectAction != nullptr) {
+        _fissionDialogueProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
     }
     if (_fissionGvarProjectAction != nullptr) {
         _fissionGvarProjectAction->setEnabled(_activeProject && _activeProject->isFissionMod());
@@ -4849,14 +4919,34 @@ void MainWindow::showDialogueEditor(std::shared_ptr<MapObject> critter) {
             return;
         }
 
-        if (_scriptSourceService) {
-            showStatusMessage(tr("Opening native FISSION dialogue script '%1'.")
-                .arg(QString::fromStdString(script->name)));
-            _scriptSourceService->editScriptSource(*programIndex);
-        } else {
-            QtDialogs::showError(this, tr("FISSION Dialogue"),
-                tr("The FISSION script source editor is unavailable."));
+        std::string projectScriptError;
+        const auto projectScripts = project::FissionScriptProjectStore::load(*_activeProject, &projectScriptError);
+        if (!projectScripts) {
+            QtDialogs::showError(this, tr("FISSION Dialogue"), QString::fromUtf8(
+                projectScriptError.data(), static_cast<qsizetype>(projectScriptError.size())));
+            return;
         }
+        const auto ownedScript = std::find_if(projectScripts->scripts.begin(), projectScripts->scripts.end(),
+            [&script](const project::FissionScriptDefinition& candidate) {
+                return candidate.sourceAvailable
+                    && QString::fromStdString(candidate.name).compare(QString::fromStdString(script->name), Qt::CaseInsensitive) == 0;
+            });
+        if (ownedScript == projectScripts->scripts.end()) {
+            QtDialogs::showWarning(this, tr("FISSION Dialogue"),
+                tr("This Critter uses '%1', which is not an editable script owned by the active project. "
+                   "Create or import a project-owned SSL script in Project > Scripts before authoring its dialogue.")
+                    .arg(QString::fromStdString(script->name)));
+            return;
+        }
+
+        QString critterName = QString::fromStdString(script->name);
+        if (const auto message = resources().fissionProtoMessage(
+                Pro::OBJECT_TYPE::CRITTER, static_cast<int>(critterPro->header.message_id))) {
+            if (!message->text.empty()) critterName = QString::fromStdString(message->text);
+        }
+        showStatusMessage(tr("Opening FISSION Dialogue Studio for '%1'.").arg(QString::fromStdString(script->name)));
+        FissionDialogueEditorDialog dialog(*_activeProject, script->name, *programIndex, critterName, this);
+        dialog.exec();
         return;
     }
 

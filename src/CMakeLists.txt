@@ -196,6 +196,8 @@ set(GECK_APP_SOURCES
     ui/dialogs/DialogueScreenWidget.cpp
     ui/dialogs/DialogueEditorDialog.h
     ui/dialogs/DialogueEditorDialog.cpp
+    ui/dialogs/FissionDialogueEditorDialog.h
+    ui/dialogs/FissionDialogueEditorDialog.cpp
     ui/dialogs/BodyViewWidget.h
     ui/dialogs/BodyViewWidget.cpp
     ui/dialogs/JointMarksWidget.h

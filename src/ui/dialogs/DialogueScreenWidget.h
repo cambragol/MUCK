@@ -40,6 +40,8 @@ public:
     explicit DialogueScreenWidget(QWidget* parent = nullptr);
 
     void setArt(const QImage& screen, const Font& font, const QHash<QString, QColor>& colors);
+    /// Use a stylized built-in dialogue frame when target-specific screen art is unavailable.
+    void setFallbackPreview();
     void setBackdrop(const QImage& backdrop);
     /// The head's picture now (388 x 200, see-through around it), or none: then the critter's own picture.
     void setHeadFrame(const QImage& frame);
@@ -94,6 +96,7 @@ private:
     QList<QStringList> _optionLines;
     int _shown = 0;
     bool _replyOverflow = false;
+    bool _fallbackPreview = false;
     int _hover = -1;
 };
 

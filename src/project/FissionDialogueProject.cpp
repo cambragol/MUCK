@@ -195,7 +195,7 @@ std::optional<FissionDialogueProjectFiles> serializeFissionDialogueProject(
             messages.emplace(option.messageId, Msg::Message{ option.messageId, {}, option.text });
         }
     }
-    const std::string messagePath = "dialog/" + dialogue.scriptName + ".msg";
+    const std::string messagePath = "text/english/dialog/" + dialogue.scriptName + ".msg";
     const Msg messageFile(messagePath, std::move(messages));
 
     const auto startNode = std::find_if(dialogue.nodes.begin(), dialogue.nodes.end(), [&dialogue](const auto& node) {
