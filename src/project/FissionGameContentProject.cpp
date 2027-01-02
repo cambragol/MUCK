@@ -453,6 +453,9 @@ std::vector<FissionGameContentProjectIssue> validateFissionGameContentProject(
         if (head.goodFidgetCount < 0 || head.neutralFidgetCount < 0 || head.badFidgetCount < 0) {
             addIssue(issues, field + ".fidgets", "Head fidget counts cannot be negative");
         }
+        if (head.goodFidgetCount > 3 || head.neutralFidgetCount > 3 || head.badFidgetCount > 3) {
+            addIssue(issues, field + ".fidgets", "FISSION currently supports at most three fidgets per reaction group");
+        }
         if (!head.npcScript.empty()) {
             if (!validScriptBasename(head.npcScript)) {
                 addIssue(issues, field + ".npcScript", "NPC script names must be 1-13 ASCII letters, digits or underscores");

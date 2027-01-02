@@ -19,8 +19,6 @@ class QPushButton;
 class QTableWidget;
 class QTabWidget;
 
-namespace geck { class Settings; }
-
 namespace geck {
 namespace resource {
 class GameResources;
@@ -47,13 +45,11 @@ public:
 
     [[nodiscard]] bool changed() const noexcept { return _changed; }
 
-    /// Supply the same active-project services used by the Virtual File Browser. Required
-    /// for the source-aware FRM pickers on the NPC Presentation page.
-    void setResourceBrowserContext(
-        std::shared_ptr<Settings> settings,
+    /// Supply the active project resources and independently mounted reference resources
+    /// used by the compact FISSION art-set selectors on the NPC Presentation page.
+    void setMountedResourceContext(
         std::shared_ptr<resource::GameResources> activeResources,
-        resource::ExternalResourceSourceManager* externalSources,
-        std::vector<std::filesystem::path> baseGameDataPaths);
+        resource::ExternalResourceSourceManager* externalSources);
 
 private:
     struct GvarOption {
@@ -106,9 +102,7 @@ private:
     const project::Project& _project;
     resource::GameResources& _resources;
     std::shared_ptr<resource::GameResources> _resourcesShared;
-    std::shared_ptr<Settings> _settings;
     resource::ExternalResourceSourceManager* _externalResourceSources = nullptr;
-    std::vector<std::filesystem::path> _baseGameDataPaths;
     project::FissionGameContentProject _workingCopy;
     std::vector<GvarOption> _gvarOptions;
     QTabWidget* _tabs = nullptr;

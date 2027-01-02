@@ -551,6 +551,15 @@ TEST_CASE("FISSION game content generates native head and background registratio
     missingScript.isScriptAvailable = [](std::string_view) { return false; };
     CHECK_FALSE(serializeFissionGameContentProject(descriptor, content, missingScript, &error).has_value());
     CHECK(error.find("guardtalk") != std::string::npos);
+
+    auto excessiveFidgets = content;
+    excessiveFidgets.heads.front().goodFidgetCount = 4;
+    const auto fidgetIssues = validateFissionGameContentProject(descriptor, excessiveFidgets);
+    CHECK(std::any_of(fidgetIssues.begin(), fidgetIssues.end(), [](const auto& issue) {
+        return issue.field == "heads[0].fidgets" && issue.message.find("at most three") != std::string::npos;
+    }));
+    CHECK_FALSE(serializeFissionGameContentProject(descriptor, excessiveFidgets, resolver, &error).has_value());
+    CHECK(error.find("at most three") != std::string::npos);
 }
 
 TEST_CASE("FISSION game content store persists NPC head and background metadata", "[fission][game-content][store][npc-presentation]")

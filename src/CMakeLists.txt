@@ -566,6 +566,8 @@ add_library(gecko_resource STATIC
     fission/FissionProtoLoader.cpp
     fission/FissionArtRegistry.h
     fission/FissionArtRegistry.cpp
+    fission/FissionHeadArtSet.h
+    fission/FissionHeadArtSet.cpp
     fission/FissionMessageRegistry.h
     fission/FissionMessageRegistry.cpp
     fission/FissionGvarRegistry.h

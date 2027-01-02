@@ -3,13 +3,14 @@
 #include "project/Project.h"
 #include "resource/GameResources.h"
 #include "resource/ExternalResourceSourceManager.h"
-#include "ui/Settings.h"
 #include "ui/dialogs/FissionGameContentProjectDialog.h"
 
 #include <QApplication>
 #include <QDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QHeaderView>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -18,39 +19,52 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
-#include <QTreeView>
-#include <QAbstractItemModel>
-#include <QModelIndex>
-#include <QItemSelectionModel>
 #include <QSettings>
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 using namespace geck;
 
 namespace {
 
-QModelIndex findDisplayedFile(const QAbstractItemModel* model, const QString& text,
-    const QModelIndex& parent = QModelIndex())
+void writeTextFile(const std::filesystem::path& path, std::string_view contents)
 {
-    if (model == nullptr) {
-        return {};
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream output(path, std::ios::binary);
+    REQUIRE(output.is_open());
+    output << contents;
+}
+
+void writeHeadArtSet(const std::filesystem::path& headDirectory, std::string_view baseName,
+    const std::vector<std::string_view>& numberedFidgets = {})
+{
+    static constexpr std::array<std::string_view, 12> required = {
+        "gv", "gf0", "gn", "ng", "nf0", "nb", "bn", "bf0", "bv", "gp", "np", "bp"
+    };
+    std::filesystem::create_directories(headDirectory);
+    for (const auto suffix : required) {
+        writeTextFile(headDirectory / (std::string(baseName) + std::string(suffix) + ".frm"), "test FRM");
     }
-    for (int row = 0; row < model->rowCount(parent); ++row) {
-        const QModelIndex index = model->index(row, 0, parent);
-        if (index.data(Qt::DisplayRole).toString() == text) {
-            return index;
-        }
-        const QModelIndex nested = findDisplayedFile(model, text, index);
-        if (nested.isValid()) {
-            return nested;
-        }
+    for (const auto suffix : numberedFidgets) {
+        writeTextFile(headDirectory / (std::string(baseName) + std::string(suffix) + ".frm"), "test fidget FRM");
     }
-    return {};
+}
+
+int tableRowForName(const QTableWidget* table, const QString& name)
+{
+    if (table == nullptr) return -1;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const auto* item = table->item(row, 0);
+        if (item != nullptr && item->text() == name) return row;
+    }
+    return -1;
 }
 
 project::ProjectDescriptor makeDescriptor()
@@ -242,61 +256,50 @@ TEST_CASE("FISSION game content dialog retains symbolic Quest references and loc
     CHECK(gvarReferenceWasRetained);
 }
 
-TEST_CASE("FISSION NPC presentation manager registers talking heads in the shared project model",
+TEST_CASE("FISSION NPC presentation registers complete talking-head base-name sets",
     "[qt][project][fission][game-content][npc-presentation]")
 {
     QTemporaryDir temporary;
     REQUIRE(temporary.isValid());
-    const std::filesystem::path workspaceRoot =
-        std::filesystem::path(temporary.path().toStdString()) / "NpcPresentationProject";
+    const std::filesystem::path tempRoot(temporary.path().toStdString());
+    const std::filesystem::path workspaceRoot = tempRoot / "NpcPresentationProject";
     project::Project projectModel = project::Project::create(makeDescriptor(), workspaceRoot);
     std::string error;
     REQUIRE(projectModel.createWorkspace(&error));
 
-    project::FissionGameContentProject content;
-    const std::filesystem::path gameData =
-        std::filesystem::path(temporary.path().toStdString()) / "MountedGameData";
-    std::filesystem::create_directories(gameData / "art" / "backgrnd");
-    std::filesystem::create_directories(gameData / "art" / "heads");
-    std::filesystem::create_directories(workspaceRoot / "art" / "heads");
-    {
-        std::ofstream list(gameData / "art" / "backgrnd" / "backgrnd.lst");
-        REQUIRE(list.is_open());
-        list << "vault_default.frm\n";
+    const std::filesystem::path gameData = tempRoot / "MountedGameData";
+    writeTextFile(gameData / "art/heads/heads.lst", "vault_head\nincomplete_head\nsonora_head\n");
+    writeHeadArtSet(gameData / "art/heads", "incomplete_head");
+    std::filesystem::remove(gameData / "art/heads/incomplete_headgn.frm");
+    writeHeadArtSet(gameData / "art/heads", "sonora_head", { "gf1", "gf2", "nf1", "bf1" });
+    for (const auto suffix : { "gp", "np", "bp" }) {
+        std::filesystem::remove(gameData / "art/heads" / (std::string("sonora_head") + suffix + ".frm"));
     }
-    {
-        std::ofstream frm(gameData / "art" / "backgrnd" / "vault_default.frm", std::ios::binary);
-        REQUIRE(frm.is_open());
-        frm << "test background FRM";
-    }
-    {
-        std::ofstream frm(gameData / "art" / "heads" / "vault_head.frm", std::ios::binary);
-        REQUIRE(frm.is_open());
-        frm << "test head FRM";
-    }
-    {
-        std::ofstream frm(workspaceRoot / "art" / "heads" / "project_head.frm", std::ios::binary);
-        REQUIRE(frm.is_open());
-        frm << "project head FRM";
-    }
-    const std::filesystem::path externalRoot =
-        std::filesystem::path(temporary.path().toStdString()) / "OtherGameReference";
-    std::filesystem::create_directories(externalRoot / "art" / "heads");
-    {
-        std::ofstream frm(externalRoot / "art" / "heads" / "foreign_head.frm", std::ios::binary);
-        REQUIRE(frm.is_open());
-        frm << "foreign reference head FRM";
-    }
+    writeHeadArtSet(gameData / "art/heads", "vault_head",
+        { "gf1", "gf2", "gf3", "nf1", "nf2", "bf1", "bf7" });
+    writeTextFile(gameData / "art/backgrnd/backgrnd.lst", "vault_default.frm\n");
+    writeTextFile(gameData / "art/backgrnd/vault_default.frm", "background FRM");
+
+    // The project owns a second listed head. It is visible in this project's
+    // resource stack, but is not copied or adopted by registration.
+    writeHeadArtSet(workspaceRoot / "art/heads", "project_head");
+    writeTextFile(workspaceRoot / "art/heads/heads_game_content_ui_test.lst", "project_head,0,0,0\n");
+
+    const std::filesystem::path externalRoot = tempRoot / "OtherGameReference";
+    writeTextFile(externalRoot / "art/heads/heads.lst", "foreign_head\n");
+    writeHeadArtSet(externalRoot / "art/heads", "foreign_head", { "gf1", "nf1", "bf1" });
+
     auto resources = std::make_shared<resource::GameResources>();
     resources->files().addDataPath(gameData);
     resources->files().addDataPath(workspaceRoot);
-    auto settings = std::make_shared<Settings>();
     resource::ExternalResourceSourceManager externalSources;
     const auto externalMount = externalSources.mount(externalRoot, "other-game", "Other Game Reference", &error);
     REQUIRE(externalMount.has_value());
+
+    project::FissionGameContentProject content;
     FissionGameContentProjectDialog dialog(
         projectModel, content, *resources, FissionGameContentProjectDialog::Page::NpcPresentation);
-    dialog.setResourceBrowserContext(settings, resources, &externalSources, { gameData });
+    dialog.setMountedResourceContext(resources, &externalSources);
 
     auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("fissionGameContentTabs"));
     auto* headTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionHeadTable"));
@@ -310,183 +313,196 @@ TEST_CASE("FISSION NPC presentation manager registers talking heads in the share
     CHECK(tabs->currentIndex() == 3);
     CHECK(headTable->rowCount() == 0);
     CHECK(backgroundTable->rowCount() == 0);
+    CHECK(headTable->horizontalHeader()->sectionResizeMode(0) == QHeaderView::Interactive);
+    CHECK(headTable->horizontalHeader()->sectionResizeMode(7) == QHeaderView::Interactive);
+
+    QSettings settings;
+    const bool hadPreference = settings.contains(QStringLiteral("fileBrowser/projectOnly"));
+    const QVariant previousPreference = settings.value(QStringLiteral("fileBrowser/projectOnly"));
+    settings.setValue(QStringLiteral("fileBrowser/projectOnly"), true);
 
     bool observedPicker = false;
+    bool savedProjectOnlyPreferencePreserved = false;
+    bool projectAndTargetHeadsVisible = false;
+    bool foreignHeadExcluded = false;
+    bool incompleteHeadWasDisabled = false;
+    bool nonLipSyncHeadWasAvailable = false;
+    bool nonLipSyncStatusWasShown = false;
+    bool pickerColumnsWereResizable = false;
     bool selectedHeadWasReadOnly = false;
     bool vanillaBackgroundWasAvailable = false;
-    bool projectAndTargetScopeSelected = false;
-    bool projectAndTargetResourcesVisible = false;
-    bool externalReferenceExcluded = false;
-    bool savedProjectOnlyPreferencePreservedInPicker = false;
-    int headPickerAttempts = 0;
-    QTimer headAutomation;
-    headAutomation.setInterval(20);
-    QObject::connect(&headAutomation, &QTimer::timeout, &dialog, [&] {
+    bool fidgetCountsWereDerivedFromSet = false;
+    bool fullFrameSetWasShown = false;
+    int attempts = 0;
+    QTimer automation;
+    automation.setInterval(20);
+    QObject::connect(&automation, &QTimer::timeout, &dialog, [&] {
         QWidget* modal = QApplication::activeModalWidget();
-        if (modal == nullptr) {
-            if (headPickerAttempts++ > 200) headAutomation.stop();
-            return;
-        }
-        if (modal->objectName() == QStringLiteral("mountedFrmPickerDialog")) {
+        if (modal == nullptr) return;
+
+        if (modal->objectName() == QStringLiteral("fissionArtResourcePicker")) {
             observedPicker = true;
-            auto* tree = modal->findChild<QTreeView*>(QStringLiteral("fileBrowserResourcePickerTree"));
-            auto* model = tree ? tree->model() : nullptr;
-            auto* scope = modal->findChild<QComboBox*>(QStringLiteral("fileBrowserSourceScope"));
-            projectAndTargetScopeSelected = scope != nullptr
-                && scope->currentData().toString() == QStringLiteral("project-target");
-            savedProjectOnlyPreferencePreservedInPicker =
-                QSettings().value(QStringLiteral("fileBrowser/projectOnly"), false).toBool();
-            const auto matches = findDisplayedFile(model, QStringLiteral("vault_head.frm"));
-            const auto projectMatches = findDisplayedFile(model, QStringLiteral("project_head.frm"));
-            const auto externalMatches = findDisplayedFile(model, QStringLiteral("foreign_head.frm"));
-            projectAndTargetResourcesVisible = matches.isValid() && projectMatches.isValid();
-            externalReferenceExcluded = !externalMatches.isValid();
-            if (matches.isValid()) {
-                tree->setCurrentIndex(matches);
-                auto* select = modal->findChild<QPushButton*>(QStringLiteral("selectMountedFrmButton"));
-                if (select && select->isEnabled()) {
-                    QObject::connect(select, &QPushButton::clicked, &dialog, [&] {
-                        QTimer::singleShot(0, &dialog, [&] {
-                            QWidget* editor = QApplication::activeModalWidget();
-                            if (editor == nullptr || editor->objectName() != QStringLiteral("editFissionHeadDialog")) return;
-                            auto* name = editor->findChild<QLineEdit*>(QStringLiteral("fissionHeadAssetName"));
-                            auto* good = editor->findChild<QSpinBox*>(QStringLiteral("fissionHeadGoodFidgets"));
-                            auto* neutral = editor->findChild<QSpinBox*>(QStringLiteral("fissionHeadNeutralFidgets"));
-                            auto* bad = editor->findChild<QSpinBox*>(QStringLiteral("fissionHeadBadFidgets"));
-                            auto* background = editor->findChild<QComboBox*>(QStringLiteral("fissionHeadStaticBackground"));
-                            auto* buttons = editor->findChild<QDialogButtonBox*>();
-                            if (!name || !good || !neutral || !bad || !background || !buttons) return;
-                            selectedHeadWasReadOnly = name->isReadOnly()
-                                && name->text() == QStringLiteral("vault_head");
-                            vanillaBackgroundWasAvailable = background->findData(QStringLiteral("vault_default")) >= 0;
-                            good->setValue(3);
-                            neutral->setValue(2);
-                            bad->setValue(1);
-                            headAutomation.stop();
-                            buttons->button(QDialogButtonBox::Save)->click();
-                        });
-                    }, Qt::DirectConnection);
-                    select->click();
-                    return;
+            auto* table = modal->findChild<QTableWidget*>(QStringLiteral("fissionArtResourcePickerTable"));
+            auto* select = modal->findChild<QPushButton*>(QStringLiteral("selectFissionArtResourceButton"));
+            if (table == nullptr || select == nullptr) {
+                if (++attempts > 200) {
+                    modal->close();
+                    automation.stop();
                 }
+                return;
             }
-            if (++headPickerAttempts > 200) {
-                if (auto* buttons = modal->findChild<QDialogButtonBox*>()) {
-                    buttons->button(QDialogButtonBox::Cancel)->click();
-                }
-                headAutomation.stop();
+            savedProjectOnlyPreferencePreserved = settings.value(QStringLiteral("fileBrowser/projectOnly")).toBool();
+            pickerColumnsWereResizable = table->horizontalHeader()->sectionResizeMode(0) == QHeaderView::Interactive
+                && table->horizontalHeader()->sectionResizeMode(5) == QHeaderView::Interactive;
+            const int vaultRow = tableRowForName(table, QStringLiteral("vault_head"));
+            const int projectRow = tableRowForName(table, QStringLiteral("project_head"));
+            const int incompleteRow = tableRowForName(table, QStringLiteral("incomplete_head"));
+            const int sonoraRow = tableRowForName(table, QStringLiteral("sonora_head"));
+            const int foreignRow = tableRowForName(table, QStringLiteral("foreign_head"));
+            if (sonoraRow >= 0) {
+                auto* details = modal->findChild<QLabel*>(QStringLiteral("fissionArtResourceDetails"));
+                table->selectRow(sonoraRow);
+                nonLipSyncHeadWasAvailable = !table->item(sonoraRow, 5)->text().contains(QStringLiteral("incomplete"), Qt::CaseInsensitive)
+                    && select->isEnabled();
+                nonLipSyncStatusWasShown = details != nullptr
+                    && details->text().contains(QStringLiteral("No lip-sync"), Qt::CaseInsensitive);
+            }
+            projectAndTargetHeadsVisible = vaultRow >= 0 && projectRow >= 0;
+            foreignHeadExcluded = foreignRow < 0;
+            if (incompleteRow >= 0) {
+                table->selectRow(incompleteRow);
+                incompleteHeadWasDisabled = !select->isEnabled();
+            }
+            if (vaultRow >= 0) {
+                fullFrameSetWasShown = table->item(vaultRow, 5)->text().startsWith(QStringLiteral("19"));
+                table->selectRow(vaultRow);
+                select->click();
+            } else if (++attempts > 200) {
+                modal->close();
+                automation.stop();
             }
             return;
         }
-        if (++headPickerAttempts > 200) {
+
+        if (modal->objectName() == QStringLiteral("editFissionHeadDialog")) {
+            auto* name = modal->findChild<QLineEdit*>(QStringLiteral("fissionHeadAssetName"));
+            auto* good = modal->findChild<QSpinBox*>(QStringLiteral("fissionHeadGoodFidgets"));
+            auto* neutral = modal->findChild<QSpinBox*>(QStringLiteral("fissionHeadNeutralFidgets"));
+            auto* bad = modal->findChild<QSpinBox*>(QStringLiteral("fissionHeadBadFidgets"));
+            auto* background = modal->findChild<QComboBox*>(QStringLiteral("fissionHeadStaticBackground"));
+            auto* buttons = modal->findChild<QDialogButtonBox*>();
+            if (!name || !good || !neutral || !bad || !background || !buttons) {
+                if (++attempts > 200) {
+                    modal->close();
+                    automation.stop();
+                }
+                return;
+            }
+            selectedHeadWasReadOnly = name->isReadOnly() && name->text() == QStringLiteral("vault_head");
+            vanillaBackgroundWasAvailable = background->findData(QStringLiteral("vault_default")) >= 0;
+            fidgetCountsWereDerivedFromSet = good->value() == 3 && neutral->value() == 2 && bad->value() == 1;
+            buttons->button(QDialogButtonBox::Save)->click();
+            automation.stop();
+            return;
+        }
+
+        if (++attempts > 200) {
             if (auto* unexpected = qobject_cast<QDialog*>(modal)) unexpected->reject();
-            headAutomation.stop();
+            automation.stop();
         }
     });
-    QSettings fileBrowserSettings;
-    const QVariant previousProjectOnly = fileBrowserSettings.value(QStringLiteral("fileBrowser/projectOnly"));
-    const bool hadPreviousProjectOnly = fileBrowserSettings.contains(QStringLiteral("fileBrowser/projectOnly"));
-    fileBrowserSettings.setValue(QStringLiteral("fileBrowser/projectOnly"), true);
-    headAutomation.start();
+    automation.start();
     addHead->click();
-    headAutomation.stop();
-    if (hadPreviousProjectOnly) {
-        fileBrowserSettings.setValue(QStringLiteral("fileBrowser/projectOnly"), previousProjectOnly);
-    } else {
-        fileBrowserSettings.remove(QStringLiteral("fileBrowser/projectOnly"));
-    }
+    automation.stop();
 
-    CHECK(fileBrowserSettings.value(QStringLiteral("fileBrowser/projectOnly")).toBool() == (hadPreviousProjectOnly ? previousProjectOnly.toBool() : false));
+    if (hadPreference) settings.setValue(QStringLiteral("fileBrowser/projectOnly"), previousPreference);
+    else settings.remove(QStringLiteral("fileBrowser/projectOnly"));
+
+    CHECK(settings.value(QStringLiteral("fileBrowser/projectOnly")).toBool() == (hadPreference ? previousPreference.toBool() : false));
     CHECK(observedPicker);
-    CHECK(projectAndTargetScopeSelected);
-    CHECK(savedProjectOnlyPreferencePreservedInPicker);
-    CHECK(projectAndTargetResourcesVisible);
-    CHECK(externalReferenceExcluded);
+    CHECK(savedProjectOnlyPreferencePreserved);
+    CHECK(projectAndTargetHeadsVisible);
+    CHECK(foreignHeadExcluded);
+    CHECK(incompleteHeadWasDisabled);
+    CHECK(nonLipSyncHeadWasAvailable);
+    CHECK(nonLipSyncStatusWasShown);
+    CHECK(pickerColumnsWereResizable);
     CHECK(selectedHeadWasReadOnly);
     CHECK(vanillaBackgroundWasAvailable);
+    CHECK(fidgetCountsWereDerivedFromSet);
+    CHECK(fullFrameSetWasShown);
     REQUIRE(headTable->rowCount() == 1);
     CHECK(headTable->item(0, 0)->text() == QStringLiteral("vault_head"));
     CHECK(headTable->item(0, 2)->text() == QStringLiteral("3"));
     CHECK(headTable->item(0, 3)->text() == QStringLiteral("2"));
     CHECK(headTable->item(0, 4)->text() == QStringLiteral("1"));
+    const auto notCopied = projectModel.workspace().resolveContentPath("art/heads/vault_headgv.frm");
+    REQUIRE(notCopied.has_value());
+    CHECK_FALSE(std::filesystem::exists(*notCopied));
 
     auto* addBackground = dialog.findChild<QPushButton*>(QStringLiteral("addFissionBackgroundButton"));
     REQUIRE(addBackground != nullptr);
-    bool backgroundPickerObserved = false;
+    bool backgroundListPickerObserved = false;
     int backgroundAttempts = 0;
     QTimer backgroundAutomation;
     backgroundAutomation.setInterval(20);
     QObject::connect(&backgroundAutomation, &QTimer::timeout, &dialog, [&] {
         QWidget* modal = QApplication::activeModalWidget();
-        if (modal && modal->objectName() == QStringLiteral("mountedFrmPickerDialog")) {
-            backgroundPickerObserved = true;
-            auto* tree = modal->findChild<QTreeView*>(QStringLiteral("fileBrowserResourcePickerTree"));
-            auto* model = tree ? tree->model() : nullptr;
-            const auto matches = findDisplayedFile(model, QStringLiteral("vault_default.frm"));
-            if (matches.isValid()) {
-                tree->setCurrentIndex(matches);
-                auto* select = modal->findChild<QPushButton*>(QStringLiteral("selectMountedFrmButton"));
-                if (select && select->isEnabled()) {
-                    select->click();
-                    return;
-                }
-            }
+        if (modal == nullptr || modal->objectName() != QStringLiteral("fissionArtResourcePicker")) {
+            if (++backgroundAttempts > 200) backgroundAutomation.stop();
+            return;
+        }
+        backgroundListPickerObserved = true;
+        auto* table = modal->findChild<QTableWidget*>(QStringLiteral("fissionArtResourcePickerTable"));
+        auto* select = modal->findChild<QPushButton*>(QStringLiteral("selectFissionArtResourceButton"));
+        if (table == nullptr || select == nullptr) {
             if (++backgroundAttempts > 200) {
-                if (auto* buttons = modal->findChild<QDialogButtonBox*>()) {
-                    buttons->button(QDialogButtonBox::Cancel)->click();
-                }
+                modal->close();
                 backgroundAutomation.stop();
             }
-        } else if (backgroundTable->rowCount() == 1) {
+            return;
+        }
+        const int row = tableRowForName(table, QStringLiteral("vault_default"));
+        if (row >= 0) {
+            table->selectRow(row);
+            select->click();
             backgroundAutomation.stop();
         } else if (++backgroundAttempts > 200) {
-            if (auto* unexpected = qobject_cast<QDialog*>(modal)) unexpected->reject();
+            modal->close();
             backgroundAutomation.stop();
         }
     });
     backgroundAutomation.start();
     addBackground->click();
     backgroundAutomation.stop();
-    CHECK(backgroundPickerObserved);
+    CHECK(backgroundListPickerObserved);
     REQUIRE(backgroundTable->rowCount() == 1);
     CHECK(backgroundTable->item(0, 0)->text() == QStringLiteral("vault_default"));
 }
 
-TEST_CASE("FISSION NPC presentation imports mounted head art through the Virtual File Browser",
-    "[qt][project][fission][game-content][npc-presentation][vfb]")
+TEST_CASE("FISSION NPC presentation imports complete mounted head sets and single background FRMs",
+    "[qt][project][fission][game-content][npc-presentation][art-import]")
 {
     QTemporaryDir temporary;
     REQUIRE(temporary.isValid());
-    const std::filesystem::path workspaceRoot =
-        std::filesystem::path(temporary.path().toStdString()) / "NpcMountedImportProject";
+    const std::filesystem::path tempRoot(temporary.path().toStdString());
+    const std::filesystem::path workspaceRoot = tempRoot / "NpcMountedImportProject";
     project::Project projectModel = project::Project::create(makeDescriptor(), workspaceRoot);
     std::string error;
     REQUIRE(projectModel.createWorkspace(&error));
 
-    const std::filesystem::path targetRoot =
-        std::filesystem::path(temporary.path().toStdString()) / "TargetData";
+    const std::filesystem::path targetRoot = tempRoot / "TargetData";
     std::filesystem::create_directories(targetRoot);
-    const std::filesystem::path externalRoot =
-        std::filesystem::path(temporary.path().toStdString()) / "SonoraReference";
-    std::filesystem::create_directories(externalRoot / "art" / "heads");
-    std::filesystem::create_directories(externalRoot / "art" / "backgrnd");
-    const std::filesystem::path sourceFrm = externalRoot / "art" / "heads" / "foreign_head.frm";
-    const std::filesystem::path sourceBackground = externalRoot / "art" / "backgrnd" / "foreign_background.frm";
-    {
-        std::ofstream frm(sourceFrm, std::ios::binary);
-        REQUIRE(frm.is_open());
-        frm << "foreign head FRM bytes";
-    }
-    {
-        std::ofstream frm(sourceBackground, std::ios::binary);
-        REQUIRE(frm.is_open());
-        frm << "foreign background FRM bytes";
-    }
+    const std::filesystem::path externalRoot = tempRoot / "SonoraReference";
+    writeTextFile(externalRoot / "art/heads/heads.lst", "foreign_head\n");
+    writeHeadArtSet(externalRoot / "art/heads", "foreign_head",
+        { "gf1", "gf2", "gf3", "nf1", "nf2", "bf1", "bf7" });
+    writeTextFile(externalRoot / "art/backgrnd/backgrnd.lst", "foreign_background.frm\n");
+    writeTextFile(externalRoot / "art/backgrnd/foreign_background.frm", "foreign background FRM bytes");
 
     auto resources = std::make_shared<resource::GameResources>();
     resources->files().addDataPath(targetRoot);
     resources->files().addDataPath(workspaceRoot);
-    auto settings = std::make_shared<Settings>();
     resource::ExternalResourceSourceManager externalSources;
     const auto mounted = externalSources.mount(externalRoot, "sonora-test", "Sonora Reference", &error);
     REQUIRE(mounted.has_value());
@@ -494,107 +510,89 @@ TEST_CASE("FISSION NPC presentation imports mounted head art through the Virtual
     project::FissionGameContentProject content;
     FissionGameContentProjectDialog dialog(
         projectModel, content, *resources, FissionGameContentProjectDialog::Page::NpcPresentation);
-    dialog.setResourceBrowserContext(settings, resources, &externalSources, { targetRoot });
-    auto* importHead = dialog.findChild<QPushButton*>(QStringLiteral("importFissionHeadFrmButton"));
+    dialog.setMountedResourceContext(resources, &externalSources);
+    auto* importHead = dialog.findChild<QPushButton*>(QStringLiteral("importFissionHeadSetMountedButton"));
     auto* headTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionHeadTable"));
-    auto* importBackground = dialog.findChild<QPushButton*>(QStringLiteral("importFissionBackgroundFrmButton"));
+    auto* importBackground = dialog.findChild<QPushButton*>(QStringLiteral("importFissionBackgroundMountedButton"));
     auto* backgroundTable = dialog.findChild<QTableWidget*>(QStringLiteral("fissionBackgroundTable"));
     REQUIRE(importHead != nullptr);
     REQUIRE(headTable != nullptr);
     REQUIRE(importBackground != nullptr);
     REQUIRE(backgroundTable != nullptr);
 
-    bool importPickerObserved = false;
-    bool importButtonWasAvailable = false;
-    bool headImportScopeSelected = false;
-    int attempts = 0;
-    QTimer automation;
-    automation.setInterval(20);
-    QObject::connect(&automation, &QTimer::timeout, &dialog, [&] {
+    bool headSetPickerObserved = false;
+    bool externalHeadSetAvailable = false;
+    int headAttempts = 0;
+    QTimer headAutomation;
+    headAutomation.setInterval(20);
+    QObject::connect(&headAutomation, &QTimer::timeout, &dialog, [&] {
         QWidget* modal = QApplication::activeModalWidget();
-        if (modal && modal->objectName() == QStringLiteral("mountedFrmPickerDialog")) {
-            importPickerObserved = true;
-            auto* tree = modal->findChild<QTreeView*>(QStringLiteral("fileBrowserResourcePickerTree"));
-            auto* model = tree ? tree->model() : nullptr;
-            auto* scope = modal->findChild<QComboBox*>(QStringLiteral("fileBrowserSourceScope"));
-            headImportScopeSelected = scope != nullptr
-                && scope->currentData().toString() == QStringLiteral("all");
-            const auto matches = findDisplayedFile(model, QStringLiteral("foreign_head.frm"));
-            if (matches.isValid()) {
-                tree->setCurrentIndex(matches);
-                auto* import = modal->findChild<QPushButton*>(QStringLiteral("fileBrowserImportResourceButton"));
-                if (import && import->isEnabled()) {
-                    importButtonWasAvailable = true;
-                    import->click();
-                    return;
-                }
+        if (modal == nullptr || modal->objectName() != QStringLiteral("fissionArtResourcePicker")) {
+            if (++headAttempts > 200) headAutomation.stop();
+            return;
+        }
+        headSetPickerObserved = true;
+        auto* table = modal->findChild<QTableWidget*>(QStringLiteral("fissionArtResourcePickerTable"));
+        auto* select = modal->findChild<QPushButton*>(QStringLiteral("selectFissionArtResourceButton"));
+        if (!table || !select) {
+            if (++headAttempts > 200) {
+                modal->close();
+                headAutomation.stop();
             }
-            if (++attempts > 200) {
-                if (auto* buttons = modal->findChild<QDialogButtonBox*>()) {
-                    buttons->button(QDialogButtonBox::Cancel)->click();
-                }
-                automation.stop();
-            }
-        } else if (headTable->rowCount() == 1) {
-            automation.stop();
-        } else if (++attempts > 200) {
-            if (auto* unexpected = qobject_cast<QDialog*>(modal)) unexpected->reject();
-            automation.stop();
+            return;
+        }
+        const int row = tableRowForName(table, QStringLiteral("foreign_head"));
+        externalHeadSetAvailable = row >= 0
+            && table->item(row, 5)->text().startsWith(QStringLiteral("19"));
+        if (row >= 0) {
+            table->selectRow(row);
+            select->click();
+            headAutomation.stop();
+        } else if (++headAttempts > 200) {
+            modal->close();
+            headAutomation.stop();
         }
     });
-    automation.start();
+    headAutomation.start();
     importHead->click();
-    automation.stop();
+    headAutomation.stop();
 
-    const auto importedFrm = projectModel.workspace().resolveContentPath("art/heads/foreign_head.frm");
-    REQUIRE(importedFrm.has_value());
-    CHECK(std::filesystem::is_regular_file(*importedFrm));
-    CHECK(std::filesystem::is_regular_file(sourceFrm));
-    CHECK(importPickerObserved);
-    CHECK(importButtonWasAvailable);
-    CHECK(headImportScopeSelected);
+    CHECK(headSetPickerObserved);
+    CHECK(externalHeadSetAvailable);
     REQUIRE(headTable->rowCount() == 1);
     CHECK(headTable->item(0, 0)->text() == QStringLiteral("foreign_head"));
+    CHECK(headTable->item(0, 2)->text() == QStringLiteral("3"));
+    CHECK(headTable->item(0, 3)->text() == QStringLiteral("2"));
+    CHECK(headTable->item(0, 4)->text() == QStringLiteral("1"));
+    for (const auto suffix : { "gv", "gf0", "gn", "ng", "nf0", "nb", "bn", "bf0", "bv", "gp", "np", "bp", "gf1", "gf2", "gf3", "nf1", "nf2", "bf1", "bf7" }) {
+        const auto imported = projectModel.workspace().resolveContentPath(
+            std::string("art/heads/foreign_head") + suffix + ".frm");
+        REQUIRE(imported.has_value());
+        CHECK(std::filesystem::is_regular_file(*imported));
+    }
+    CHECK(std::filesystem::is_regular_file(externalRoot / "art/heads/foreign_headgv.frm"));
 
     bool backgroundPickerObserved = false;
-    bool backgroundImportButtonWasAvailable = false;
-    int backgroundAttempts = 0;
     QTimer backgroundAutomation;
     backgroundAutomation.setInterval(20);
     QObject::connect(&backgroundAutomation, &QTimer::timeout, &dialog, [&] {
         QWidget* modal = QApplication::activeModalWidget();
-        if (modal && modal->objectName() == QStringLiteral("mountedFrmPickerDialog")) {
-            backgroundPickerObserved = true;
-            auto* tree = modal->findChild<QTreeView*>(QStringLiteral("fileBrowserResourcePickerTree"));
-            auto* model = tree ? tree->model() : nullptr;
-            auto* scope = modal->findChild<QComboBox*>(QStringLiteral("fileBrowserSourceScope"));
-            if (scope && scope->currentData().toString() != QStringLiteral("all")) {
-                backgroundAutomation.stop();
-                if (auto* buttons = modal->findChild<QDialogButtonBox*>()) {
-                    buttons->button(QDialogButtonBox::Cancel)->click();
-                }
-                return;
-            }
-            const auto matches = findDisplayedFile(model, QStringLiteral("foreign_background.frm"));
-            if (matches.isValid()) {
-                tree->setCurrentIndex(matches);
-                auto* import = modal->findChild<QPushButton*>(QStringLiteral("fileBrowserImportResourceButton"));
-                if (import && import->isEnabled()) {
-                    backgroundImportButtonWasAvailable = true;
-                    import->click();
-                    return;
-                }
-            }
-            if (++backgroundAttempts > 200) {
-                if (auto* buttons = modal->findChild<QDialogButtonBox*>()) {
-                    buttons->button(QDialogButtonBox::Cancel)->click();
-                }
-                backgroundAutomation.stop();
-            }
-        } else if (backgroundTable->rowCount() == 1) {
+        if (modal == nullptr || modal->objectName() != QStringLiteral("fissionArtResourcePicker")) return;
+        backgroundPickerObserved = true;
+        auto* table = modal->findChild<QTableWidget*>(QStringLiteral("fissionArtResourcePickerTable"));
+        auto* select = modal->findChild<QPushButton*>(QStringLiteral("selectFissionArtResourceButton"));
+        if (!table || !select) {
+            modal->close();
             backgroundAutomation.stop();
-        } else if (++backgroundAttempts > 200) {
-            if (auto* unexpected = qobject_cast<QDialog*>(modal)) unexpected->reject();
+            return;
+        }
+        const int row = tableRowForName(table, QStringLiteral("foreign_background"));
+        if (row >= 0) {
+            table->selectRow(row);
+            select->click();
+            backgroundAutomation.stop();
+        } else {
+            modal->close();
             backgroundAutomation.stop();
         }
     });
@@ -602,12 +600,11 @@ TEST_CASE("FISSION NPC presentation imports mounted head art through the Virtual
     importBackground->click();
     backgroundAutomation.stop();
 
+    CHECK(backgroundPickerObserved);
+    REQUIRE(backgroundTable->rowCount() == 1);
+    CHECK(backgroundTable->item(0, 0)->text() == QStringLiteral("foreign_background"));
     const auto importedBackground = projectModel.workspace().resolveContentPath("art/backgrnd/foreign_background.frm");
     REQUIRE(importedBackground.has_value());
     CHECK(std::filesystem::is_regular_file(*importedBackground));
-    CHECK(std::filesystem::is_regular_file(sourceBackground));
-    CHECK(backgroundPickerObserved);
-    CHECK(backgroundImportButtonWasAvailable);
-    REQUIRE(backgroundTable->rowCount() == 1);
-    CHECK(backgroundTable->item(0, 0)->text() == QStringLiteral("foreign_background"));
+    CHECK(std::filesystem::is_regular_file(externalRoot / "art/backgrnd/foreign_background.frm"));
 }

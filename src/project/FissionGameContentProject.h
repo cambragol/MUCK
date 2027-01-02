@@ -52,8 +52,14 @@ struct FissionHolodiskDefinition {
     std::string body;
 };
 
-/// FISSION head registration metadata. The art asset itself lives at
-/// art/heads/<assetName>.frm; this record generates the mod-specific heads list.
+/// FISSION head registration metadata. The assetName is a base name in
+/// art/heads/heads.lst; its component FRMs use FISSION's animation suffixes:
+/// the standard transition/phoneme files gn, ng, nb, bn, gp, np and bp.
+/// The gv/bv extreme-reaction files are optional. Frame-zero fidget fallbacks
+/// are needed only for a reaction group with no numbered fidgets. Dialogue
+/// counts refer to consecutive fidget frames 1..3;
+/// imports preserve all numbered components supported by FISSION.
+/// This record generates the mod-specific heads list.
 /// npcScript is a scripts.lst basename, not a path or a compiled filename.
 /// backgroundGvar and staticBackground are symbolic authoring references; MUCK
 /// resolves them to FISSION's runtime indices when generating the list.

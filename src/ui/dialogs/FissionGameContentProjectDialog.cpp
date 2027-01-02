@@ -2,12 +2,11 @@
 
 #include "fission/FissionIds.h"
 #include "fission/FissionArtRegistry.h"
+#include "fission/FissionHeadArtSet.h"
 #include "fission/FissionGvarReferences.h"
 #include "project/FissionGameContentProjectStore.h"
 #include "resource/GameResources.h"
 #include "resource/ExternalResourceSourceManager.h"
-#include "ui/Settings.h"
-#include "ui/panels/FileBrowserPanel.h"
 #include "ui/theme/ThemeManager.h"
 #include "format/frm/Frm.h"
 #include "ui/QtDialogs.h"
@@ -15,11 +14,11 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QBrush>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QDir>
 #include <QHeaderView>
 #include <QImage>
 #include <QHBoxLayout>
@@ -28,20 +27,21 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPixmap>
-#include <QSplitter>
-#include <QTreeView>
-#include <QItemSelectionModel>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSize>
 #include <QSizePolicy>
 #include <QTabWidget>
+#include <QPalette>
+#include <QStringList>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <system_error>
 #include <cstdint>
 #include <limits>
@@ -563,240 +563,551 @@ std::vector<std::pair<std::string, int>> effectiveAreas(resource::GameResources&
     return result;
 }
 
-class MountedFrmPickerDialog final : public QDialog {
+struct ArtResourceChoice {
+    std::string assetName;
+    QString sourceLabel;
+    resource::GameResources* resources = nullptr;
+    std::vector<std::filesystem::path> resourcePaths;
+    fission::FissionHeadArtSet headSet;
+    bool headSetChoice = false;
+    bool selectable = true;
+    QString status;
+};
+
+std::vector<std::string> registeredArtNames(resource::GameResources& resources, std::string_view category)
+{
+    std::map<std::string, std::string> names;
+    for (const auto& entry : vanillaArtEntries(resources.files(), category)) {
+        if (project::isValidFissionArtAssetName(entry.first)) {
+            names.try_emplace(lowerAscii(entry.first), entry.first);
+        }
+    }
+
+    fission::FissionArtRegistry registry;
+    (void)registry.rebuild(resources.files());
+    const fission::ArtType type = category == "heads"
+        ? fission::ArtType::HEAD : fission::ArtType::BACKGROUND;
+    for (const auto& entry : registry.entriesForType(type)) {
+        if (project::isValidFissionArtAssetName(entry.assetBaseName)) {
+            names.try_emplace(lowerAscii(entry.assetBaseName), entry.assetBaseName);
+        }
+    }
+
+    std::vector<std::string> result;
+    result.reserve(names.size());
+    for (auto& [key, name] : names) {
+        (void)key;
+        result.push_back(std::move(name));
+    }
+    return result;
+}
+
+QString sourceLabelForPaths(resource::DataFileSystem& files,
+    const std::vector<std::filesystem::path>& paths, const QString& fallback = {})
+{
+    std::set<std::string> labels;
+    for (const auto& path : paths) {
+        const auto source = files.sourceInfo(path);
+        if (source && !source->displayLabel.empty()) {
+            labels.insert(source->displayLabel);
+        }
+    }
+    if (labels.empty()) return fallback.isEmpty() ? QObject::tr("Mounted resources") : fallback;
+    QStringList display;
+    for (const auto& label : labels) display.push_back(qString(label));
+    return display.join(QStringLiteral(" + "));
+}
+
+QString headArtSetStatus(const fission::FissionHeadArtSet& headSet)
+{
+    if (!headSet.complete()) {
+        QStringList missing;
+        for (const auto& suffix : headSet.missingRequiredSuffixes) {
+            missing.push_back(qString(suffix));
+        }
+        return QObject::tr("Incomplete: missing required %1").arg(missing.join(QStringLiteral(", ")));
+    }
+
+    QStringList notes;
+    if (!headSet.lipSyncAvailable) {
+        notes.push_back(QObject::tr("No lip-sync phoneme FRMs (gp, np, bp); use with unvoiced dialogue."));
+    }
+    if (!headSet.missingFidgetSuffixes.empty()) {
+        QStringList gaps;
+        for (const auto& suffix : headSet.missingFidgetSuffixes) gaps.push_back(qString(suffix));
+        notes.push_back(QObject::tr("Nonconsecutive optional fidget frame(s): %1. Runtime counts use the available consecutive prefix.")
+            .arg(gaps.join(QStringLiteral(", "))));
+    }
+    return notes.join(QStringLiteral("\n"));
+}
+
+std::vector<ArtResourceChoice> collectHeadArtChoices(
+    resource::GameResources& resources,
+    const QString& sourceOverride,
+    const std::set<std::string>& excludedNames)
+{
+    auto& files = resources.files();
+    const auto availableFrames = files.list("art/heads/*.frm");
+    std::vector<ArtResourceChoice> choices;
+    for (const std::string& name : registeredArtNames(resources, "heads")) {
+        fission::FissionHeadArtSet set = fission::collectFissionHeadArtSet(name, availableFrames);
+        if (set.framePaths.empty()) continue;
+
+        ArtResourceChoice choice;
+        choice.assetName = name;
+        choice.headSet = std::move(set);
+        choice.headSetChoice = true;
+        choice.resources = &resources;
+        choice.resourcePaths = choice.headSet.framePaths;
+        choice.sourceLabel = sourceOverride.isEmpty()
+            ? sourceLabelForPaths(files, choice.resourcePaths) : sourceOverride;
+        choice.selectable = choice.headSet.complete();
+        choice.status = headArtSetStatus(choice.headSet);
+        if (excludedNames.contains(lowerAscii(name))) {
+            choice.selectable = false;
+            choice.status = QObject::tr("Already registered in this project");
+        }
+        choices.push_back(std::move(choice));
+    }
+    return choices;
+}
+
+std::vector<ArtResourceChoice> collectBackgroundChoices(
+    resource::GameResources& resources,
+    const QString& sourceOverride,
+    const std::set<std::string>& excludedNames)
+{
+    auto& files = resources.files();
+    std::vector<ArtResourceChoice> choices;
+    for (const std::string& name : registeredArtNames(resources, "backgrnd")) {
+        const std::filesystem::path path = std::filesystem::path("art/backgrnd") / (name + ".frm");
+        if (!files.exists(path)) continue;
+        ArtResourceChoice choice;
+        choice.assetName = name;
+        choice.resources = &resources;
+        choice.resourcePaths.push_back(path);
+        choice.sourceLabel = sourceOverride.isEmpty()
+            ? sourceLabelForPaths(files, choice.resourcePaths) : sourceOverride;
+        if (excludedNames.contains(lowerAscii(name))) {
+            choice.selectable = false;
+            choice.status = QObject::tr("Already registered in this project");
+        }
+        choices.push_back(std::move(choice));
+    }
+    return choices;
+}
+
+std::vector<std::filesystem::path> diskFrmFiles(const std::filesystem::path& folder)
+{
+    std::vector<std::filesystem::path> result;
+    std::error_code ec;
+    const auto status = std::filesystem::symlink_status(folder, ec);
+    if (ec || status.type() != std::filesystem::file_type::directory) return result;
+    for (std::filesystem::directory_iterator it(folder, std::filesystem::directory_options::none, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const auto itemStatus = it->symlink_status(ec);
+        if (ec) break;
+        if (itemStatus.type() != std::filesystem::file_type::regular) continue;
+        if (lowerAscii(it->path().extension().string()) == ".frm") {
+            result.push_back(it->path());
+        }
+    }
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+std::vector<ArtResourceChoice> collectDiskHeadArtChoices(const std::filesystem::path& folder)
+{
+    const auto availableFrames = diskFrmFiles(folder);
+    const auto names = fission::discoverFissionHeadArtSetNames(availableFrames);
+    std::vector<ArtResourceChoice> choices;
+    for (const auto& name : names) {
+        ArtResourceChoice choice;
+        choice.assetName = name;
+        choice.headSet = fission::collectFissionHeadArtSet(name, availableFrames);
+        choice.headSetChoice = true;
+        choice.resourcePaths = choice.headSet.framePaths;
+        choice.sourceLabel = QObject::tr("Folder: %1").arg(QString::fromStdString(folder.filename().string()));
+        choice.selectable = choice.headSet.complete();
+        choice.status = headArtSetStatus(choice.headSet);
+        choices.push_back(std::move(choice));
+    }
+    return choices;
+}
+
+class FissionArtResourcePickerDialog final : public QDialog {
 public:
-    MountedFrmPickerDialog(
-        const project::Project& project,
-        std::shared_ptr<resource::GameResources> activeResources,
-        std::shared_ptr<Settings> settings,
-        resource::ExternalResourceSourceManager* externalSources,
-        const std::vector<std::filesystem::path>& baseGameDataPaths,
-        std::string category,
+    FissionArtResourcePickerDialog(
+        std::vector<ArtResourceChoice> choices,
+        bool headSetMode,
         bool importMode,
-        const std::vector<std::string>& excludedAssetNames,
         QWidget* parent)
         : QDialog(parent)
-        , _project(project)
-        , _activeResources(std::move(activeResources))
-        , _externalSources(externalSources)
-        , _category(std::move(category))
+        , _choices(std::move(choices))
+        , _headSetMode(headSetMode)
     {
-        setObjectName(QStringLiteral("mountedFrmPickerDialog"));
-        setWindowTitle(importMode
-            ? tr("Import %1 FRM from Mounted Resources").arg(qString(_category == "heads" ? "Talking Head" : "Dialogue Background"))
-            : tr("Select Existing %1 FRM").arg(qString(_category == "heads" ? "Talking Head" : "Dialogue Background")));
+        setObjectName(QStringLiteral("fissionArtResourcePicker"));
+        setWindowTitle(headSetMode
+            ? (importMode ? tr("Import Talking-Head Set") : tr("Select Existing Talking Head"))
+            : (importMode ? tr("Import Dialogue Background") : tr("Select Existing Dialogue Background")));
         setModal(true);
-        resize(1120, 720);
-        setMinimumSize(900, 560);
+        resize(680, 440);
+        setMinimumSize(560, 340);
 
         auto* layout = new QVBoxLayout(this);
-        auto* intro = new QLabel(importMode
-            ? tr("Choose a mounted FRM and explicitly import a copy into this project's art/%1 folder. The source resource is never modified. Mount additional reference sources in the main Virtual File Browser before opening this picker.").arg(qString(_category))
-            : tr("Choose an existing FRM from this project's resources or its Target & Dependencies. Registration does not copy or modify the resource."), this);
+        auto* intro = new QLabel(headSetMode
+            ? tr("Each row represents one FISSION talking-head art set. Incomplete sets are shown but cannot be selected. Choose the base name; MUCK handles its animation FRMs and fidget counts together.")
+            : tr("Select a registered dialogue background by its FISSION art name."), this);
         intro->setWordWrap(true);
         layout->addWidget(intro);
 
-        auto* splitter = new QSplitter(Qt::Horizontal, this);
-        _browser = new FileBrowserPanel(_activeResources, settings, splitter);
-        _browser->setObjectName(QStringLiteral("fissionMountedFrmVfb"));
-        _browser->setProjectContext(
-            _project.workspace().rootPath(),
-            _project.descriptor().dependencies,
-            _project.isFissionMod(),
-            baseGameDataPaths);
-        _browser->setResourcePickerMode(
-            QStringLiteral("art/%1").arg(qString(_category)),
-            importMode, importMode, excludedAssetNames);
-        _browser->setResourcePickerDestinationValidator([this](const std::filesystem::path& destination) {
-            return _project.workspace().isSafeContentPath(destination);
-        });
-        if (externalSources != nullptr) {
-            _browser->setExternalResourceSourceManager(externalSources);
-        } else {
-            _browser->refreshFileList();
-        }
-        _browser->setMinimumWidth(560);
-        _browser->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        splitter->addWidget(_browser);
+        _search = new QLineEdit(this);
+        _search->setObjectName(QStringLiteral("fissionArtResourceSearch"));
+        _search->setPlaceholderText(headSetMode ? tr("Search talking-head names...") : tr("Search background names..."));
+        layout->addWidget(_search);
 
-        auto* previewPanel = new QWidget(splitter);
-        auto* previewLayout = new QVBoxLayout(previewPanel);
-        auto* previewGroup = new QGroupBox(tr("FRM Preview"), previewPanel);
-        auto* previewGroupLayout = new QVBoxLayout(previewGroup);
-        _previewLabel = new QLabel(tr("Select an FRM to preview it."), previewGroup);
-        _previewLabel->setObjectName(QStringLiteral("mountedFrmPreview"));
-        _previewLabel->setAlignment(Qt::AlignCenter);
-        _previewLabel->setMinimumSize(280, 280);
-        _previewLabel->setStyleSheet(ui::theme::styles::previewArea());
-        _previewLabel->setScaledContents(false);
-        previewGroupLayout->addWidget(_previewLabel, 1);
-        previewLayout->addWidget(previewGroup, 1);
-        _sourceLabel = new QLabel(previewPanel);
-        _sourceLabel->setObjectName(QStringLiteral("mountedFrmSourceDetails"));
-        _sourceLabel->setWordWrap(true);
-        _sourceLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        previewLayout->addWidget(_sourceLabel);
-        previewPanel->setMinimumWidth(300);
-        splitter->addWidget(previewPanel);
-        splitter->setStretchFactor(0, 3);
-        splitter->setStretchFactor(1, 2);
-        layout->addWidget(splitter, 1);
+        _table = new QTableWidget(this);
+        _table->setObjectName(QStringLiteral("fissionArtResourcePickerTable"));
+        _table->setColumnCount(headSetMode ? 6 : 3);
+        _table->setHorizontalHeaderLabels(headSetMode
+            ? QStringList{ tr("Head"), tr("Source"), tr("Good fidgets"), tr("Neutral fidgets"), tr("Bad fidgets"), tr("FRMs") }
+            : QStringList{ tr("Background"), tr("Source"), tr("Resource") });
+        auto* pickerHeader = _table->horizontalHeader();
+        pickerHeader->setSectionResizeMode(QHeaderView::Interactive);
+        pickerHeader->setStretchLastSection(false);
+        if (headSetMode) {
+            _table->setColumnWidth(0, 150);
+            _table->setColumnWidth(1, 190);
+            _table->setColumnWidth(2, 90);
+            _table->setColumnWidth(3, 100);
+            _table->setColumnWidth(4, 80);
+            _table->setColumnWidth(5, 65);
+        } else {
+            _table->setColumnWidth(0, 180);
+            _table->setColumnWidth(1, 190);
+            _table->setColumnWidth(2, 180);
+        }
+        _table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        _table->setSelectionMode(QAbstractItemView::SingleSelection);
+        _table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        _table->setAlternatingRowColors(true);
+        _table->setRowCount(static_cast<int>(_choices.size()));
+        for (std::size_t index = 0; index < _choices.size(); ++index) {
+            const auto& choice = _choices[index];
+            const int row = static_cast<int>(index);
+            auto* name = makeReadOnlyItem(qString(choice.assetName));
+            name->setData(Qt::UserRole, static_cast<qulonglong>(index));
+            _table->setItem(row, 0, name);
+            _table->setItem(row, 1, makeReadOnlyItem(choice.sourceLabel));
+            if (headSetMode) {
+                _table->setItem(row, 2, makeReadOnlyItem(QString::number(choice.headSet.goodFidgetCount)));
+                _table->setItem(row, 3, makeReadOnlyItem(QString::number(choice.headSet.neutralFidgetCount)));
+                _table->setItem(row, 4, makeReadOnlyItem(QString::number(choice.headSet.badFidgetCount)));
+                _table->setItem(row, 5, makeReadOnlyItem(tr("%1%2")
+                    .arg(static_cast<qulonglong>(choice.headSet.framePaths.size()))
+                    .arg(choice.headSet.complete() ? QString() : tr(" (incomplete)"))));
+            } else {
+                _table->setItem(row, 2, makeReadOnlyItem(qString(choice.resourcePaths.front().generic_string())));
+            }
+            if (!choice.selectable) {
+                for (int column = 0; column < _table->columnCount(); ++column) {
+                    _table->item(row, column)->setForeground(QBrush(palette().brush(QPalette::Disabled, QPalette::Text)));
+                }
+            }
+        }
+        layout->addWidget(_table, 1);
+
+        _details = new QLabel(tr("Select an available resource."), this);
+        _details->setObjectName(QStringLiteral("fissionArtResourceDetails"));
+        _details->setWordWrap(true);
+        layout->addWidget(_details);
 
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-        if (!importMode) {
-            _selectButton = buttons->addButton(tr("Select"), QDialogButtonBox::AcceptRole);
-            _selectButton->setObjectName(QStringLiteral("selectMountedFrmButton"));
-            _selectButton->setEnabled(false);
-            connect(_selectButton, &QPushButton::clicked, this, [this] { selectCurrentResource(); });
-        }
+        _selectButton = buttons->addButton(headSetMode
+            ? (importMode ? tr("Import Head Set") : tr("Register Head"))
+            : (importMode ? tr("Import Background") : tr("Register Background")), QDialogButtonBox::AcceptRole);
+        _selectButton->setObjectName(QStringLiteral("selectFissionArtResourceButton"));
+        _selectButton->setEnabled(false);
+        connect(_selectButton, &QPushButton::clicked, this, [this] {
+            const auto selected = selectedIndex();
+            if (selected && _choices[*selected].selectable) accept();
+        });
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         layout->addWidget(buttons);
 
-        connect(_browser, &FileBrowserPanel::fileSelected, this, [this](const QString&) {
-            updatePreview();
+        connect(_search, &QLineEdit::textChanged, this, [this](const QString& text) { filterRows(text); });
+        connect(_table, &QTableWidget::itemSelectionChanged, this, [this] { updateDetails(); });
+        connect(_table, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+            if (row >= 0 && row < _table->rowCount()) {
+                _table->selectRow(row);
+                const auto selected = selectedIndex();
+                if (selected && _choices[*selected].selectable) accept();
+            }
         });
-        connect(_browser, &FileBrowserPanel::projectResourceImported, this,
-            [this](const QString& relativePath) { importedResourceReady(relativePath); });
-
-        if (auto* tree = _browser->findChild<QTreeView*>(QStringLiteral("fileBrowserResourcePickerTree"))) {
-            connect(tree->selectionModel(), &QItemSelectionModel::currentChanged, this,
-                [this](const QModelIndex&, const QModelIndex&) { updateSelectionState(); });
-        }
+        if (_table->rowCount() > 0) _table->selectRow(0);
+        updateDetails();
     }
 
-    [[nodiscard]] std::optional<std::string> selectedAssetName() const
+    [[nodiscard]] std::optional<ArtResourceChoice> selectedChoice() const
     {
-        return _selectedAssetName.empty() ? std::nullopt : std::optional<std::string>(_selectedAssetName);
+        const auto index = selectedIndex();
+        if (!index || !_choices[*index].selectable) return std::nullopt;
+        return _choices[*index];
     }
 
 private:
-    void updateSelectionState()
+    [[nodiscard]] std::optional<std::size_t> selectedIndex() const
     {
-        const auto entry = _browser->selectedResourceEntry();
-        if (_selectButton != nullptr) {
-            _selectButton->setEnabled(entry.has_value());
-        }
-        updatePreview();
+        const int row = _table->currentRow();
+        if (row < 0 || row >= _table->rowCount() || _table->isRowHidden(row)) return std::nullopt;
+        const qulonglong value = _table->item(row, 0)->data(Qt::UserRole).toULongLong();
+        return value < _choices.size() ? std::optional<std::size_t>(static_cast<std::size_t>(value)) : std::nullopt;
     }
 
-    void updatePreview()
+    void filterRows(const QString& filter)
     {
-        const auto entry = _browser->selectedResourceEntry();
-        if (!entry) {
-            _previewLabel->setPixmap(QPixmap());
-            _previewLabel->setText(tr("Select an FRM to preview it."));
-            _sourceLabel->clear();
+        for (int row = 0; row < _table->rowCount(); ++row) {
+            const bool match = _table->item(row, 0)->text().contains(filter, Qt::CaseInsensitive)
+                || _table->item(row, 1)->text().contains(filter, Qt::CaseInsensitive);
+            _table->setRowHidden(row, !match);
+        }
+        if (_table->currentRow() >= 0 && _table->isRowHidden(_table->currentRow())) {
+            _table->clearSelection();
+        }
+        updateDetails();
+    }
+
+    void updateDetails()
+    {
+        const auto selected = selectedIndex();
+        if (!selected) {
+            _details->setText(tr("No matching resource is selected."));
+            _selectButton->setEnabled(false);
             return;
         }
-
-        resource::GameResources* owner = nullptr;
-        if (entry->external) {
-            owner = _externalSources != nullptr
-                ? _externalSources->resources(entry->externalSourceId.toStdString()) : nullptr;
+        const auto& choice = _choices[*selected];
+        if (_headSetMode) {
+            QStringList files;
+            for (const auto& path : choice.headSet.framePaths) files.push_back(qString(path.filename().string()));
+            QString summary = tr("%1\n%2 FRM component(s): %3")
+                .arg(choice.sourceLabel)
+                .arg(static_cast<qulonglong>(choice.headSet.framePaths.size()))
+                .arg(files.join(QStringLiteral(", ")));
+            if (!choice.headSet.extraFidgetSuffixes.empty()) {
+                QStringList extra;
+                for (const auto& suffix : choice.headSet.extraFidgetSuffixes) extra.push_back(qString(suffix));
+                summary += tr("\nAdditional fidget frames beyond the engine's standard three: %1")
+                    .arg(extra.join(QStringLiteral(", ")));
+            }
+            if (!choice.status.isEmpty()) summary += QStringLiteral("\n") + choice.status;
+            _details->setText(summary);
         } else {
-            owner = _activeResources.get();
+            _details->setText(choice.sourceLabel + QStringLiteral("\n") + qString(choice.resourcePaths.front().generic_string()));
         }
-        _sourceLabel->setText(tr("%1\n%2")
-            .arg(entry->source, entry->resourcePath));
-        _previewLabel->setPixmap(QPixmap());
-        _previewLabel->setText(tr("Preview unavailable"));
-        if (owner == nullptr) {
-            return;
-        }
-
-        try {
-            const std::string resourcePath = entry->resourcePath.toStdString();
-            const auto& texture = owner->textures().get(resourcePath);
-            const auto image = texture.copyToImage();
-            QImage preview(image.getPixelsPtr(), static_cast<int>(image.getSize().x),
-                static_cast<int>(image.getSize().y), QImage::Format_RGBA8888);
-            preview = preview.copy();
-
-            try {
-                const auto frm = owner->repository().load<Frm>(resourcePath);
-                if (frm && !frm->directions().empty() && !frm->directions()[0].frames().empty()) {
-                    const auto& firstFrame = frm->directions()[0].frames()[0];
-                    const int width = static_cast<int>(firstFrame.width());
-                    const int height = static_cast<int>(firstFrame.height());
-                    if (width > 0 && height > 0 && width <= preview.width() && height <= preview.height()) {
-                        preview = preview.copy(0, 0, width, height);
-                    }
-                }
-            } catch (const std::exception&) {
-                // A simple one-frame FRM can still be previewed from its decoded texture.
-            }
-
-            QPixmap pixmap = QPixmap::fromImage(preview);
-            if (!pixmap.isNull()) {
-                _previewLabel->setPixmap(pixmap.scaled(
-                    _previewLabel->size().expandedTo(QSize(200, 200)),
-                    Qt::KeepAspectRatio, Qt::SmoothTransformation));
-                _previewLabel->setText(QString());
-            }
-        } catch (const std::exception& e) {
-            spdlog::debug("MountedFrmPickerDialog: could not preview {}: {}",
-                entry->resourcePath.toStdString(), e.what());
-        }
+        _selectButton->setEnabled(choice.selectable);
     }
 
-    void selectCurrentResource()
-    {
-        const auto entry = _browser->selectedResourceEntry();
-        if (!entry) {
-            return;
-        }
-        const std::string assetName = std::filesystem::path(entry->resourcePath.toStdString()).stem().string();
-        if (!project::isValidFissionArtAssetName(assetName)) {
-            _sourceLabel->setText(tr("The selected filename is not a valid FISSION art asset name."));
-            return;
-        }
-        _selectedAssetName = assetName;
-        accept();
-    }
-
-    void importedResourceReady(const QString& relativePath)
-    {
-        const std::filesystem::path relative(relativePath.toStdString());
-        const std::string expectedParent = "art/" + _category;
-        const std::string extension = lowerAscii(relative.extension().string());
-        const std::string assetName = relative.stem().string();
-        const bool safePath = !relative.is_absolute() && relative.parent_path().generic_string() == expectedParent
-            && extension == ".frm" && project::isValidFissionArtAssetName(assetName);
-        if (!safePath) {
-            rollbackImportedPath(relativePath);
-            QMessageBox::warning(this, tr("Invalid Imported FRM"),
-                tr("The selected resource must be a direct-child FRM with a valid FISSION asset name."));
-            return;
-        }
-        _selectedAssetName = assetName;
-        accept();
-    }
-
-    void rollbackImportedPath(const QString& relativePath)
-    {
-        const auto destination = _project.workspace().resolveContentPath(relativePath.toStdString());
-        if (destination && _project.workspace().isSafeContentPath(*destination)) {
-            std::error_code ec;
-            std::filesystem::remove(*destination, ec);
-            _activeResources->files().refresh();
-        }
-    }
-
-    const project::Project& _project;
-    std::shared_ptr<resource::GameResources> _activeResources;
-    resource::ExternalResourceSourceManager* _externalSources = nullptr;
-    std::string _category;
-    FileBrowserPanel* _browser = nullptr;
-    QLabel* _previewLabel = nullptr;
-    QLabel* _sourceLabel = nullptr;
+    std::vector<ArtResourceChoice> _choices;
+    bool _headSetMode = false;
+    QLineEdit* _search = nullptr;
+    QTableWidget* _table = nullptr;
+    QLabel* _details = nullptr;
     QPushButton* _selectButton = nullptr;
-    std::string _selectedAssetName;
 };
+
+bool importResourceBytesIntoProject(
+    const project::Project& project,
+    resource::DataFileSystem& sourceFiles,
+    const std::filesystem::path& sourcePath,
+    std::string_view relativePath,
+    std::string* error)
+{
+    const auto bytes = sourceFiles.readRawBytes(sourcePath);
+    if (!bytes) {
+        if (error) *error = "The selected mounted resource could not be read";
+        return false;
+    }
+    const auto destination = project.workspace().resolveContentPath(relativePath);
+    if (!destination || !project.workspace().isSafeContentPath(*destination)) {
+        if (error) *error = "The destination is not a safe project-content path";
+        return false;
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(*destination, ec) || ec) {
+        if (error) *error = "A project destination already exists; MUCK will not overwrite it";
+        return false;
+    }
+    std::filesystem::create_directories(destination->parent_path(), ec);
+    if (ec || !project.workspace().isSafeContentPath(*destination)) {
+        if (error) *error = "Could not create a safe project destination directory";
+        return false;
+    }
+    std::ofstream output(*destination, std::ios::binary | std::ios::out);
+    if (!output) {
+        if (error) *error = "Could not create the project resource destination";
+        return false;
+    }
+    output.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+    output.close();
+    if (!output) {
+        std::filesystem::remove(*destination, ec);
+        if (error) *error = "Could not write the imported project resource";
+        return false;
+    }
+    if (error) error->clear();
+    return true;
+}
+
+bool importHeadArtSetIntoProject(
+    const project::Project& project,
+    const ArtResourceChoice& choice,
+    std::string* error)
+{
+    if (!choice.headSetChoice || !choice.headSet.complete() || choice.resources == nullptr) {
+        if (error) *error = "The selected talking-head art set is incomplete or has no mounted source";
+        return false;
+    }
+
+    struct PendingFile {
+        std::filesystem::path destination;
+        std::vector<std::uint8_t> bytes;
+    };
+    std::vector<PendingFile> pending;
+    pending.reserve(choice.headSet.framePaths.size());
+    for (const auto& sourcePath : choice.headSet.framePaths) {
+        const std::string relative = "art/heads/" + sourcePath.filename().string();
+        const auto destination = project.workspace().resolveContentPath(relative);
+        if (!destination || !project.workspace().isSafeContentPath(*destination)) {
+            if (error) *error = "A talking-head destination is not a safe project-content path";
+            return false;
+        }
+        std::error_code ec;
+        if (std::filesystem::exists(*destination, ec) || ec) {
+            if (error) *error = "At least one talking-head FRM already exists in the project; no files were imported";
+            return false;
+        }
+        const auto bytes = choice.resources->files().readRawBytes(sourcePath);
+        if (!bytes) {
+            if (error) *error = "A talking-head component could not be read from its mounted source";
+            return false;
+        }
+        pending.push_back({ *destination, *bytes });
+    }
+
+    if (pending.empty()) {
+        if (error) *error = "The selected talking-head set contains no component FRMs";
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(pending.front().destination.parent_path(), ec);
+    if (ec || !project.workspace().isSafeContentPath(pending.front().destination)) {
+        if (error) *error = "Could not create a safe project talking-head directory";
+        return false;
+    }
+    std::vector<std::filesystem::path> written;
+    for (const auto& file : pending) {
+        if (!project.workspace().isSafeContentPath(file.destination)
+            || std::filesystem::exists(file.destination, ec) || ec) {
+            for (const auto& path : written) std::filesystem::remove(path, ec);
+            if (error) *error = "The project talking-head destination became unsafe or appeared during import";
+            return false;
+        }
+        std::ofstream output(file.destination, std::ios::binary | std::ios::out);
+        if (!output) {
+            for (const auto& path : written) std::filesystem::remove(path, ec);
+            if (error) *error = "Could not create one of the project talking-head FRMs";
+            return false;
+        }
+        output.write(reinterpret_cast<const char*>(file.bytes.data()), static_cast<std::streamsize>(file.bytes.size()));
+        output.close();
+        if (!output) {
+            std::filesystem::remove(file.destination, ec);
+            for (const auto& path : written) std::filesystem::remove(path, ec);
+            if (error) *error = "Could not write one of the project talking-head FRMs";
+            return false;
+        }
+        written.push_back(file.destination);
+    }
+    if (error) error->clear();
+    return true;
+}
+
+bool importHeadArtSetFromDisk(
+    const project::Project& project,
+    const ArtResourceChoice& choice,
+    std::string* error)
+{
+    if (!choice.headSetChoice || !choice.headSet.complete() || choice.resources != nullptr) {
+        if (error) *error = "The selected disk talking-head set is incomplete";
+        return false;
+    }
+    struct PendingFile { std::filesystem::path destination; std::vector<std::uint8_t> bytes; };
+    std::vector<PendingFile> pending;
+    for (const auto& sourcePath : choice.headSet.framePaths) {
+        std::error_code ec;
+        const auto sourceStatus = std::filesystem::symlink_status(sourcePath, ec);
+        if (ec || sourceStatus.type() != std::filesystem::file_type::regular) {
+            if (error) *error = "Every talking-head component must be a regular file, not a symbolic link";
+            return false;
+        }
+        std::ifstream input(sourcePath, std::ios::binary);
+        if (!input) {
+            if (error) *error = "Could not read a talking-head component from disk";
+            return false;
+        }
+        std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        const auto destination = project.workspace().resolveContentPath("art/heads/" + sourcePath.filename().string());
+        if (!destination || !project.workspace().isSafeContentPath(*destination)
+            || std::filesystem::exists(*destination, ec) || ec) {
+            if (error) *error = "A talking-head destination already exists or is not safe; no files were imported";
+            return false;
+        }
+        pending.push_back({ *destination, std::move(bytes) });
+    }
+    if (pending.empty()) {
+        if (error) *error = "The selected disk talking-head set contains no component FRMs";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(pending.front().destination.parent_path(), ec);
+    if (ec || !project.workspace().isSafeContentPath(pending.front().destination)) {
+        if (error) *error = "Could not create a safe project talking-head directory";
+        return false;
+    }
+    std::vector<std::filesystem::path> written;
+    for (const auto& file : pending) {
+        if (!project.workspace().isSafeContentPath(file.destination)
+            || std::filesystem::exists(file.destination, ec) || ec) {
+            for (const auto& path : written) std::filesystem::remove(path, ec);
+            if (error) *error = "A project talking-head destination became unsafe or appeared during import";
+            return false;
+        }
+        std::ofstream output(file.destination, std::ios::binary | std::ios::out);
+        if (!output) {
+            for (const auto& path : written) std::filesystem::remove(path, ec);
+            if (error) *error = "Could not create one of the project talking-head FRMs";
+            return false;
+        }
+        output.write(reinterpret_cast<const char*>(file.bytes.data()), static_cast<std::streamsize>(file.bytes.size()));
+        output.close();
+        if (!output) {
+            std::filesystem::remove(file.destination, ec);
+            for (const auto& path : written) std::filesystem::remove(path, ec);
+            if (error) *error = "Could not write one of the project talking-head FRMs";
+            return false;
+        }
+        written.push_back(file.destination);
+    }
+    if (error) error->clear();
+    return true;
+}
 
 class EditFissionHeadDialog final : public QDialog {
 public:
     EditFissionHeadDialog(
         const std::string& selectedAssetName,
+        const fission::FissionHeadArtSet* availableArtSet,
         const project::FissionHeadDefinition* definition,
         const std::vector<std::tuple<project::FissionGvarReference, int, QString>>& gvars,
         const std::vector<fission::FissionScriptEntry>& scripts,
@@ -818,20 +1129,29 @@ public:
         _assetName->setMaxLength(31);
         _assetName->setReadOnly(true);
         _assetName->setText(QString::fromStdString(selectedAssetName));
-        _assetName->setToolTip(tr("Selected from the Virtual File Browser. Choose a different resource using Register Existing Head."));
+        _assetName->setToolTip(tr("Selected from the available Project + Target & Dependencies talking-head sets."));
         form->addRow(tr("Selected head asset:"), _assetName);
 
+        const int availableGood = availableArtSet != nullptr ? availableArtSet->goodFidgetCount : 0;
+        const int availableNeutral = availableArtSet != nullptr ? availableArtSet->neutralFidgetCount : 0;
+        const int availableBad = availableArtSet != nullptr ? availableArtSet->badFidgetCount : 0;
         _good = new QSpinBox(this);
         _good->setObjectName(QStringLiteral("fissionHeadGoodFidgets"));
-        _good->setRange(0, 1000000);
+        _good->setRange(0, availableGood);
+        _good->setValue(std::clamp(definition != nullptr ? definition->goodFidgetCount : availableGood, 0, availableGood));
+        _good->setToolTip(tr("FISSION uses numbered files gf1, gf2 and gf3."));
         form->addRow(tr("Good fidget count:"), _good);
         _neutral = new QSpinBox(this);
         _neutral->setObjectName(QStringLiteral("fissionHeadNeutralFidgets"));
-        _neutral->setRange(0, 1000000);
+        _neutral->setRange(0, availableNeutral);
+        _neutral->setValue(std::clamp(definition != nullptr ? definition->neutralFidgetCount : availableNeutral, 0, availableNeutral));
+        _neutral->setToolTip(tr("FISSION uses numbered files nf1, nf2 and nf3."));
         form->addRow(tr("Neutral fidget count:"), _neutral);
         _bad = new QSpinBox(this);
         _bad->setObjectName(QStringLiteral("fissionHeadBadFidgets"));
-        _bad->setRange(0, 1000000);
+        _bad->setRange(0, availableBad);
+        _bad->setValue(std::clamp(definition != nullptr ? definition->badFidgetCount : availableBad, 0, availableBad));
+        _bad->setToolTip(tr("FISSION uses numbered files bf1, bf2 and bf3."));
         form->addRow(tr("Bad fidget count:"), _bad);
 
         _script = new QComboBox(this);
@@ -862,9 +1182,19 @@ public:
         layout->addLayout(form);
 
         auto* note = new QLabel(
-            tr("Head registrations use FISSION's native heads_<mod>.lst format. A dynamic or static "
-               "background is applied only when an NPC script is associated with this head. "
-               "The selected script must already be registered and compiled."), this);
+            availableArtSet != nullptr
+                ? tr("Selected head set: %1 FRM components. The standard reaction transitions (gn, ng, nb, bn) are required. "
+                     "Phoneme files (gp, np, bp) must either all be present for lip-sync or all be absent for heads used with unvoiced dialogue. "
+                     "The gv/bv extreme-reaction transitions are optional. A frame-zero fidget is needed only when its group has no numbered fidgets; "
+                     "otherwise runtime counts use the consecutive files 1-3 (gf1-gf3, nf1-nf3, bf1-bf3). "
+                     "Additional numbered frames 4-7 are retained when present.")
+                    .arg(static_cast<qulonglong>(availableArtSet->framePaths.size()))
+                : tr("Head registrations use FISSION's native heads_<mod>.lst format. Standard reaction transitions are required. Phoneme files gp/np/bp must all be present or all absent; all absent is supported for unvoiced dialogue. gv/bv are optional. Frame-zero fidgets are needed only for groups with no numbered fidgets."), this);
+        if (definition != nullptr && (definition->goodFidgetCount > availableGood
+            || definition->neutralFidgetCount > availableNeutral || definition->badFidgetCount > availableBad)) {
+            note->setText(note->text() + QStringLiteral("\n")
+                + tr("One or more saved fidget counts exceeded the available numbered FRMs and have been reduced. Review them before saving."));
+        }
         note->setWordWrap(true);
         layout->addWidget(note);
 
@@ -890,9 +1220,6 @@ public:
         layout->addWidget(buttons);
 
         if (definition != nullptr) {
-            _good->setValue(definition->goodFidgetCount);
-            _neutral->setValue(definition->neutralFidgetCount);
-            _bad->setValue(definition->badFidgetCount);
             int scriptIndex = _script->findData(QString::fromStdString(definition->npcScript));
             if (scriptIndex < 0 && !definition->npcScript.empty()) {
                 _script->addItem(tr("Unresolved script: %1").arg(QString::fromStdString(definition->npcScript)),
@@ -1238,10 +1565,17 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     _headTable->setColumnCount(8);
     _headTable->setHorizontalHeaderLabels({ tr("Head"), tr("Art Index"), tr("Good"), tr("Neutral"),
         tr("Bad"), tr("NPC Script"), tr("Background GVAR"), tr("Static Background") });
-    for (int column = 0; column < 7; ++column) {
-        _headTable->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
-    }
-    _headTable->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
+    auto* headHeader = _headTable->horizontalHeader();
+    headHeader->setSectionResizeMode(QHeaderView::Interactive);
+    headHeader->setStretchLastSection(false);
+    _headTable->setColumnWidth(0, 130);
+    _headTable->setColumnWidth(1, 75);
+    _headTable->setColumnWidth(2, 55);
+    _headTable->setColumnWidth(3, 70);
+    _headTable->setColumnWidth(4, 55);
+    _headTable->setColumnWidth(5, 130);
+    _headTable->setColumnWidth(6, 145);
+    _headTable->setColumnWidth(7, 180);
     _headTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     _headTable->setSelectionMode(QAbstractItemView::SingleSelection);
     _headTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1262,12 +1596,12 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     _removeHeadButton->setEnabled(false);
     connect(_removeHeadButton, &QPushButton::clicked, this, [this] { removeHead(); });
     headActions->addWidget(_removeHeadButton);
-    auto* importHeadButton = new QPushButton(tr("Import from Mounted Resources..."), headsPage);
-    importHeadButton->setObjectName(QStringLiteral("importFissionHeadFrmButton"));
+    auto* importHeadButton = new QPushButton(tr("Import Head Set from Mounted Resources..."), headsPage);
+    importHeadButton->setObjectName(QStringLiteral("importFissionHeadSetMountedButton"));
     connect(importHeadButton, &QPushButton::clicked, this, [this] { importHeadArt(); });
     headActions->addWidget(importHeadButton);
-    auto* importHeadDiskButton = new QPushButton(tr("Import from Disk..."), headsPage);
-    importHeadDiskButton->setObjectName(QStringLiteral("importFissionHeadFrmFromDiskButton"));
+    auto* importHeadDiskButton = new QPushButton(tr("Import Head Set from Folder..."), headsPage);
+    importHeadDiskButton->setObjectName(QStringLiteral("importFissionHeadSetFolderButton"));
     connect(importHeadDiskButton, &QPushButton::clicked, this, [this] { importHeadArtFromDisk(); });
     headActions->addWidget(importHeadDiskButton);
     _importHeadVoiceButton = new QPushButton(tr("Import Speech Folder..."), headsPage);
@@ -1309,12 +1643,12 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
     _removeBackgroundButton->setEnabled(false);
     connect(_removeBackgroundButton, &QPushButton::clicked, this, [this] { removeBackground(); });
     backgroundActions->addWidget(_removeBackgroundButton);
-    auto* importBackgroundButton = new QPushButton(tr("Import from Mounted Resources..."), backgroundsPage);
-    importBackgroundButton->setObjectName(QStringLiteral("importFissionBackgroundFrmButton"));
+    auto* importBackgroundButton = new QPushButton(tr("Import Background from Mounted Resources..."), backgroundsPage);
+    importBackgroundButton->setObjectName(QStringLiteral("importFissionBackgroundMountedButton"));
     connect(importBackgroundButton, &QPushButton::clicked, this, [this] { importBackgroundArt(); });
     backgroundActions->addWidget(importBackgroundButton);
-    auto* importBackgroundDiskButton = new QPushButton(tr("Import from Disk..."), backgroundsPage);
-    importBackgroundDiskButton->setObjectName(QStringLiteral("importFissionBackgroundFrmFromDiskButton"));
+    auto* importBackgroundDiskButton = new QPushButton(tr("Import Background FRM from Disk..."), backgroundsPage);
+    importBackgroundDiskButton->setObjectName(QStringLiteral("importFissionBackgroundDiskButton"));
     connect(importBackgroundDiskButton, &QPushButton::clicked, this, [this] { importBackgroundArtFromDisk(); });
     backgroundActions->addWidget(importBackgroundDiskButton);
     backgroundActions->addStretch();
@@ -1326,9 +1660,10 @@ FissionGameContentProjectDialog::FissionGameContentProjectDialog(
 
     npcLayout->addWidget(npcTabs, 1);
     auto* npcNote = new QLabel(
-        tr("Register existing art from Project + Target & Dependencies without copying it. To adopt art from "
-           "another mounted source, use Import from Mounted Resources; loose files can be imported from disk. "
-           "Head registrations associate compiled NPC scripts with fidget counts and optional dialogue backgrounds."), npcPage);
+        tr("Talking heads are selected as complete FISSION base-name sets; MUCK gathers their animation FRMs and "
+           "derives available dialogue fidget counts. Register Existing uses Project + Target & Dependencies. "
+           "Import from Mounted Resources copies the entire selected set into this project. Dialogue backgrounds "
+           "remain single-FRM assets."), npcPage);
     npcNote->setWordWrap(true);
     npcLayout->addWidget(npcNote);
     _tabs->addTab(npcPage, tr("NPC Presentation"));
@@ -1856,84 +2191,149 @@ void FissionGameContentProjectDialog::refreshBackgroundTable()
     _removeBackgroundButton->setEnabled(selectedBackgroundIndex() >= 0);
 }
 
-void FissionGameContentProjectDialog::setResourceBrowserContext(
-    std::shared_ptr<Settings> settings,
+void FissionGameContentProjectDialog::setMountedResourceContext(
     std::shared_ptr<resource::GameResources> activeResources,
-    resource::ExternalResourceSourceManager* externalSources,
-    std::vector<std::filesystem::path> baseGameDataPaths)
+    resource::ExternalResourceSourceManager* externalSources)
 {
-    _settings = std::move(settings);
     _resourcesShared = std::move(activeResources);
     _externalResourceSources = externalSources;
-    _baseGameDataPaths = std::move(baseGameDataPaths);
 }
 
 std::optional<std::string> FissionGameContentProjectDialog::selectExistingArtName(std::string_view category)
 {
-    if (!_settings || !_resourcesShared) {
-        QtDialogs::showError(this, tr("Resource Browser Unavailable"),
-            tr("The active project's Virtual File Browser context was not supplied. Open the NPC Presentation manager from the active Project menu."));
+    resource::GameResources& activeResources = _resourcesShared ? *_resourcesShared : _resources;
+    std::set<std::string> excluded;
+    if (category == "heads") {
+        for (const auto& head : _workingCopy.heads) excluded.insert(lowerAscii(head.assetName));
+    } else {
+        for (const auto& background : _workingCopy.backgrounds) excluded.insert(lowerAscii(background.assetName));
+    }
+
+    const bool headSetMode = category == "heads";
+    auto choices = headSetMode
+        ? collectHeadArtChoices(activeResources, {}, excluded)
+        : collectBackgroundChoices(activeResources, {}, excluded);
+    if (choices.empty()) {
+        QtDialogs::showInfo(this, headSetMode ? tr("No Existing Talking Heads") : tr("No Existing Dialogue Backgrounds"),
+            headSetMode
+                ? tr("No registered talking-head art sets were found in the active Project and Target & Dependencies resources.")
+                : tr("No registered dialogue background FRMs were found in the active Project and Target & Dependencies resources."));
         return std::nullopt;
     }
-    std::vector<std::string> excluded;
-    if (category == "heads") {
-        for (const auto& head : _workingCopy.heads) excluded.push_back(head.assetName);
-    } else {
-        for (const auto& background : _workingCopy.backgrounds) excluded.push_back(background.assetName);
-    }
-    MountedFrmPickerDialog picker(_project, _resourcesShared, _settings, _externalResourceSources,
-        _baseGameDataPaths, std::string(category), false, excluded, this);
+    FissionArtResourcePickerDialog picker(std::move(choices), headSetMode, false, this);
     if (picker.exec() != QDialog::Accepted) return std::nullopt;
-    return picker.selectedAssetName();
+    const auto selected = picker.selectedChoice();
+    return selected ? std::optional<std::string>(selected->assetName) : std::nullopt;
 }
 
 std::optional<std::string> FissionGameContentProjectDialog::importMountedArt(std::string_view category)
 {
-    if (!_settings || !_resourcesShared) {
-        QtDialogs::showError(this, tr("Resource Browser Unavailable"),
-            tr("The active project's Virtual File Browser context was not supplied. Open the NPC Presentation manager from the active Project menu."));
+    if (!_resourcesShared) {
+        QtDialogs::showError(this, tr("Mounted Resources Unavailable"),
+            tr("The active Project resource context was not supplied. Open the NPC Presentation manager from the active Project menu."));
         return std::nullopt;
     }
 
-    // Validate the destination before the VFB copies anything. This rejects an art
-    // directory (or parent) that is a symlink outside the project workspace.
-    const auto artDirectory = _project.workspace().resolveContentPath("art/" + std::string(category));
+    const std::string categoryName(category);
+    const auto artDirectory = _project.workspace().resolveContentPath("art/" + categoryName);
     if (!artDirectory || !_project.workspace().isSafeContentPath(*artDirectory)) {
         QtDialogs::showError(this, tr("Unsafe Project Art Directory"),
             tr("The project's art/%1 directory is not a safe location inside the project workspace.").arg(qString(category)));
         return std::nullopt;
     }
 
-    std::vector<std::string> excluded;
+    std::set<std::string> excluded;
     if (category == "heads") {
-        for (const auto& head : _workingCopy.heads) excluded.push_back(head.assetName);
+        for (const auto& head : _workingCopy.heads) excluded.insert(lowerAscii(head.assetName));
     } else {
-        for (const auto& background : _workingCopy.backgrounds) excluded.push_back(background.assetName);
+        for (const auto& background : _workingCopy.backgrounds) excluded.insert(lowerAscii(background.assetName));
     }
-    MountedFrmPickerDialog picker(_project, _resourcesShared, _settings, _externalResourceSources,
-        _baseGameDataPaths, std::string(category), true, excluded, this);
+
+    const bool headSetMode = category == "heads";
+    std::vector<ArtResourceChoice> choices = headSetMode
+        ? collectHeadArtChoices(*_resourcesShared, tr("Project + Target & Dependencies"), excluded)
+        : collectBackgroundChoices(*_resourcesShared, tr("Project + Target & Dependencies"), excluded);
+    if (_externalResourceSources != nullptr) {
+        for (const auto& source : _externalResourceSources->sources()) {
+            if (source.resources == nullptr) continue;
+            auto externalChoices = headSetMode
+                ? collectHeadArtChoices(*source.resources, qString(source.name), excluded)
+                : collectBackgroundChoices(*source.resources, qString(source.name), excluded);
+            choices.insert(choices.end(),
+                std::make_move_iterator(externalChoices.begin()), std::make_move_iterator(externalChoices.end()));
+        }
+    }
+
+    // Import is an explicit copy. Disable any choice whose destination would
+    // collide with even one existing project file; head sets are all-or-nothing.
+    for (auto& choice : choices) {
+        for (const auto& sourcePath : choice.resourcePaths) {
+            const std::filesystem::path destination = _project.workspace().resolveContentPath(
+                "art/" + categoryName + "/" + sourcePath.filename().string()).value_or(std::filesystem::path{});
+            std::error_code ec;
+            if (destination.empty() || !_project.workspace().isSafeContentPath(destination)
+                || std::filesystem::exists(destination, ec) || ec) {
+                choice.selectable = false;
+                choice.status = tr("One or more destination files already exist or are outside the project workspace");
+                break;
+            }
+        }
+    }
+
+    if (choices.empty()) {
+        QtDialogs::showInfo(this, tr("No Mounted Art Found"),
+            headSetMode
+                ? tr("No registered talking-head sets were found in the mounted resources.")
+                : tr("No registered dialogue backgrounds were found in the mounted resources."));
+        return std::nullopt;
+    }
+    FissionArtResourcePickerDialog picker(std::move(choices), headSetMode, true, this);
     if (picker.exec() != QDialog::Accepted) return std::nullopt;
-    return picker.selectedAssetName();
+    const auto selected = picker.selectedChoice();
+    if (!selected) return std::nullopt;
+
+    std::string error;
+    bool imported = false;
+    if (headSetMode) {
+        imported = importHeadArtSetIntoProject(_project, *selected, &error);
+    } else if (selected->resources != nullptr && !selected->resourcePaths.empty()) {
+        imported = importResourceBytesIntoProject(_project, selected->resources->files(),
+            selected->resourcePaths.front(), "art/backgrnd/" + selected->assetName + ".frm", &error);
+    }
+    if (!imported) {
+        QtDialogs::showError(this, tr("Could Not Import Art"), qString(error.empty()
+            ? std::string_view("The selected resource could not be imported") : std::string_view(error)));
+        return std::nullopt;
+    }
+
+    _resourcesShared->files().refresh();
+    _resourcesShared->clearCaches();
+    return selected->assetName;
 }
 
 void FissionGameContentProjectDialog::addHead()
 {
     const auto assetName = selectExistingArtName("heads");
     if (!assetName) return;
+    resource::GameResources& activeResources = _resourcesShared ? *_resourcesShared : _resources;
+    const auto availableFrames = activeResources.files().list("art/heads/*.frm");
+    const auto artSet = fission::collectFissionHeadArtSet(*assetName, availableFrames);
+    if (!artSet.complete()) {
+        QtDialogs::showError(this, tr("Incomplete Talking-Head Art Set"),
+            tr("The selected head is missing required animation FRMs. MUCK will not register an incomplete talking head."));
+        return;
+    }
+
     std::vector<std::tuple<project::FissionGvarReference, int, QString>> gvars;
     for (const auto& option : _gvarOptions) gvars.emplace_back(option.reference, option.runtimeIndex, option.label);
-    std::vector<std::string> backgrounds;
-    for (const auto& entry : vanillaArtEntries(_resources.files(), "backgrnd")) backgrounds.push_back(entry.first);
-    fission::FissionArtRegistry art;
-    (void)art.rebuild(_resources.files());
-    for (const auto& entry : art.entriesForType(fission::ArtType::BACKGROUND)) backgrounds.push_back(entry.assetBaseName);
+    std::vector<std::string> backgrounds = registeredArtNames(activeResources, "backgrnd");
     for (const auto& entry : _workingCopy.backgrounds) backgrounds.push_back(entry.assetName);
     std::sort(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) { return lowerAscii(a) < lowerAscii(b); });
     backgrounds.erase(std::unique(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) {
         return lowerAscii(a) == lowerAscii(b);
     }), backgrounds.end());
 
-    EditFissionHeadDialog dialog(*assetName, nullptr, gvars, _resources.fissionScripts(), backgrounds, this);
+    EditFissionHeadDialog dialog(*assetName, &artSet, nullptr, gvars, activeResources.fissionScripts(), backgrounds, this);
     if (dialog.exec() != QDialog::Accepted) return;
     const auto added = dialog.definition();
     const auto duplicate = std::find_if(_workingCopy.heads.begin(), _workingCopy.heads.end(), [&](const auto& current) {
@@ -1959,21 +2359,28 @@ void FissionGameContentProjectDialog::editHead()
 {
     const int index = selectedHeadIndex();
     if (index < 0 || static_cast<std::size_t>(index) >= _workingCopy.heads.size()) return;
+    resource::GameResources& activeResources = _resourcesShared ? *_resourcesShared : _resources;
+    const auto availableFrames = activeResources.files().list("art/heads/*.frm");
+    const auto previous = _workingCopy.heads[static_cast<std::size_t>(index)];
+    const auto artSet = fission::collectFissionHeadArtSet(previous.assetName, availableFrames);
+    if (!artSet.complete()) {
+        QtDialogs::showError(this, tr("Talking-Head Art Set Unavailable"),
+            tr("The registered head '%1' no longer has all required animation FRMs in the active Project and Target resources.")
+                .arg(qString(previous.assetName)));
+        return;
+    }
+
     std::vector<std::tuple<project::FissionGvarReference, int, QString>> gvars;
     for (const auto& option : _gvarOptions) gvars.emplace_back(option.reference, option.runtimeIndex, option.label);
-    std::vector<std::string> backgrounds;
-    for (const auto& entry : vanillaArtEntries(_resources.files(), "backgrnd")) backgrounds.push_back(entry.first);
-    fission::FissionArtRegistry art;
-    (void)art.rebuild(_resources.files());
-    for (const auto& entry : art.entriesForType(fission::ArtType::BACKGROUND)) backgrounds.push_back(entry.assetBaseName);
+    std::vector<std::string> backgrounds = registeredArtNames(activeResources, "backgrnd");
     for (const auto& entry : _workingCopy.backgrounds) backgrounds.push_back(entry.assetName);
     std::sort(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) { return lowerAscii(a) < lowerAscii(b); });
     backgrounds.erase(std::unique(backgrounds.begin(), backgrounds.end(), [](const auto& a, const auto& b) {
         return lowerAscii(a) == lowerAscii(b);
     }), backgrounds.end());
 
-    const auto previous = _workingCopy.heads[static_cast<std::size_t>(index)];
-    EditFissionHeadDialog dialog(previous.assetName, &previous, gvars, _resources.fissionScripts(), backgrounds, this);
+    EditFissionHeadDialog dialog(previous.assetName, &artSet, &previous, gvars,
+        activeResources.fissionScripts(), backgrounds, this);
     if (dialog.exec() != QDialog::Accepted) return;
     const auto updated = dialog.definition();
     for (std::size_t i = 0; i < _workingCopy.heads.size(); ++i) {
@@ -2012,41 +2419,68 @@ void FissionGameContentProjectDialog::importHeadArt()
 {
     const auto imported = importMountedArt("heads");
     if (!imported) return;
-    _workingCopy.heads.push_back({ *imported, 0, 0, 0, {}, std::nullopt, {} });
+    resource::GameResources& activeResources = _resourcesShared ? *_resourcesShared : _resources;
+    const auto availableFrames = activeResources.files().list("art/heads/*.frm");
+    const auto artSet = fission::collectFissionHeadArtSet(*imported, availableFrames);
+    if (!artSet.complete()) {
+        QtDialogs::showError(this, tr("Imported Talking-Head Set Is Incomplete"),
+            tr("The imported component files could not be resolved as a complete FISSION talking-head set."));
+        return;
+    }
+    _workingCopy.heads.push_back({ *imported, artSet.goodFidgetCount, artSet.neutralFidgetCount,
+        artSet.badFidgetCount, {}, std::nullopt, {} });
     refreshHeadTable();
     _headTable->selectRow(static_cast<int>(_workingCopy.heads.size() - 1));
 }
 
 void FissionGameContentProjectDialog::importHeadArtFromDisk()
 {
-    const QString selected = QFileDialog::getOpenFileName(this, tr("Import Talking Head FRM from Disk"), QString(),
-        tr("Fallout FRM images (*.frm);;All files (*)"));
-    if (selected.isEmpty()) return;
-    const QFileInfo sourceInfo(selected);
-    if (sourceInfo.suffix().compare(QStringLiteral("frm"), Qt::CaseInsensitive) != 0) {
-        QtDialogs::showError(this, tr("Invalid Head Art File"), tr("Select a Fallout FRM resource."));
+    const QString folder = QFileDialog::getExistingDirectory(this, tr("Choose Folder Containing Talking-Head Sets"), QString(),
+        QFileDialog::ShowDirsOnly);
+    if (folder.isEmpty()) return;
+    auto choices = collectDiskHeadArtChoices(std::filesystem::path(folder.toStdString()));
+    const std::set<std::string> excluded = [&] {
+        std::set<std::string> result;
+        for (const auto& head : _workingCopy.heads) result.insert(lowerAscii(head.assetName));
+        return result;
+    }();
+    for (auto& choice : choices) {
+        if (excluded.contains(lowerAscii(choice.assetName))) {
+            choice.selectable = false;
+            choice.status = tr("Already registered in this project");
+        }
+        for (const auto& sourcePath : choice.resourcePaths) {
+            const auto destination = _project.workspace().resolveContentPath("art/heads/" + sourcePath.filename().string());
+            std::error_code ec;
+            if (!destination || !_project.workspace().isSafeContentPath(*destination)
+                || std::filesystem::exists(*destination, ec) || ec) {
+                choice.selectable = false;
+                choice.status = tr("One or more project destination files already exist or are unsafe");
+                break;
+            }
+        }
+    }
+    if (choices.empty()) {
+        QtDialogs::showInfo(this, tr("No Talking-Head Sets Found"),
+            tr("The selected folder contains no FISSION talking-head component FRMs."));
         return;
     }
-    const std::filesystem::path source(selected.toStdString());
-    const std::string assetName = utf8String(sourceInfo.completeBaseName());
-    if (!project::isValidFissionArtAssetName(assetName)) {
-        QtDialogs::showError(this, tr("Invalid Head Filename"),
-            tr("The filename must contain 1-31 ASCII letters, digits or underscores."));
-        return;
-    }
-    if (std::any_of(_workingCopy.heads.begin(), _workingCopy.heads.end(), [&](const auto& head) {
-        return lowerAscii(head.assetName) == lowerAscii(assetName);
-    })) {
-        QtDialogs::showError(this, tr("Head Already Registered"), tr("This head already has a project registration."));
-        return;
-    }
-    std::string relative = "art/heads/" + assetName + ".frm";
+    FissionArtResourcePickerDialog picker(std::move(choices), true, true, this);
+    if (picker.exec() != QDialog::Accepted) return;
+    const auto selected = picker.selectedChoice();
+    if (!selected) return;
     std::string error;
-    if (!importFileIntoProject(_project, source, relative, &error)) {
-        QtDialogs::showError(this, tr("Could Not Import Head Art"), qString(error));
+    if (!importHeadArtSetFromDisk(_project, *selected, &error)) {
+        QtDialogs::showError(this, tr("Could Not Import Talking-Head Set"), qString(error));
         return;
     }
-    _workingCopy.heads.push_back({ assetName, 0, 0, 0, {}, std::nullopt, {} });
+    if (_resourcesShared) {
+        _resourcesShared->files().refresh();
+        _resourcesShared->clearCaches();
+    }
+    _workingCopy.heads.push_back({ selected->assetName,
+        selected->headSet.goodFidgetCount, selected->headSet.neutralFidgetCount,
+        selected->headSet.badFidgetCount, {}, std::nullopt, {} });
     refreshHeadTable();
     _headTable->selectRow(static_cast<int>(_workingCopy.heads.size() - 1));
 }
@@ -2140,25 +2574,52 @@ void FissionGameContentProjectDialog::importBackgroundArtFromDisk()
 
 bool FissionGameContentProjectDialog::artAssetAvailable(fission::ArtType type, std::string_view assetName) const
 {
-    const std::string category = type == fission::ArtType::HEAD ? "heads" : "backgrnd";
-    const auto projectPath = _project.workspace().resolveContentPath(
-        "art/" + category + "/" + std::string(assetName) + ".frm");
+    if (!project::isValidFissionArtAssetName(assetName)) return false;
+    if (type == fission::ArtType::HEAD) {
+        const auto names = registeredArtNames(_resources, "heads");
+        const bool knownHead = std::any_of(names.begin(), names.end(), [&](const auto& name) {
+            return lowerAscii(name) == lowerAscii(assetName);
+        }) || std::any_of(_workingCopy.heads.begin(), _workingCopy.heads.end(), [&](const auto& head) {
+            return lowerAscii(head.assetName) == lowerAscii(assetName);
+        });
+        if (!knownHead) return false;
+
+        fission::FissionArtRegistry registry;
+        const auto report = registry.rebuild(_resources.files());
+        const int index = fission::makeArtIndex(assetName);
+        if (std::any_of(report.collisions.begin(), report.collisions.end(), [&](const auto& collision) {
+            return collision.type == fission::ArtType::HEAD && collision.index == index;
+        })) return false;
+
+        const auto availableFrames = _resources.files().list("art/heads/*.frm");
+        const auto headSet = fission::collectFissionHeadArtSet(assetName, availableFrames);
+        if (!headSet.complete()) return false;
+        for (const auto& framePath : headSet.framePaths) {
+            const auto projectPath = _project.workspace().resolveContentPath(framePath.generic_string());
+            if (projectPath && std::filesystem::exists(*projectPath)
+                && !_project.workspace().isSafeContentPath(*projectPath)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const std::string path = "art/backgrnd/" + std::string(assetName) + ".frm";
+    const auto projectPath = _project.workspace().resolveContentPath(path);
     std::error_code ec;
     if (projectPath && std::filesystem::is_regular_file(*projectPath, ec) && !ec
         && _project.workspace().isSafeContentPath(*projectPath)) return true;
-    const std::string_view vanillaCategory = type == fission::ArtType::HEAD ? "heads" : "backgrnd";
-    if (vanillaArtIndex(_resources.files(), vanillaCategory, assetName)) {
-        const std::string vanillaPath = "art/" + category + "/" + std::string(assetName) + ".frm";
-        if (_resources.files().exists(vanillaPath)) return true;
+    if (const auto vanillaIndex = vanillaArtIndex(_resources.files(), "backgrnd", assetName)) {
+        if (_resources.files().exists(path)) return true;
     }
 
     fission::FissionArtRegistry art;
     const auto report = art.rebuild(_resources.files());
     const int index = fission::makeArtIndex(assetName);
     if (std::any_of(report.collisions.begin(), report.collisions.end(), [&](const auto& collision) {
-        return collision.type == type && collision.index == index;
+        return collision.type == fission::ArtType::BACKGROUND && collision.index == index;
     })) return false;
-    const auto entry = art.findByIndex(type, index);
+    const auto entry = art.findByIndex(fission::ArtType::BACKGROUND, index);
     return entry && lowerAscii(entry->assetBaseName) == lowerAscii(assetName)
         && _resources.files().exists(entry->sourceAssetPath);
 }
